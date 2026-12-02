@@ -235,8 +235,16 @@ def step_test(tid, why, src, c, it, r):
         for v, x in (('sat', sat), ('phi', phi), ('flux', flux), ('g', g), ('frac_l', fl['frac_l'])):
             put(A, v, x[s], {'salt': s + 1})
     snap = snapped(r)
+    # MOSAIC's per-salt step quantities that are physics (EarthSciIntegrator relax, D173): the liquid's
+    # estimate of each salt (THERM: the first estimate, at the pass's starting state) and the small
+    # undersaturated salts mesa_dissolve_small_salt returns to the liquid on this pass.
+    for s in range(NS):
+        put(A, 'eleliquid', th['eleliquid'][s], {'salt': s + 1}, ab=fa)
+        put_exact(A, 'dissolve_small', 1.0 if s in snap else 0.0, {'salt': s + 1})
     if not snap:
         put_exact(A, 'all_solid', fl['iconv_mass'])
+        for s in range(NS):
+            put_exact(A, 'all_solid_salt', fl['iconv_mass'], {'salt': s + 1})
         if fl['iconv_mass'] == 0:
             put_exact(A, 'all_liquid', fl['idissolved'])
     note = (" mesa_dissolve_small_salt snapped " + ', '.join(SALT[s] for s in snap) + " on this pass: its rate is "
@@ -291,7 +299,11 @@ def pass_test(tid, why, src, c, it, r):
             put(A, 'Act.activity', th['activity'][s], {'el': s + 1})
         for v, x in (('Eq.sat', sat), ('Eq.phi', phi), ('Eq.flux', flux), ('Eq.g', g_expected(c, r))):
             put(A, v, x[s], {'salt': s + 1})
-    if not snapped(r):
+    snap = snapped(r)
+    for s in range(NS):
+        put(A, 'Eq.eleliquid', th['eleliquid'][s], {'salt': s + 1}, ab=fa)
+        put_exact(A, 'Eq.dissolve_small', 1.0 if s in snap else 0.0, {'salt': s + 1})
+    if not snap:
         put_exact(A, 'Eq.all_solid', fl['iconv_mass'])
     desc = (f"{why} Source: {src}, pass {it}. The rate and residual of the solid-liquid equilibrium at the state "
             "mesa_ptc started this pass from, assembled from that state alone: its solid (TOP record), the bin's "
