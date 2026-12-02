@@ -33,7 +33,10 @@ CASES = {
     'hill2d': ('open', 'periodic', 'em_hill2d_x (ideal_case 1: flow over a bell-shaped hill, terrain-following, open x, periodic y; the 2-D case run with NY 9 identical rows), NX 10, NY 9, NLEV 8, dx 2 km, dt 20 s'),
     'qss_open': ('open', 'open', 'em_quarter_ss dry (ideal_case 2, mp_physics 0: warm bubble in a sheared sounding, open x and y), NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s'),
     'qss_periodic': ('periodic', 'periodic', 'em_quarter_ss dry with periodic x and y, otherwise as qss_open'),
+    'qss_rot_open': ('open', 'open', 'em_quarter_ss as qss_open, initialised by ideal.exe with ESM_IDEAL_ROT set (run_rot.sh): smooth periodic NON-UNIFORM map factors (0.95 to 1.05, conformal, each evaluated at its own staggered point), a varying Coriolis pair f, e (0.85e-4 to 1.37e-4 1/s) and a grid rotation sina, cosa (|alpha| up to 0.3 rad), so the Coriolis and map-factor curvature terms, identically 0 in the standard idealized cases, are taped'),
+    'qss_rot_periodic': ('periodic', 'periodic', 'em_quarter_ss as qss_periodic, with the ESM_IDEAL_ROT map factors and rotating frame of qss_rot_open'),
 }
+ROTATING = {'qss_rot_open', 'qss_rot_periodic'}
 CALL_DESC = {1: 'RK stage 1 of step 1 (the initial state)', 2: 'RK stage 2 of step 1', 3: 'RK stage 3 of step 1',
              6: 'RK stage 3 of step 2'}
 
@@ -50,7 +53,9 @@ def rules(bx, by):
              r + 'wrf_integral_lev_whole', r + 'wrf_integral_lev_nodes_cumulative_from_bottom',
              s + f'wrf_avg_x_{bx}', s + f'wrf_avg_x_v_{bx}', s + f'wrf_avg_x_w_{bx}', s + 'wrf_avg_x_u',
              s + f'wrf_avg_y_{by}', s + f'wrf_avg_y_u_{by}', s + f'wrf_avg_y_w_{by}', s + 'wrf_avg_y_v',
-             s + 'wrf_interp_flux_lev_u', s + 'wrf_interp_flux_lev_v', s + 'wrf_avg_lev', s + 'wrf_interp_lev']
+             s + 'wrf_interp_flux_lev_u', s + 'wrf_interp_flux_lev_v', s + 'wrf_avg_lev', s + 'wrf_interp_lev',
+             r + f'wrf_vgrad6_x_{bx}', r + f'wrf_vgrad6_y_{by}', r + 'wrf_diff_lev_nodes', r + 'wrf_div_x_2d',
+             r + 'wrf_div_y_2d', s + f'wrf_avg_x_2d_{bx}', s + f'wrf_avg_y_2d_{by}', s + 'wrf_mid_lev_u', s + 'wrf_mid_lev_v']
     return names
 
 
@@ -148,16 +153,70 @@ def equation_of_state(case, call):
     return P, ov, asserts, what
 
 
+def geopotential(case, call):
+    D = load(case, 'dyn3d', call)
+    m = 'WRFGeopotentialTendency'
+    ov = {f'{m}.{k}': jl(D(d)) for k, d in [('u', 'u'), ('v', 'v'), ('w', 'w'), ('ww', 'wwE'), ('ph', 'ph'), ('phb', 'phb'),
+                                             ('mut', 'mut'), ('muu', 'muu'), ('muv', 'muv'), ('c1f', 'c1f'), ('c2f', 'c2f'),
+                                             ('fnm', 'fnm'), ('fnp', 'fnp'), ('rdnw', 'rdnw'), ('msftx', 'msftx'),
+                                             ('msfty', 'msfty'), ('msfux', 'msfux'), ('msfvy', 'msfvy')]}
+    ov.update({f'{m}.{k}': float(D(k)) for k in ['rdx', 'rdy', 'cf1', 'cf2', 'cf3', 'cfn', 'cfn1']})
+    ov.update({f'{m}.{k}': flag(D(k)) for k in ('open_xs', 'open_xe', 'open_ys', 'open_ye')})
+    asserts = [check(m, 'ph_tend', 'x,y,ln', D('rhs_ph'), 0.0)]
+    what = 'rhs_ph, the dumped ph_tend after minus before the call (rk_tendency; ph_old is ph there)'
+    return D, ov, asserts, what
+
+
+def buoyancy(case, call):
+    D = load(case, 'dyn3d', call)
+    m = 'WRFVerticalPressureGradientBuoyancy'
+    ov = {f'{m}.{k}': jl(D(k)) for k in ['p', 'cqw', 'mu', 'mub', 'c1f', 'c2f', 'rdn', 'rdnw', 'msfty']}
+    ov.update({f'{m}.{k}': float(D(k)) for k in ['cf1', 'cf2', 'cf3']})
+    assert float(D('g')) == 9.81
+    asserts = [check(m, 'pgb_w', 'x,y,ln', D('pgb_w'), 0.0)]
+    what = ('pg_buoy_w, the dumped rw_tend after minus before the call (rk_tendency), with cqw taped before the call '
+            '(the routine overwrites it with cq1)')
+    return D, ov, asserts, what
+
+
+def coriolis_curvature(case, call):
+    D = load(case, 'dyn3d', call)
+    m = 'WRFCoriolisCurvature'
+    ov = {f'{m}.{k}': jl(D(k)) for k in ['u', 'v', 'ru', 'rv', 'rw', 'f', 'e', 'sina', 'cosa', 'fnm', 'fnp', 'msftx',
+                                          'msfty', 'msfux', 'msfuy', 'msfvx', 'msfvy']}
+    ov.update({f'{m}.{k}': float(D(k)) for k in ['rdx', 'rdy', 'cf1', 'cf2', 'cf3']})
+    ov.update({f'{m}.{k}': flag(D(k)) for k in ('open_xs', 'open_xe', 'open_ys', 'open_ye')})
+    # Each dumped term is rw_tend (ru_tend, rv_tend) after the call minus before it, so it is resolved only to
+    # the round-off of the tendency already accumulated (adv + pg [+ pgb] [+ cor]): the bound is 1e-9 times the
+    # larger of the term and that running sum.
+    before = {'cor': {'u': D('adv_u') + D('pg_u'), 'v': D('adv_v') + D('pg_v'), 'w': D('adv_w') + D('pgb_w')}}
+    before['curv'] = {c: before['cor'][c] + D(f'cor_{c}') for c in 'uvw'}
+    asserts = [check(m, f'{t}_{c}', sh, D(f'{t}_{c}'), float(np.abs(before[t][c]).max())) for t in ('cor', 'curv')
+               for c, sh in (('u', 'xs,y,l'), ('v', 'x,ys,l'), ('w', 'x,y,ln'))]
+    what = ('coriolis and curvature, the dumped ru/rv/rw_tend after minus before each call (rk_tendency; '
+            'map_proj 0, so the normal-code branch of curvature). Since each dumped term is the difference of the '
+            'accumulated tendency across the call, it is resolved only to the round-off of the tendency already '
+            'accumulated (advection, pressure gradient, buoyancy, and Coriolis before curvature), which on the '
+            'nearly resting em_grav2d_x state is 1e-13 against a curvature term of 1e-6; each bound is therefore 1e-9 '
+            'times the larger of the term and that running sum')
+    return D, ov, asserts, what
+
+
 COMPONENTS = {
     'flux_form_advection.esm': ('WRFFluxFormAdvection', advection, 'adv', 'dyn3d'),
     'horizontal_pressure_gradient.esm': ('WRFHorizontalPressureGradient', pressure_gradient, 'pg', 'dyn3d'),
     'vertical_mass_flux.esm': ('WRFVerticalMassFlux', vertical_mass_flux, 'ww', 'ww_cp'),
     'equation_of_state.esm': ('WRFEquationOfState', equation_of_state, 'eos', 'p_rho_phi'),
+    'geopotential_tendency.esm': ('WRFGeopotentialTendency', geopotential, 'ph', 'dyn3d'),
+    'vertical_pressure_gradient_buoyancy.esm': ('WRFVerticalPressureGradientBuoyancy', buoyancy, 'pgb', 'dyn3d'),
+    'coriolis_curvature.esm': ('WRFCoriolisCurvature', coriolis_curvature, 'rot', 'dyn3d'),
 }
 
 
-def main():
+def main(only=None):
     for fname, (model, fn, prefix, dump) in COMPONENTS.items():
+        if only and fname not in only:
+            continue
         path = os.path.join(COMP, fname)
         doc = json.load(open(path))
         tests = {t['id']: t for t in doc['models'][model].get('tests', [])}
@@ -170,7 +229,8 @@ def main():
                     'description': (f'Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-grav2d, '
                                     f'ctessum-claude/WRF earthsciml-instrumented), {cdesc}, dump call {call} = '
                                     f'{CALL_DESC[call]}; the \'{dump}\' dump of {what}. Lateral rules injected: '
-                                    f'grids/wrf_arw_c {bx} along x, {by} along y. Every map factor is 1. Each assertion '
+                                    f'grids/wrf_arw_c {bx} along x, {by} along y. '
+                                    f'{"Map factors vary (see above). " if case in ROTATING else "Every map factor is 1. "}Each assertion '
                                     f'is the Linf error over the whole field, bounded by {REL:g} times the largest '
                                     f'|WRF value| of that field (the rel 1e-9 convention for double-precision '
                                     f'references, applied to the field rather than per point so values passing through '
@@ -192,8 +252,8 @@ def main():
 
 
 COUPLINGS = {  # document: cases
-    'eqweather_dry_ideal.esm': ['qss_open'],
-    'eqweather_dry_ideal_periodic.esm': ['grav2d', 'qss_periodic'],
+    'eqweather_dry_ideal.esm': ['qss_open', 'qss_rot_open'],
+    'eqweather_dry_ideal_periodic.esm': ['grav2d', 'qss_periodic', 'qss_rot_periodic'],
 }
 COUPLED_CALLS = [(2, 1), (3, 2)]  # (dyn3d/ww_cp call n, p_rho_phi call n-1): the same state, checked bit for bit
 
@@ -210,18 +270,22 @@ def coupled(case, call, pcall):
                                              ('pb', 'pb'), ('cqu', 'cqu'), ('cqv', 'cqv'), ('c1h', 'c1h'), ('c2h', 'c2h'),
                                              ('rdnw', 'rdnw'), ('rdn', 'rdn'), ('fnm', 'fnm'), ('fnp', 'fnp'),
                                              ('msftx', 'msftx'), ('msfux', 'msfux'), ('msfuy', 'msfuy'), ('msfvx', 'msfvx'),
-                                             ('msfvy', 'msfvy')]}
+                                             ('msfvy', 'msfvy'), ('rw', 'rw'), ('mub', 'mub'), ('cqw', 'cqw'),
+                                             ('c1f', 'c1f'), ('c2f', 'c2f'), ('msfty', 'msfty'), ('f', 'f'), ('e', 'e'),
+                                             ('sina', 'sina'), ('cosa', 'cosa')]}
     ov.update({f'{h}.{k}': jl(P(k)) for k in ('muts', 'phb', 'alb')})
     dnw = np.asarray(W('dnw'))
     ov[f'{h}.dnw'] = dnw.tolist()
     ov[f'{h}.znw'] = np.concatenate([[1.0], 1.0 + np.cumsum(dnw)]).tolist()
-    ov.update({f'{h}.{k}': float(D(k)) for k in ('rdx', 'rdy', 'cf1', 'cf2', 'cf3')})
+    ov.update({f'{h}.{k}': float(D(k)) for k in ('rdx', 'rdy', 'cf1', 'cf2', 'cf3', 'cfn', 'cfn1')})
     ov.update({f'{h}.{k}': flag(D(k)) for k in ('open_xs', 'open_xe', 'open_ys', 'open_ye')})
+    assert np.array_equal(D('phb'), P('phb'))
     term = float(D('rdx')) * float(np.abs(D('ru')).max()) * float(np.abs(dnw).max())
-    asserts = [check(h, 'ru_tend_dyn', 'xs,y,l', D('adv_u') + D('pg_u'), 0.0),
-               check(h, 'rv_tend_dyn', 'x,ys,l', D('adv_v') + D('pg_v'), 0.0),
-               check(h, 'rw_tend_dyn', 'x,y,ln', D('adv_w'), 0.0),
-               check(h, 't_tend_dyn', 'x,y,l', D('adv_t'), 0.0)]
+    asserts = [check(h, 'ru_tend_dyn', 'xs,y,l', D('adv_u') + D('pg_u') + D('cor_u') + D('curv_u'), 0.0),
+               check(h, 'rv_tend_dyn', 'x,ys,l', D('adv_v') + D('pg_v') + D('cor_v') + D('curv_v'), 0.0),
+               check(h, 'rw_tend_dyn', 'x,y,ln', D('adv_w') + D('pgb_w') + D('cor_w') + D('curv_w'), 0.0),
+               check(h, 't_tend_dyn', 'x,y,l', D('adv_t'), 0.0),
+               check(h, 'ph_tend_dyn', 'x,y,ln', D('rhs_ph'), 0.0)]
     a = check('Eos', 'p', 'x,y,l', D('p'), 0.0); a['variable'] = 'Eos.p'; asserts.append(a)
     a = check('Vmf', 'ww', 'x,y,ln', D('wwE'), term); a['variable'] = 'Vmf.ww'; asserts.append(a)
     return ov, asserts, term
@@ -246,11 +310,13 @@ def main_couplings():
                                     f'calc_p_rho_phi call that produced it (\'p_rho_phi\' call {pcall}; ph, t, mu, pb agree bit for '
                                     f'bit) and the eta weights of calc_ww_cp (\'ww_cp\' call {call}). NOT inputs: alpha, alpha\', p\' '
                                     f'(diagnosed here by Eos) and Omega (diagnosed by Vmf), so the assertions on the tendencies '
-                                    f'check the chain. Expected: ru_tend_dyn = WRF adv_u + pg_u, rv_tend_dyn = adv_v + pg_v, '
-                                    f'rw_tend_dyn = adv_w, t_tend_dyn = adv_t (each the dumped tendency after minus before the '
-                                    f'routine), Eos.p = WRF p and Vmf.ww = WRF wwE. Each bound is {REL:g} times the largest |WRF '
-                                    f'value| of the field (for ww, of one summed divergence term, %.3g Pa/s, when larger). Every '
-                                    f'map factor is 1. Filled by tools/fill_wrf_arw_3d_tests.py.' % term),
+                                    f'check the chain. Expected: ru_tend_dyn = WRF adv_u + pg_u + cor_u + curv_u, rv_tend_dyn = '
+                                    f'adv_v + pg_v + cor_v + curv_v, rw_tend_dyn = adv_w + pgb_w + cor_w + curv_w, t_tend_dyn = '
+                                    f'adv_t, ph_tend_dyn = rhs_ph (each the dumped tendency after minus before the routine; their '
+                                    f'sums are everything rk_tendency adds to ru/rv/rw/ph/t_tend, its diffusion and damping going to '
+                                    f'the separate *_tendf arrays), Eos.p = WRF p and Vmf.ww = WRF wwE. Each bound is {REL:g} times the largest |WRF '
+                                    f'value| of the field (for ww, of one summed divergence term, %.3g Pa/s, when larger). '
+                                    f'{"Map factors vary. " if case in ROTATING else "Every map factor is 1. "}Filled by tools/fill_wrf_arw_3d_tests.py.' % term),
                     'time_span': {'start': 0.0, 'end': 0.0},
                     'parameter_overrides': ov,
                     'assertions': asserts,
@@ -262,5 +328,7 @@ def main_couplings():
 
 
 if __name__ == '__main__':
-    main()
-    main_couplings()
+    only = os.environ.get('FILL_ONLY')
+    main(only.split(',') if only else None)
+    if not only:
+        main_couplings()
