@@ -87,7 +87,7 @@ def build(step, what, calls_by, cz_states):
     conv = np.asarray(st["conv"], dtype=float)
     nlev = X.shape[1]
     # --- CBM-Z part at X
-    tc, expected, dep_term = fcz.build_test(step, what, False, cz_states, dumps=DUMPS, replay=REPLAY,
+    tc, expected, dep_term = fcz.build_test(step, what, True, cz_states, dumps=DUMPS, replay=REPLAY,
                                              X=X, vdot_key="vdot_rconst_replay")
     # --- MOSAIC gas-particle part: the in-model tape at the state
     v = load(f"{DUMPS}/esm_dump_mosaic_{step}.json")["vars"]
@@ -245,7 +245,8 @@ def build(step, what, calls_by, cz_states):
             "the two solver states are checked by their residuals at the Fortran's last iterate (Kelvin) and its exit "
             "solid (MESA's rates, chem170_scm/mesa64/c2). Expected values, all at that one state, real64: CBM-Z's Vdot with RCONST "
             "recomputed at the state (kernels/cbmz_driver), conv times the emissions_driver increment over dt, vertmx "
-            "with K = 0 (Romberg dt -> 0) and wetdep_ls (sulf) replayed at the state; ASTEM's phase state, "
+            "with the dumped ekmfull, mixing and deposition together (Romberg dt -> 0, the top layer discarded as "
+            "dry_dep_driver discards it; chem170_full/replay_joint_vertmx_k.py) and wetdep_ls (sulf) replayed at the state; ASTEM's phase state, "
             "thermodynamics from the in-model tape and ASTEM's per-section rates at the state from the per-section "
             "replay (kernels/astem_section_driver: every section's flux formed at the first sub-step's state, the "
             "model's own flux routines; fill_mosaic_column_tests.py's selection); nucleation, "
@@ -263,7 +264,7 @@ def build(step, what, calls_by, cz_states):
             "quantity's largest rate on those levels, the component's own bound; Join's dry mass, density and dvdt at "
             "rel 1e-9. "
             f"Census of the gas-particle part: {dict(sorted((str(a), b) for a, b in census.items()))}. Tolerances: "
-            "the three parts' own (rel 1e-10 and the deposition bound for CBM-Z, rel 1e-9 and the parts' floors for "
+            "the three parts' own (rel 1e-10 and the vertmx bound for CBM-Z, rel 1e-9 and the parts' floors for "
             "MOSAIC), rel 1e-9 plus the parts' floors on the join. Filled by tools/fill_chem170_column_tests.py.")
     return {"id": f"chem170_joint_step{step}", "description": desc, "parameter_overrides": po,
             "initial_conditions": tc["initial_conditions"], "time_span": {"start": 0, "end": 0},

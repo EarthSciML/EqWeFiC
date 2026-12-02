@@ -13,18 +13,22 @@ replay (data/eqwefic/chem170_full/replay_column.py):
 
     d<X>/dt = Vdot_X (cbmz_mosaic_Fun at var_in)
               + conv * [ emissions_driver increment / dt            (emitted species)
-                         + vertmx with K = 0, Romberg dt -> 0       (every chem gas)
+                         + vertmx with the dumped ekmfull, Romberg dt -> 0
+                                                                    (every chem gas)
                          + wetdep_ls increment / dt at the state ]  (sulf)
 
 with conv = 1e-6 dens2con_a rho_phy, the KPP interface's own.  Every species and every
-layer is asserted.  `--mixing` fills the vertmx variant instead (the vertmix branch): the
-replay with the dumped ekmfull, mixing and deposition together, with WRF's discard of the
-top layer applied (dry_dep_driver.F writes vertmx's result back for kts..kte-1 only).
+layer is asserted.  vertmx is mixing and deposition together (the column mounts it since
+2026-12-02, EarthSciML/EqWeFiC#7), with WRF's discard of the top layer applied
+(dry_dep_driver.F writes vertmx's result back for kts..kte-1 only).  `--k0` fills the
+earlier variant, vertmx with K = 0 (the deposition flux through the ground alone), for a
+column without mixing.
 
-    python3 tools/fill_cbmz_column_tests.py [--mixing] [--doc PATH]
+    python3 tools/fill_cbmz_column_tests.py [--k0] [--doc PATH]
 """
 from __future__ import annotations
 
+import collections
 import json
 import os
 import sys
@@ -40,7 +44,7 @@ DATA = "/projects/illinois/eng/cee/ctessum/ctessum/data/eqwefic"
 DUMPS = f"{DATA}/dumps/chem170_full"
 REPLAY = f"{DATA}/chem170_full/replay"
 sys.path.insert(0, f"{DATA}/chem170_full")
-from replay_column import KPP2CHEM, DENS2CON_A, kpp_indices, chem_names  # noqa: E402
+from replay_column import KPP2CHEM, DENS2CON_A, LADDER, kpp_indices, chem_names, romberg  # noqa: E402
 
 DOC = os.path.join(HERE, "..", "couplings", "cbmz_column.esm")
 STEPS = [(364, "local noon of the first day, the strongest photochemistry and emissions of the run"),
@@ -62,6 +66,7 @@ RTOL = 1e-10
 # make at rel 1e-5. So each assertion's absolute bound is rel 1e-5 of its deposition term
 # (and never below 1e-12 of the species' column maximum).
 DEP_RTOL = 1e-5
+ROMBERG_GAIN = sum(abs(romberg(list(np.eye(len(LADDER))[i]))[-1]) for i in range(len(LADDER)))
 
 
 def fl(a):
@@ -71,6 +76,26 @@ def fl(a):
 def lst(step):
     h = (6.0 + step / 60.0) % 24.0      # the run starts at 12 UTC = 06 LST (96.7 W, solar)
     return f"{int(h):02d}:{int(round((h % 1) * 60)) % 60:02d}"
+
+
+def vertmx_gross(vx, phi, vd):
+    """Each layer's GROSS vertmx terms |flux in| + |flux out| over rho dz [ppmv/s], WRF's stencil at
+    phi [ppmv] (the deposition flux vd rho phi through the ground is the lowest layer's lower one).
+    The scale of an assertion's absolute bound with mixing on: the column builds its layer centres
+    from z_at_w where WRF passes its own real32 zz (5.5e-8 relative apart), and where the two fluxes
+    of a layer nearly cancel that rounding is amplified in the net -- measured at most 1.75e-6 of
+    the gross terms over every species, layer and step of both captures."""
+    zf = np.asarray(vx["zzfull"], dtype=float)
+    K = np.asarray(vx["ekmfull"], dtype=float)
+    rho = np.asarray(vx["dryrho"], dtype=float)
+    zz = np.asarray(vx["zz"], dtype=float)
+    n = rho.size
+    a = np.zeros(n + 1)
+    a[1:n] = 0.5 * (rho[1:] + rho[:-1]) / (zz[1:] - zz[:-1]) * K[1:n]
+    f = a[1:n] * (phi[1:] - phi[:-1])          # flux through the interior faces 2..n
+    up = np.append(f, 0.0)
+    dn = np.insert(f, 0, vd * rho[0] * phi[0])
+    return (np.abs(up) + np.abs(dn)) / (rho * (zf[1:] - zf[:-1]))
 
 
 def build_test(step, what, mixing, states, dumps=DUMPS, replay=REPLAY, X=None, vdot_key="vdot"):
@@ -106,12 +131,22 @@ def build_test(step, what, mixing, states, dumps=DUMPS, replay=REPLAY, X=None, v
     nlev = var.shape[1]
 
     expected, dep_term = {}, {}
+    noise = collections.defaultdict(lambda: np.zeros(nlev))
     for n in states:
         c = KPP2CHEM.get(n)
         tot = np.zeros(nlev) if n in ("HCl", "NH3") else vdot[ind[n] - 1, :].copy()
         dep_term[n] = np.zeros(nlev)
         if c is not None:
             dep_term[n] = conv * dd[c]
+            if mixing:
+                phi = var[ind[n] - 1] / conv
+                dep_term[n] = conv * vertmx_gross(vx, phi, float(np.asarray(vx["ddvel"])[names.index(c) + 1]))
+                # and never below the replay's own resolution: 64 ulps of phi over its smallest step
+                # (below which replay_column.py writes an entry as zero) times the roundoff gain of
+                # its Romberg table (6.43). In the free troposphere, at K = 0.01, vertmx moves a
+                # long-lived gas (CH4, CO, O3) by less than that, the difference of two nearly equal
+                # fluxes, and the replay cannot resolve it.
+                noise[n] = conv * 64 * np.finfo(float).eps * np.abs(phi) / min(LADDER) * ROMBERG_GAIN
             ppmv = emis[:, names.index(c) + 1] + dd[c]
             if mixing:
                 ppmv[-1] -= dd[c][-1]     # WRF discards vertmx's top layer
@@ -158,10 +193,11 @@ def build_test(step, what, mixing, states, dumps=DUMPS, replay=REPLAY, X=None, v
             a.append({"variable": f"CBMZColumn.d{n}_dt[{lev + 1}]", "time": 0.0,
                       "expected": float(ex[lev]),
                       "tolerance": {"rel": RTOL,
-                                    "abs": max(floor, DEP_RTOL * abs(float(dep_term[n][lev])))}})
+                                    "abs": max(floor, DEP_RTOL * abs(float(dep_term[n][lev])),
+                                               float(noise[n][lev]))}})
     rain = float(wl["rain"])
     test = {
-        "id": f"chem170_full_step{step}" + ("_mixing" if mixing else ""),
+        "id": f"chem170_full_step{step}" + ("" if mixing else "_k0"),
         "description": (
             f"Reference: the chem_opt = 170 full-column capture (data/eqwefic/chem170_scm/run_full.sh: the reference "
             f"namelist with emiss_opt = 4, emiss_inpt_opt = 101, bio_emiss_opt = 1, wetscav_onoff = -1 and "
@@ -183,8 +219,12 @@ def build_test(step, what, mixing, states, dumps=DUMPS, replay=REPLAY, X=None, v
             + f"and, for sulf, conv times wetdep_ls's increment over dt at this state "
             f"(kernels/wetdep_ls_driver with the dumped call's gases replaced by it). conv = 1e-6 dens2con_a "
             f"rho_phy is the KPP interface's own. Every species and every layer is asserted, rel {RTOL:g}, with an absolute bound of {DEP_RTOL:g} of the "
-            f"layer's deposition term: the replayed vertmx reads WRF's real32 velocity, the column forms it through "
-            f"the Wesely components in double precision (their own tests compare at rel 1e-5)."),
+            f"layer's {'gross vertmx terms (|flux in| + |flux out| over rho dz, the deposition flux the lower one of the lowest layer)' if mixing else 'deposition term'}: the replayed vertmx reads WRF's real32 velocity, the column forms it through "
+            f"the Wesely components in double precision (their own tests compare at rel 1e-5)"
+            + (", and builds its layer centres from z_at_w where WRF passes its own real32 zz (5.5e-8 relative "
+               "apart, amplified where a layer's two fluxes nearly cancel: measured at most 1.75e-6 of the gross "
+               "terms); and never below the replay's own resolution, 64 ulps of the mixing ratio over its "
+               "smallest step times its Romberg table's roundoff gain." if mixing else ".")),
         "parameter_overrides": po, "initial_conditions": ic,
         "time_span": {"start": 0, "end": 0}, "assertions": a}
     return test, expected, dep_term
@@ -206,7 +246,7 @@ from esm_compact_json import dumps  # noqa: E402
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    mixing = "--mixing" in args
+    mixing = "--k0" not in args
     doc = DOC
     if "--doc" in args:
         doc = args[args.index("--doc") + 1]
