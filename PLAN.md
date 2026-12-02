@@ -2499,6 +2499,35 @@ SW → RRTM LW → Noah → Tiedtke → GWDO):
     identical to main. The same pattern elsewhere (a tendency divided by a geometry or
     air-density field outside its scheme) would need the same treatment.
 
+    **24 h SCM gate: state criteria PASS (2026-12-02).** This supersedes "no 24 h run
+    exists" above. Setup:
+    - Binary: `./esm` 0.17.0 (`esm plan` / `esm run`, EarthSciIntegrator 7f10be169).
+    - Model: `couplings/eqweather_scm_trajectory.esm` at 339d7c4, from wrfout frame 0.
+    - Schedule: EarthSciIntegrator M7's WRF schedule at dt = 60 s: YSU as a
+      linearized BackwardEuler leaf (D165, D166), dynamics by TRBDF2 with radiation
+      and land frozen (D145), WSM6 by forward Euler, and the sfclayrev `*_prev` map
+      (D146).
+    - Cost: plan 83 s and 5.1 GB; run 3 min 21 s and 1.6 GB.
+
+    Results against WRF at 24 h:
+    - θm: Linf **0.377 K** (< 0.5 K).
+    - qv: column relative L2 **1.95 %** (< 5 %).
+    - u, v: 0.14 and 0.27 m/s.
+    - T_sk: 0.16 K.
+    - PBLH, HFX, QFX and u*: within 0.6–3.2 %.
+    - Precipitation: none in either model.
+
+    Not met everywhere:
+    - θm peaks at 0.85 K at 2 h 50 min, and HFX is 13–30 W/m² low over hours 1–3,
+      with T_sk 0.6–0.9 K low. The candidates are the slab's unreproduced 30 s
+      sub-step and the u* lag (TODO above).
+    - qv per level is −16 % at the PBL-top level.
+    - Cirrus qi decays 4–10× slower than WRF's (sedimentation, donor cell vs PLM).
+
+    The tendency criterion is the instantaneous assertions' business and is not
+    re-measured here. Note and numbers: `data/eqwefic/notes/scm24h_gate.md`; case,
+    scripts and outputs in `data/eqwefic/scm24h_gate_20261202/`.
+
 ## 6. Test and authoring conventions (normative; summarized in CLAUDE.md)
 
 - Tendencies are observeds; assert at `time: 0.0`. Trajectory assertions only
