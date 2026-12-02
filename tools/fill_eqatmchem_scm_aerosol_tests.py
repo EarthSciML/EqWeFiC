@@ -16,7 +16,8 @@ Asserted, with the eqatmchem_scm test's values as WRF's: Aerosol.aer_t (every no
 Aerosol.num, Aerosol.water_hyst at rel 1e-5 (the eqatmchem_scm tests' bound); Aerosol.dp_wet at
 rel 3e-3 (WRF's is formed at ASTEM's opening phase-state pass, the totals are those after
 ASTEM_non_volatiles); and Aerosol.dr_astem = daer/conv1a wherever the eqatmchem_scm test asserts
-Rates.daer, at rel --dt-rel (default 1e-2), which the wet diameter's difference sets (the mass-transfer
+Rates.daer, at rel --dt-rel (default 6e-3: the measured worst is 5.6e-3 at step 364 and 1.5e-3 at
+step 1026, median 4e-5 and 9e-7), which the wet diameter's difference sets (the mass-transfer
 coefficient is close to linear in it).
 """
 import argparse
@@ -33,7 +34,7 @@ DROP = ["GasParticle.aer_t", "GasParticle.num", "GasParticle.dp_wet", "GasPartic
         "AerChem.r", "AerChem.n", "AerChem.water", "AerChem.hysw"]
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--dt-rel", type=float, default=1e-2)
+ap.add_argument("--dt-rel", type=float, default=6e-3)
 a = ap.parse_args()
 
 base = json.loads((ROOT / "couplings/eqatmchem_scm.esm").read_text())
@@ -91,7 +92,7 @@ for t in base["models"]["EqAtmChemScm"]["tests"]:
                         "the ones WRF handed ASTEM (rel 1e-5); the wet diameter (rel 3e-3: WRF's is formed at ASTEM's "
                         "opening phase-state pass); and ASTEM's component tendency dr_astem against WRF's daer/conv1a "
                         f"on the {nd} section rates the eqatmchem_scm test asserts (rel {a.dt_rel:g}, set by the wet "
-                        "diameter's difference). Real64 meteorology recomputed from real32 WRF, as in eqatmchem_scm."),
+                        "diameter's difference; measured worst 5.6e-3 at step 364, 1.5e-3 at 1026). Real64 meteorology recomputed from real32 WRF, as in eqatmchem_scm."),
         "time_span": t["time_span"],
         "parameter_overrides": po,
         "initial_conditions": ic,
