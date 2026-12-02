@@ -1,5 +1,5 @@
 {
-  "esm": "1.1.0",
+  "esm": "1.2.0",
   "metadata": {
     "name": "ntiedtke_moist_thermodynamics",
     "description": "The five mixed-phase thermodynamic functions of WRF's New Tiedtke scheme, and the Newton step towards saturation they are all in service of, the module functions at the foot of `phys/physics_mmm/cu_ntiedtke.F90` (WRF 4.8). Every moist calculation in the scheme -- the environmental saturation, the test parcel, the updraught condensation, the downdraught evaporation, the freezing of cloud water, the precipitation conversion -- goes through them, so they are factored into a template library that each component imports rather than restated.\n\nThe scheme's phase rule is a single smooth WEIGHT, `foealfa`, which is 1 above the freezing point, 0 at and below tmelt - 23 K, and the square of the linear ramp between. Everything else is that weight blended between a liquid and an ice branch: the latent heat (`foelhm`), the saturation vapour pressure (`foeewm`, two Magnus formulae), the Clausius-Clapeyron derivative scaled by L/cp (`foedem`), and the temperature rise per unit condensate (`foeldcpm`). Because ONE weight drives all four, a mixed-phase state is thermodynamically consistent by construction, and `foealfa` is written here once and applied by name in the other four.\n\nFREE-NAME CONTRACT. The bodies read the scheme's constants by the scoped names `par.tmelt`, `par.c2es`, `par.c3les`, `par.c3ies`, `par.c4les`, `par.c4ies`, `par.rtice`, `par.rtwat`, `par.r5alvcp`, `par.r5alscp`, `par.ralvdcp`, `par.ralsdcp`, `par.alv` and `par.als` -- that is, a consuming model MUST mount `ntiedtke_parameters.esm` under the key `par` and `lib/wrf_constants.esm` under `wrf`. It is the same keyed-factor convention the EarthSciDiscretizations column rules use for `dz`: a template library cannot mount a subsystem of its own, and threading fourteen constants through the parameter list of every call would drown the physics.\n\nThe argument is always a temperature and the functions are pointwise, so each applies elementwise to a shaped field as readily as to a scalar.\n\nThe library also carries the SATURATION NEWTON STEP itself -- `qsat_capped`, the two algebraically identical spellings `newton_increment_folded` and `newton_increment_scaled`, and the kcall = 0 environmental two-step adjustment `env_adjust_{T,q}` (and its mid state). They started in `saturation_adjustment.esm` and moved here when `cuinin.esm` turned out to need the same two steps over its own half-level axis: the adjustment is pointwise in (p, T, q), so the axis belongs to the consumer and the arithmetic belongs here.",
@@ -842,6 +842,280 @@
                   "pp": "pp"
                 }
               },
+              "pp": "pp"
+            }
+          }
+        ]
+      }
+    },
+    "up_increment1": {
+      "params": [
+        "tt",
+        "qq",
+        "pp"
+      ],
+      "description": "First Newton increment of the kcall = 1 (UPDRAUGHT) moist adjustment: the kcall = 1 spelling of the increment (`newton_increment_scaled`) where it is positive and ZERO otherwise. cuadjtqn wraps the whole kcall = 1 adjustment in `if (zcond > 0)`, so a subsaturated rising parcel passes through untouched rather than being dried.",
+      "body": {
+        "op": "ifelse",
+        "args": [
+          {
+            "op": ">",
+            "args": [
+              {
+                "op": "apply_expression_template",
+                "args": [],
+                "name": "newton_increment_scaled",
+                "bindings": {
+                  "tt": "tt",
+                  "qq": "qq",
+                  "pp": "pp"
+                }
+              },
+              0.0
+            ]
+          },
+          {
+            "op": "apply_expression_template",
+            "args": [],
+            "name": "newton_increment_scaled",
+            "bindings": {
+              "tt": "tt",
+              "qq": "qq",
+              "pp": "pp"
+            }
+          },
+          0.0
+        ]
+      }
+    },
+    "up_adjust_T_mid": {
+      "params": [
+        "tt",
+        "qq",
+        "pp"
+      ],
+      "description": "Temperature after the first kcall = 1 Newton step: tt + (L/cp)(tt) times `up_increment1`.",
+      "body": {
+        "op": "+",
+        "args": [
+          "tt",
+          {
+            "op": "*",
+            "args": [
+              {
+                "op": "apply_expression_template",
+                "args": [],
+                "name": "foeldcpm",
+                "bindings": {
+                  "tt": "tt"
+                }
+              },
+              {
+                "op": "apply_expression_template",
+                "args": [],
+                "name": "up_increment1",
+                "bindings": {
+                  "tt": "tt",
+                  "qq": "qq",
+                  "pp": "pp"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "up_adjust_q_mid": {
+      "params": [
+        "tt",
+        "qq",
+        "pp"
+      ],
+      "description": "Mixing ratio after the first kcall = 1 Newton step: qq minus `up_increment1`.",
+      "body": {
+        "op": "-",
+        "args": [
+          "qq",
+          {
+            "op": "apply_expression_template",
+            "args": [],
+            "name": "up_increment1",
+            "bindings": {
+              "tt": "tt",
+              "qq": "qq",
+              "pp": "pp"
+            }
+          }
+        ]
+      }
+    },
+    "up_increment2": {
+      "params": [
+        "tt",
+        "qq",
+        "pp"
+      ],
+      "description": "Second kcall = 1 Newton increment, evaluated at the mid state. Zero when the first step did nothing (the same `if (zcond > 0)`), and zero when the first increment is below `zcond_eps` in magnitude -- cuadjtqn's `if (abs(zcond) < 1.e-20) zcond1 = 0.`, which discards the second step after a negligible first one.",
+      "body": {
+        "op": "ifelse",
+        "args": [
+          {
+            "op": ">",
+            "args": [
+              {
+                "op": "apply_expression_template",
+                "args": [],
+                "name": "up_increment1",
+                "bindings": {
+                  "tt": "tt",
+                  "qq": "qq",
+                  "pp": "pp"
+                }
+              },
+              0.0
+            ]
+          },
+          {
+            "op": "ifelse",
+            "args": [
+              {
+                "op": "<",
+                "args": [
+                  {
+                    "op": "abs",
+                    "args": [
+                      {
+                        "op": "apply_expression_template",
+                        "args": [],
+                        "name": "up_increment1",
+                        "bindings": {
+                          "tt": "tt",
+                          "qq": "qq",
+                          "pp": "pp"
+                        }
+                      }
+                    ]
+                  },
+                  "par.zcond_eps"
+                ]
+              },
+              0.0,
+              {
+                "op": "apply_expression_template",
+                "args": [],
+                "name": "newton_increment_scaled",
+                "bindings": {
+                  "tt": {
+                    "op": "apply_expression_template",
+                    "args": [],
+                    "name": "up_adjust_T_mid",
+                    "bindings": {
+                      "tt": "tt",
+                      "qq": "qq",
+                      "pp": "pp"
+                    }
+                  },
+                  "qq": {
+                    "op": "apply_expression_template",
+                    "args": [],
+                    "name": "up_adjust_q_mid",
+                    "bindings": {
+                      "tt": "tt",
+                      "qq": "qq",
+                      "pp": "pp"
+                    }
+                  },
+                  "pp": "pp"
+                }
+              }
+            ]
+          },
+          0.0
+        ]
+      }
+    },
+    "up_adjust_T": {
+      "params": [
+        "tt",
+        "qq",
+        "pp"
+      ],
+      "description": "Temperature after BOTH kcall = 1 Newton steps -- the updraught result of cuadjtqn, used by the test parcel of cutypen and the updraught of cuascn and cubasmcn. The second step's L/cp is taken at the mid state, as the Fortran recomputes it there.",
+      "body": {
+        "op": "+",
+        "args": [
+          {
+            "op": "apply_expression_template",
+            "args": [],
+            "name": "up_adjust_T_mid",
+            "bindings": {
+              "tt": "tt",
+              "qq": "qq",
+              "pp": "pp"
+            }
+          },
+          {
+            "op": "*",
+            "args": [
+              {
+                "op": "apply_expression_template",
+                "args": [],
+                "name": "foeldcpm",
+                "bindings": {
+                  "tt": {
+                    "op": "apply_expression_template",
+                    "args": [],
+                    "name": "up_adjust_T_mid",
+                    "bindings": {
+                      "tt": "tt",
+                      "qq": "qq",
+                      "pp": "pp"
+                    }
+                  }
+                }
+              },
+              {
+                "op": "apply_expression_template",
+                "args": [],
+                "name": "up_increment2",
+                "bindings": {
+                  "tt": "tt",
+                  "qq": "qq",
+                  "pp": "pp"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "up_adjust_q": {
+      "params": [
+        "tt",
+        "qq",
+        "pp"
+      ],
+      "description": "Mixing ratio after both kcall = 1 Newton steps -- the updraught result of cuadjtqn.",
+      "body": {
+        "op": "-",
+        "args": [
+          {
+            "op": "apply_expression_template",
+            "args": [],
+            "name": "up_adjust_q_mid",
+            "bindings": {
+              "tt": "tt",
+              "qq": "qq",
+              "pp": "pp"
+            }
+          },
+          {
+            "op": "apply_expression_template",
+            "args": [],
+            "name": "up_increment2",
+            "bindings": {
+              "tt": "tt",
+              "qq": "qq",
               "pp": "pp"
             }
           }

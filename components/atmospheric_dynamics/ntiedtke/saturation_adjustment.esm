@@ -1,5 +1,5 @@
 {
-  "esm": "1.1.0",
+  "esm": "1.2.0",
   "metadata": {
     "name": "NTiedtkeSaturationAdjustment",
     "description": "`cuadjtqn`, the moist-adjustment kernel of WRF's New Tiedtke scheme (`phys/physics_mmm/cu_ntiedtke.F90:3256-3402`, WRF 4.8). It is the single most reused routine in the scheme: the environmental saturation in `cuinin`, the test parcel in `cutypen`, the updraught condensation in `cuascn` and `cubasmcn`, and the downdraught evaporation in `cudlfsn` and `cuddrafn` all go through it, several hundred times per column per model step.\n\nWhat it does is one thing in three dresses. Given a pressure and an unadjusted (T, q), it takes TWO Newton steps towards saturation, each step being\n\n    dq = (q - q_sat(T,p)) / (1 + q_sat dq_sat/dT L/cp)\n    T <- T + (L/cp) dq,   q <- q - dq\n\nwith every thermodynamic quantity mixed-phase through the single liquid-fraction weight of `moist_thermodynamics.esm`. The three `kcall` modes differ only in which increments they admit:\n\n* `kcall = 0`, the ENVIRONMENT (`env`): both steps unconditional and unsigned. Used to put the environmental temperature and humidity on the saturation curve at half levels.\n* `kcall = 1`, the UPDRAUGHT (`up`): CONDENSATION only. The whole adjustment is skipped unless the first increment is positive, so a subsaturated rising parcel is left alone rather than dried.\n* `kcall = 2`, the DOWNDRAUGHT (`dd`): EVAPORATION only. The first increment is clipped at zero, so a saturated sinking parcel is left alone rather than condensed into.\n\nThey are exposed here as three separate pairs of observeds computed from the same input, rather than as one pair behind a mode switch, because that is what they are: three call sites wanting three different behaviours out of one piece of thermodynamics. A component that needs the updraught form reads `T_up`; nothing has to carry a mode code.\n\nTHE SAME NEWTON STEP IS WRITTEN TWO DIFFERENT WAYS IN THE ONE ROUTINE, and both spellings are kept here. The `kcall = 0` and `kcall = 2` branches form the saturation correction with `zcor = 1/(1 - eps q_sat)` folded into `q_sat` first; the `kcall = 1` branch keeps `zcor = 1 - eps q_sat` un-inverted and multiplies it through, giving `(q zcor^2 - q_sat zcor)/(zcor^2 + q_sat zf)`. Multiply the first by `zcor^2/zcor^2` and it becomes the second exactly -- they are one formula, and the scheme simply never rewrote one of them. The templates `newton_increment_folded` and `newton_increment_scaled` carry the two spellings and say so; they agree to round-off, and the .esm keeps both only so that neither branch is a re-derivation.\n\nSECOND-STEP GUARD. Both guarded modes discard the second Newton step when the first increment is below 1e-20 in magnitude -- `kcall = 1` sets it to zero outright, `kcall = 2` merely re-clips it at zero. The asymmetry is in the Fortran and is reproduced.\n\nThe component is POINTWISE, over an index set `pt` of independent adjustment states, because that is how the routine is used: each of its several hundred invocations per step is an independent (p, T, q) problem, and the reference is a tape of exactly those invocations.",
@@ -130,30 +130,6 @@
           ],
           "description": "Environmental mixing ratio after both Newton steps."
         },
-        "c_up1_raw": {
-          "type": "unknown",
-          "units": "kg/kg",
-          "shape": [
-            "pt"
-          ],
-          "description": "First Newton increment of the updraught mode before the condensation test, in the scheme's un-inverted spelling."
-        },
-        "up_active": {
-          "type": "unknown",
-          "units": "1",
-          "shape": [
-            "pt"
-          ],
-          "description": "1 where the updraught mode does anything at all: the whole `kcall = 1` adjustment is inside `if (zcond > 0)`, so a subsaturated parcel passes through untouched."
-        },
-        "c_up1": {
-          "type": "unknown",
-          "units": "kg/kg",
-          "shape": [
-            "pt"
-          ],
-          "description": "First updraught increment as applied: the raw value where condensation occurs, zero otherwise."
-        },
         "T_up_mid": {
           "type": "unknown",
           "units": "K",
@@ -169,14 +145,6 @@
             "pt"
           ],
           "description": "Updraught mixing ratio after the first Newton step."
-        },
-        "c_up2": {
-          "type": "unknown",
-          "units": "kg/kg",
-          "shape": [
-            "pt"
-          ],
-          "description": "Second updraught increment: zero where the mode is inactive, and also zero where the first increment was below 1e-20 -- the Fortran's `if (abs(zcond) < 1.e-20) zcond1 = 0.`, which refuses to refine a correction already at the resolution of the mixing ratio."
         },
         "T_up": {
           "type": "unknown",
@@ -370,11 +338,11 @@
           }
         },
         {
-          "lhs": "c_up1_raw",
+          "lhs": "T_up_mid",
           "rhs": {
             "op": "apply_expression_template",
             "args": [],
-            "name": "newton_increment_scaled",
+            "name": "up_adjust_T_mid",
             "bindings": {
               "tt": "T_in",
               "qq": "q_in",
@@ -383,126 +351,42 @@
           }
         },
         {
-          "lhs": "up_active",
-          "rhs": {
-            "op": "ifelse",
-            "args": [
-              {
-                "op": ">",
-                "args": [
-                  "c_up1_raw",
-                  0.0
-                ]
-              },
-              1.0,
-              0.0
-            ]
-          }
-        },
-        {
-          "lhs": "c_up1",
-          "rhs": {
-            "op": "*",
-            "args": [
-              "up_active",
-              "c_up1_raw"
-            ]
-          }
-        },
-        {
-          "lhs": "T_up_mid",
-          "rhs": {
-            "op": "+",
-            "args": [
-              "T_in",
-              {
-                "op": "*",
-                "args": [
-                  "ldcpm_in",
-                  "c_up1"
-                ]
-              }
-            ]
-          }
-        },
-        {
           "lhs": "q_up_mid",
           "rhs": {
-            "op": "-",
-            "args": [
-              "q_in",
-              "c_up1"
-            ]
-          }
-        },
-        {
-          "lhs": "c_up2",
-          "rhs": {
-            "op": "*",
-            "args": [
-              "up_active",
-              {
-                "op": "ifelse",
-                "args": [
-                  {
-                    "op": "<",
-                    "args": [
-                      {
-                        "op": "abs",
-                        "args": [
-                          "c_up1"
-                        ]
-                      },
-                      "par.zcond_eps"
-                    ]
-                  },
-                  0.0,
-                  {
-                    "op": "apply_expression_template",
-                    "args": [],
-                    "name": "newton_increment_scaled",
-                    "bindings": {
-                      "tt": "T_up_mid",
-                      "qq": "q_up_mid",
-                      "pp": "p"
-                    }
-                  }
-                ]
-              }
-            ]
+            "op": "apply_expression_template",
+            "args": [],
+            "name": "up_adjust_q_mid",
+            "bindings": {
+              "tt": "T_in",
+              "qq": "q_in",
+              "pp": "p"
+            }
           }
         },
         {
           "lhs": "T_up",
           "rhs": {
-            "op": "+",
-            "args": [
-              "T_up_mid",
-              {
-                "op": "*",
-                "args": [
-                  {
-                    "op": "apply_expression_template",
-                    "args": [],
-                    "name": "foeldcpm",
-                    "bindings": {
-                      "tt": "T_up_mid"
-                    }
-                  },
-                  "c_up2"
-                ]
-              }
-            ]
+            "op": "apply_expression_template",
+            "args": [],
+            "name": "up_adjust_T",
+            "bindings": {
+              "tt": "T_in",
+              "qq": "q_in",
+              "pp": "p"
+            }
           }
         },
         {
           "lhs": "q_up",
           "rhs": {
-            "op": "-",
-            "args": [
-              "q_up_mid",
-              "c_up2"
-            ]
+            "op": "apply_expression_template",
+            "args": [],
+            "name": "up_adjust_q",
+            "bindings": {
+              "tt": "T_in",
+              "qq": "q_in",
+              "pp": "p"
+            }
           }
         },
         {

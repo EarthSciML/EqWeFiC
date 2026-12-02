@@ -107,6 +107,28 @@ match nothing here and are NOT reused -- see `data/eqwefic/notes/photolysis_diag
 gas mechanism
 (`chem/KPP/mechanisms/radm2` → `reaction_systems`), wet scavenging.
 
+**Later target: a MOSAIC + VBS `chem_opt` for secondary organic aerosol**
+(added 2026-11-14 at the user's request). `chem_opt = 170` carries the eight
+SORGAM SOA gas/aerosol pairs (ARO1 ... LIM2, `*_a01..a08`) but forms no SOA:
+in the reference run every SOA aerosol bin stays at its 1e-16 floor while the
+ARO1 gas reaches 2.5e-4 ppmv (`dumps/chem170_full`, calls 810 and 2101), and
+`module_mosaic2_driver.F:816-817` hard-codes `msoa_flag1 = 0  ! for testing`
+(not yet confirmed to be the path chem_opt = 170 takes). WRF v4.8 pairs MOSAIC
+with a volatility basis set (VBS) only under a SAPRC-99 or MOZART gas phase,
+never under CBM-Z: 198 (SAPRC-99, 4-bin MOSAIC, VBS-2), **204** (SAPRC-99,
+8-bin MOSAIC, VBS-2), 203 (204 + aqueous chemistry) and 202 (MOZART, 4-bin
+MOSAIC, aqueous, VBS-9). Proposed order, to be decided when the work starts:
+**204 first** -- same 8 sections as 170, so the MOSAIC inorganic components,
+section moving, coagulation, nucleation, dry deposition and the column
+couplings carry over with `NBIN = 8`, and no cloud chemistry. What is new:
+the SAPRC-99 mechanism (`chem/KPP/mechanisms/saprc99_mosaic_8bin_vbs2`, a
+`reaction_systems` translation like CBM-Z's), the VBS gas-phase aging and SOA
+yields, MOSAIC's SOA partitioning (`module_mosaic_therm.F` `equilibrium` /
+`soap` / `spfcn` -- an equilibrium solve, so written as its residual per the
+solver rule), the SOA emissions and host mapping, and a new reference capture
+with VOC-rich initial conditions (cf. `ESM_RICH_IC`). Then 203 for aqueous
+SOA. Inventory row: INVENTORY.md "MOSAIC + VBS SOA".
+
 Fire (EqAtmFire): the fire code is NCAR's **Community Fire Behavior Model**
 (`NCAR/fire_behavior`, the `phys/fire_behavior` submodule of WRF 4.8, pushed
 2026-09-04), not openwfm/WRF-SFIRE (WRF 4.4 base, last commit 2026-05-01).
@@ -639,6 +661,91 @@ SW → RRTM LW → Noah → Tiedtke → GWDO):
     - **Emissions, wet scavenging, cloud chemistry and convective tracer
       transport stay off** (the last has no New Tiedtke path in WRF-Chem), so
       they remain stage-1 gaps, as they were for RADM2.
+      (Update 2026-11-12: emissions and `wetdep_ls` were captured in
+      separate runs and are now components plus two coupled documents,
+      `couplings/emissions_column.esm` (208/208) and
+      `couplings/wetdep_ls_column.esm` (108/108). No chemistry column
+      exists yet to add their tendencies to: CBM-Z is a 0-D reaction
+      system, and the column that lifts it over `lev` beside vertmx,
+      Wesely, Madronich, emissions and wet deposition is the next coupling
+      step. Wet deposition over all 169 species was decided the same day:
+      WetDepLS got a species axis (`spc`, metaparameters NSPEC/NGAS), and
+      `couplings/wetdep_ls_column.esm` now binds all 169 on one mount, 18/18.)
+    - **CBM-Z chemistry column BUILT 2026-11-12: `couplings/cbmz_column.esm` (19470/19470; INVENTORY CBM-Z row). The scoping below is kept for its probes; on EarthSciAST main the lifted-assertion and reaction_systems-ref blockers are gone, and the lift works only through operator_compose with a translate entry per species (data/eqwefic/phase3_probes/cbmz_column/). Remaining: vertmx (ESD #53), Madronich j_col wiring, MOSAIC.**
+    - **Scoping the CBM-Z chemistry column (2026-11-12, not built).** Probed
+      on the `be1fafe6d` binary in `data/eqwefic/phase3_probes/lift_column/`:
+      * **Pointwise lifting of a 0-D system over `lev` WORKS** through a
+        `variable_map` with `lifting: "pointwise"`: a 3-level column feeding
+        a per-level `T` into an inline 0-D reaction system gave the right
+        per-level tendency (`colrs_inline.esm`), and the same for a 0-D model
+        mounted by `models.<k>` ref (`col_scalar.esm`). So CBM-Z does not
+        need rewriting over `lev`; its rate constants (T, M, 11 j-values,
+        and the ten peroxy-pool concentrations that close back onto the
+        mechanism's own species) would be lifted with it.
+      * **But the runner's assertion surface on a lifted field is broken:**
+        `Linf_error` on the lifted observed errors (`array state ... has no
+        cells in var_map`), and element assertions `X[k]` only evaluate when
+        the same test ALSO carries a bare-name assertion on `X`, which itself
+        errors (`col_elem.esm` vs `col_elem2.esm`). Every lifted test is
+        therefore red as written. That is a CLI finding to report, not to work
+        around; it decides whether the column can be tested on `be1fafe6d`.
+      * **`reaction_systems.<k>` `{ref}` mounts are refused** on `be1fafe6d`
+        (`mount_form_unsupported`, `colrs.esm`), and `cbmz.esm` carries its
+        reaction system beside two models, so a column document cannot reach
+        it by a `models.<k>` ref either. Options: a `subsystems.<k>` edge from
+        a wrapper model, or the newer binary (spec says all five bindings now
+        mount the form) -- the latter needs the user's go-ahead.
+      * **Species axes are needed elsewhere too.** `chem_vertical_mixing.esm`
+        (vertmx) and `wrf_wesely/deposition_velocity.esm` were one species
+        per instance (`C[lev]`, scalar `vd`/`igas`), exactly the shape
+        WetDepLS had. **Done 2026-11-12 for Wesely** (on `main`): `igas`,
+        `srfres` and everything downstream of them (Rb, vg_max, vg_ref, vd,
+        k_dep) are `[spc]`, the meteorology-only chain (stability function,
+        Ra, cellvg's integral) is shared, and the per-species equations are
+        plain arithmetic on `[spc]` arrays (name-aligned broadcast, esm-spec
+        4.3.4). 406/406 unchanged in count (64 tests of 6 gases instead of 406
+        one-gas tests). `surface_resistance.esm` (Rc) is still one gas per
+        instance and needs the same axis before the column can feed Wesely.
+        **vertmx is done but NOT on `main`:** every lowering rule on ESD `main`
+        is `where`-constrained to a bare `[lev]` field, so `D(K*D(C, lev), lev)`
+        on a `[lev, spc]` field is `unlowered_operator` (probe:
+        `data/eqwefic/phase3_probes/species_axis/vertmix_2d_probe.esm`). A
+        tracer variant of the rule (`varcoeff_face_laplacian_lev_flux_bc_tracer`,
+        `[lev, tracer]` with the axis renamed at the import edge) is on ESD
+        `main`, and the species-axis vertmix that uses it was merged into
+        EqWeFiC `main` on 2026-11-16 (merge 1920da5, unit strings respelled
+        `ppmv` so `esm validate` passes): 2360/2360 against the real64 vertmx
+        kernel, ten species per test. Also found while
+        writing it: on `be1fafe6d` a `makearray` region `[[1,1],[1,N]]` filled
+        by a rank-1 `[N]` value silently makes the WHOLE array NaN (spec 4.3.2
+        says singleton dimensions are excluded from the shape match); the rule
+        writes `output_idx: [1, s]` to avoid it. CLI finding, not filed.
+      * **Photolysis (checked 2026-11-12).** The chem170 run uses
+        **`phot_opt = 1` (Madronich)** (`data/eqwefic/chem170_scm/namelist.input`),
+        the same scheme the RADM2 work built. CBM-Z (`cbmz_mosaic.eqn`) reads
+        **11** distinct channels, not 14 -- `o31d, o33p, no2, no3o, hno2,
+        hno3, hno4, h2o2, ch2or, ch2om, n2o5`; the other photolyses are fixed
+        multiples of these (CH3OOH, ETHOOH and ROOH at 0.7 j_h2o2; ALD2 4.6e-4
+        and AONE 7.8e-5 j_no2; MGLY 9.64 and OPEN 9.04 j_ch2or; ...), which
+        `cbmz_rate_constants.esm` already writes. The KPP interface is
+        `jv(Pj_x) = ph_x/60`, and `j_values.esm`'s outputs are already that
+        jv in s^-1, so **the map is the identity on names for ten channels**
+        (`j_o31d, j_o33p, j_no2, j_no3o, j_hno2, j_hno3, j_hno4, j_h2o2,
+        j_ch2or, j_ch2om`). **`j_n2o5` must be bound to 0:** Madronich has no
+        N2O5 channel and `ph_n2o5` is filled only by Fast-J, so in the
+        reference `jv(23)` is exactly zero at every level of every dumped step
+        (FORTRAN_BUGS B28). The remaining gap is levels, not channels:
+        `madronich_column.esm` returns `j_col` at one `jlev`, so the column
+        needs `j_values` over every level (a `lev` axis, or the pointwise lift
+        once the lifted-assertion defect above is fixed); the 11 channels
+        then feed the lifted CBM-Z level by level.
+      * **What the coupling itself is:** per species, d c/dt = chemistry
+        (lifted CBM-Z, ppmv <-> molec/cm^3 by `conv = 1e-6 dens2con_a rho`)
+        + vertmx (with the Wesely flux as its lower boundary) + emissions
+        `dc_dt` + wetdep `dc_dt`; MOSAIC joins later. WRF applies these
+        operator-split in a fixed order, so the reference is a per-process
+        tendency at one state, not WRF's sequential step (CLAUDE.md,
+        operator-split schemes).
 1.5 Stubs live on this repo's `main` under `components/<domain>/…` mirroring
     the EarthSciModels layout. They are *not* opened as EarthSciModels PRs
     until their tests pass (finding 9).
@@ -2260,6 +2367,13 @@ SW → RRTM LW → Noah → Tiedtke → GWDO):
     dynamics.
 3.2 **EqAtmChem.esm**: EqWeather + emissions + RADM2 + deposition +
     photolysis, compared with a WRF-Chem `chem_opt=1` SCM-like run.
+    - **2026-11-14, first step on the chem_opt = 170 column**: `couplings/eqatmchem_scm.esm`
+      (103457/103457) drives the joint chemistry column from a meteorological column state
+      (WRFColumnGeometry + `wrf_chem_interface/chem_met_state.esm`); one-way, met state prescribed
+      at the step. Found B34 (chem temperature from moist theta), N128 (stale alt at chem time),
+      N129. Next: a Noah column to replace the prescribed surface fields, then the met tendencies
+      of this column (eqweather_scm's suite with Noah), then Madronich j-values on the model grid,
+      then vertmix. Notes: `data/eqwefic/notes/eqatmchem_scm.md`.
 3.3 **EqAtmFire.esm**: EqWeather + the fire_behavior (CFBM) components via the
     `wildlandfire.esm`-style coupling, compared with a **real-data WRF 4.8 + CFBM
     simulation of the Last Chance Fire (eastern Colorado, 2012-06-25)** with the
@@ -2326,6 +2440,49 @@ SW → RRTM LW → Noah → Tiedtke → GWDO):
     `lfn_hist`, `fmc_g` and the `fire_*_old` fields, then seed `fire_state` from
     the restored arrays when `config_flags%restart`) is worth doing in the
     `ctessum-claude/WRF` fork, but is not on the critical path for this run.
+
+    **Outcome (checked 2026-11-11).** Job 10593449 was pre-empted at 17:14
+    simulated (partial output in `runs/full/attempts_pre_20260919/`); the rerun,
+    job **10633194**, completed all 14 h cleanly (~34 h wall, 50 GB, every
+    wrfout and fire_output readable and finite). It is a code reference, not a
+    hindcast: 39.6 km² burned by 06Z against ~182 km² observed
+    (`fire_wind_height = 1 m`, constant 8 % `fmc_g` since `fmoist_run` is off),
+    so it cannot test the fuel-moisture model. wrfout has no physics
+    tendencies and fire_output no ROS, so level-set and column-physics stage-3
+    tests need a short instrumented 16Z-18:30Z rerun. Seven more
+    fire-to-atmosphere frames (18:20 to 06Z) are already extracted and replayed
+    for `fire_atmosphere_column_lastchance.esm`. Status, sanity checks and the
+    stage-3 proposal: `data/eqwefic/notes/lastchance_reference_run.md`.
+
+    **Instrumented rerun (submitted 2026-11-11).** 16Z to 18:31Z from the same
+    16Z input, built with `-DESM_DUMP` (WRF fork `earthsciml-instrumented-fire`
+    @ `2ba0985`, fire_behavior fork @ `497375b`, which add a location mode to
+    `module_esm_dump`: domain, step, column and fire-box gating, so a 40-rank
+    nested run can dump at named points). It dumps the six reference-suite
+    kernels at the 18:10/18:20/18:30 fire-head columns and an upwind control
+    column, and the level-set/ROS/flux hooks over the head region, at the
+    three radiation steps and their neighbours, plus the PBL/radiation/fire
+    tendencies of all of d05 every 10 min from 18Z. Job 12344598 runs only if
+    the smoke job 12344597 reproduces `runs/full`'s 16:10 state and dumps every
+    scheme. Setup, columns and file layout: the note above.
+
+    **TODO once EarthSciIntegrator solves algebraic loops: the trajectory's
+    lagged surface-layer inputs (2026-11-21).** `couplings/eqweather_scm_trajectory.esm`
+    holds sfclayrev's previous-step inputs (`ust_prev`, `mol_prev`, `qsfc`,
+    `hfx`, `qfx`, `pblh`) at their restart values for the whole 60 s step, which is
+    WRF's behaviour at dt = 60 s. In the continuous limit WRF's
+    `ust = 0.5 ust_prev + 0.5 k wspd/psix` (sf_sfclayrev.F90:782) settles within
+    about two steps at the fixed point `ust = k wspd/psix`. That raises flhc, and it
+    is why the ESM's T_sk sits +8.74e-4 K above WRF's real64 dt → 0 limit
+    (holding ust_prev at its t = 0 fixed point removes 78 %; the rest is u*
+    following the wind over the minute). **Fix:** couple the `*_prev` inputs to the
+    current Sfc/Lsm values, making u* an algebraic loop (it also feeds psiq and
+    zol) for EarthSciIntegrator to solve, not a lag written in `.esm`. Then move the
+    T_s/T_sk assertions from WRF dt = 60 s to the real64 dt → 0 limit
+    (`data/eqwefic/scm_ref_dtsens_r8/`). `sfclayrev.esm`'s 618 assertions stay
+    as they are, since they pin the Fortran's one-step average. Until then the
+    test keeps the dt = 60 s semantics (decided 2026-11-21). Measurements:
+    `data/eqwefic/notes/eqweather_trajectory.md`, "Cause of the T_sk offset".
 
 ## 6. Test and authoring conventions (normative; summarized in CLAUDE.md)
 

@@ -1,0 +1,27 @@
+{
+  "esm_integrator": "0.1.0",
+  "description": "Solve MOSAIC's MESA solid-liquid equilibrium of every size bin of every grid cell (mosaic_mesa_equilibrium.esm, unknowns on lev x bin x salt; the bins are independent, so the system is block diagonal, one fifteen-salt block per bin) with a bounded solve node (EarthSciIntegrator D95, PR #74): unknowns Mesa.e_salt (fifteen solid salt amounts, nmol/m3), residual Mesa's constraint 0 ~ g (g = S - 1 where MOSAIC lets the salt exchange, else 0), bound e_salt >= 0 (declared in the model as `lb`, esm 2.1.0, EarthSciAST #706; the run configuration does not state bounds since EarthSciIntegrator #74), so the solution is the complementarity e_salt >= 0, g <= 0, e_salt g = 0. The residual is scaled per salt by Mesa.salt_scale (EarthSciIntegrator D125): the salt's total electrolyte amount, floored at 1e-3 of the bin's largest. Unscaled, the bounded reformulation e - mid(0, e + g, inf) compares amounts (nmol/m3) with the dimensionless rate g, so near the root it measures e and the steps barely move; the scale makes the iteration work on salt_scale * g, as mesa_ptc steps each salt by a fraction of its amount, while the convergence test and the active set stay on the unscaled residual, so the solution and tolerance do not change. Semismooth Newton with a backtracking line search first (a salt MOSAIC does not let exchange has g identically 0 and stays at its bound, where the generalized Jacobian's row is the identity's); if it fails, one recover attempt with pseudo-time from the same start, dt0 1, growth uncapped (switched evolution relaxation, the step growing as the residual falls); if that fails too, pseudo-time again with growth 2. The uncapped step is chaotic near the complementarity kinks: on converged_s1080_lev56_bin3_c1 EarthSciIntegrator's Julia and Rust runtimes agree to roundoff for 15 pseudo-time steps, then part, and the Rust one cycles back to zero solid; the capped rung converges it (12/12 in both runtimes). Together they converge all twelve converged-state cases (the converged_* tests of components/aerosol/mosaic/mesa_salt_equilibrium.esm, from zero solid), within 2.1e-9 of the references and with their active sets: eight by Newton (3-8 iterations), four by the recover step (6-34 iterations). warm_start initial is the document's starting value e_salt = 0 (mesa_ptc starts every hand-off with no salt solid). axes: bin is the horizontal axis and lev the vertical one, so the salt axis lies inside a cell (EarthSciIntegrator D123): the residual's sum over the salts of a bin stays within the bin, and the solve factors one fifteen-salt block per bin. converged.residual 1e-10 matches the tolerance at which the EqWeFiC converged-state tests were generated (WRF's mesa_ptc at rtol 1e-10). The Fortran instead integrates by explicit Euler with an adaptive per-salt step to |phi| <= 1e-2, at most 80 passes; data/eqwefic/notes/mosaic_mesa_kelvin_solvers.md measures how far that stops from this solution.",
+  "model": "mosaic_mesa_equilibrium.esm",
+  "time": {"start": 0, "duration": "1 s"},
+  "step": {"dt": 1},
+  "operators": {
+    "mesa": {"select": {"components": "Mesa"}}
+  },
+  "schedule": {
+    "solve": "mesa",
+    "unknowns": ["Mesa.e_salt"],
+    "method": {
+      "newton": {},
+      "linesearch": "backtracking",
+      "scale": {"Mesa.e_salt": "Mesa.salt_scale"},
+      "converged": {"residual": 1e-10},
+      "maxiter": 200,
+      "recover": [
+        {"method": {"ptc": {"dt0": 1, "growth": "uncapped"}, "maxiter": 10000}},
+        {"method": {"ptc": {"dt0": 1, "growth": 2}, "maxiter": 10000}}
+      ]
+    },
+    "warm_start": "initial"
+  },
+  "axes": {"horizontal": ["bin"], "vertical": "lev"}
+}
