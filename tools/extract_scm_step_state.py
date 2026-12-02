@@ -86,12 +86,16 @@ def extract(step: int) -> dict:
     notes = []
     for k, n in SFC.items():
         x = scalar(sfc[n])
-        if abs(x) > 1e20:
+        if np.isfinite(x) and abs(x) > 1e20:
             notes.append(f"{k}: the kernel dump holds {x:.4g} (uninitialized at a cold start); written as 0.0")
             x = 0.0
         po[k] = x
     po["xtime0"] = scalar(pbl["xtime"])
     po["julian0"] = scalar(pbl["julian"])
+    for group, values in (("initial_conditions", ic), ("parameter_overrides", po)):
+        for name, value in values.items():
+            if not np.isfinite(value).all():
+                raise ValueError(f"Step {step} {group}.{name} contains a nonfinite value")
     return {
         "step": step,
         "sources": {
@@ -115,9 +119,9 @@ def main():
         test = doc["models"]["EqWeatherScm"]["tests"][0]
         bad = 0
         for k, want in test["initial_conditions"].items():
-            g = np.asarray(got["initial_conditions"][k]); w = np.asarray(want)
-            if g.shape != w.shape or np.max(np.abs(g - w)) > 0:
-                print(f"initial_conditions.{k}: differs"); bad += 1
+            if not np.array_equal(got["initial_conditions"][k], want):
+                print(f"initial_conditions.{k}: differs")
+                bad += 1
         for k, g in got["parameter_overrides"].items():
             w = test["parameter_overrides"].get(k, doc["models"]["EqWeatherScm"]["variables"].get(k, {}).get("default"))
             if w is None or g != w:
@@ -126,9 +130,9 @@ def main():
         sys.exit(1 if bad else 0)
     out = extract(a.step)
     path = os.path.join(REPO, f"couplings/tests/eqweather_scm_step{a.step}_state.json")
+    serialized = json.dumps(out, indent=1, allow_nan=False)
     with open(path, "w") as f:
-        json.dump(out, f, indent=1)
-        f.write("\n")
+        f.write(serialized + "\n")
     print(f"wrote {path}")
 
 
