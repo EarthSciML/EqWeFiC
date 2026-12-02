@@ -2484,6 +2484,21 @@ SW → RRTM LW → Noah → Tiedtke → GWDO):
     test keeps the dt = 60 s semantics (decided 2026-11-21). Measurements:
     `data/eqwefic/notes/eqweather_trajectory.md`, "Cause of the T_sk offset".
 
+    **EarthSciIntegrator process split: WSM6 states its theta tendency (2026-11-30).**
+    EarthSciIntegrator attributes each tendency term to a process by inlining the
+    assembly `EqWeatherScm` and the moist-theta conversion (its run config's `inline`,
+    integrator D144), so a run config can freeze radiation, surface and PBL into the
+    dynamics step and advance microphysics separately, as WRF does. That needs every
+    term to read ONE component: the microphysical theta term was
+    `(1 + eps qv) mp_dT_dt / Geo.exner`, reading WSM6 and the column geometry. So the
+    three heating blocks (melting/freezing, rescaled rates, saturation adjustment) now
+    take the Exner function as a coupling target (`exner_in`) and expose
+    `dtheta_dt = dT_dt / exner_in`, and `mp_dtheta_dt` is their sum. Pure addition for
+    the blocks (exner_in defaults to 1, no standalone test reads it); 278/278
+    eqweather_scm, 14/14 trajectory, 794/794 wsm6, 40/40 each microphysics column,
+    identical to main. The same pattern elsewhere (a tendency divided by a geometry or
+    air-density field outside its scheme) would need the same treatment.
+
 ## 6. Test and authoring conventions (normative; summarized in CLAUDE.md)
 
 - Tendencies are observeds; assert at `time: 0.0`. Trajectory assertions only

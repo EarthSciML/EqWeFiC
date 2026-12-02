@@ -5,7 +5,7 @@ The met state of step S is wrfout frame S of data/eqwefic/chem170_scm/run_full_m
 step S, which chem_driver sees; that capture's 28 dumps shared with dumps/chem170_full_mosaic are
 byte-identical, chem170_full/check_full_met.py).  The chemistry state, the chemistry inputs that stay
 prescribed and every chemistry expectation are the joint column's (couplings/chem170_column.esm at
-commit f0d7f56, read with `git show`, so another session's in-flight edits of that file do not leak in).
+commit JOINT_REV, read with `git show`, so another session's in-flight edits of that file do not leak in).
 
 Writes
   couplings/tests/chem170met_base_state_inputs.esm  Geo's time-invariant base state (generated data):
@@ -26,7 +26,7 @@ DUMPS = f'{D}/dumps/chem170_full_met'
 WRFOUT = f'{D}/chem170_full/run_met/wrfout_d01_1997-06-20_12:00:00'
 ESM = 'couplings/eqatmchem_scm.esm'
 BASE = 'couplings/tests/chem170met_base_state_inputs.esm'
-JOINT_REV = 'f74b936'
+JOINT_REV = '1ae7863'
 T0 = 300.0
 REL_MET = 1e-6
 TIERS = (1e2, 1e4, 1e6, 1e8)
@@ -35,7 +35,7 @@ SKIP = f'{D}/eqatmchem_scm/skip_r32.json'   # joint assertions this coupling mov
 WIDEN = 1e4          # rel 1e-9 -> 1e-5 and every absolute floor by the same factor
 
 # chemistry inputs the coupling now computes: dropped from the joint column's overrides
-COUPLED = {'CBMZColumn.' + k for k in 'T M_air M_fix H2O rho p alt ze qc w rain gsw T_sfc rh wetflag rainflag ustar rmol z0'.split()}
+COUPLED = {'CBMZColumn.' + k for k in 'T M_air M_fix H2O rho p alt ze qc w rain gsw T_sfc rh wetflag rainflag ustar rmol z0 exch_h'.split()}
 COUPLED |= {'GasParticle.' + k for k in 't_k p_atm relhum rh_pc'.split()}
 COUPLED |= {'AerChem.' + k for k in 'temp ptot cair rh ustar dz1'.split()}
 
@@ -119,6 +119,66 @@ def coupled_refs(S, dt):
     return ref
 
 
+def cbmz_widened(jt, S, alt):
+    """The widened tolerance of each CBM-Z column tendency of the joint test jt.
+
+    The joint bound is max(floor, 1e-14 L X, the vertmx bound) (+ the ASTEM exchange's scale on the four
+    exchanging gases): the floors are 1e-12 of the species' largest |tendency| and 1e-14 of its gross
+    chemical loss L X (fill_chem170_column_tests.py), and the vertmx bound is 1e-5 of the layer's gross
+    vertmx terms, or the replay's resolution (fill_cbmz_column_tests.py). Only the near-zero floors and the
+    exchange scale are scaled by ABS_WIDEN, as `widen` scales every floor; the vertmx bound is already
+    1e-5 of a gross term -- the scale the widening brings the chemistry floors to -- and scaling it by
+    ABS_WIDEN would make the boundary-layer assertions vacuous.
+
+    One term is added that the joint column does not need: this document's density is ChemMet's
+    1/alt_wrf, divided in real64, where the joint's is WRF's rho_phy, the same division rounded to
+    real32. The mixing ratio vertmx diffuses (X over rho) therefore differs from WRF's by
+    delta_k = rho_phy_k alt_k - 1 in each layer independently (under one real32 ulp), and where a
+    well-mixed gas's two fluxes nearly cancel (CH4, and API1/API2/LIM1/LIM2, which only mix and
+    deposit) that rounding is the whole of the net. Each layer's bound carries twice the stencil applied
+    to that perturbation, |conv/(rho dz) [a_k+1 (dphi_k+1 - dphi_k) - a_k (dphi_k - dphi_k-1)]| with
+    dphi = phi delta. Without it 111 assertions fail; every one needs a perturbation under 5.2e-8
+    (2026-12-02, data/eqwefic/vertmix_column_20261202/eqatmchem_fail_delta.txt)."""
+    gross = json.load(open(f'{D}/chem170_full/replay_mosaic/gross_{S}.json'))
+    jpo, jic = jt['parameter_overrides'], jt.get('initial_conditions', {})
+    rho = np.asarray(jpo['CBMZColumn.rho'], dtype=float)
+    ze = np.asarray(jpo['CBMZColumn.ze'], dtype=float)
+    K = np.asarray(jpo['CBMZColumn.exch_h'], dtype=float)
+    nlev = rho.size
+    zc = 0.5 * (ze[1:] + ze[:-1])
+    av = np.zeros(nlev + 1)
+    av[1:nlev] = 0.5 * (rho[1:] + rho[:-1]) / (zc[1:] - zc[:-1]) * np.maximum(K[1:nlev], 1e-6)
+    delta = rho * np.asarray(alt, dtype=float) - 1.0
+
+    def met_term(X):
+        dx = np.asarray(X, dtype=float) * delta          # conv dphi, conv common to neighbours to O(delta)
+        f = av[1:nlev] * (dx[1:] / rho[1:] - dx[:-1] / rho[:-1])   # flux of the perturbation, per conv/rho
+        net = np.append(f, 0.0) - np.insert(f, 0, 0.0)
+        return 2.0 * np.abs(net * rho / (rho * (ze[1:] - ze[:-1])))
+    exch = {}
+    for a in jt['assertions']:
+        if a['variable'].startswith('Join.aerosol_'):
+            exch[(a['variable'][len('Join.aerosol_'):], a['coords']['lev'])] = (a['expected'], a['tolerance']['abs'])
+    col = collections.defaultdict(dict)
+    for a in jt['assertions']:
+        if a['variable'].startswith('CBMZColumn.d'):
+            n, lev = a['variable'][len('CBMZColumn.d'):].split('_dt[')
+            col[n][int(lev.rstrip(']'))] = a
+    out = {}
+    for n, levs in col.items():
+        base = {k: a['expected'] - exch.get((n, k), (0.0, 0.0))[0] for k, a in levs.items()}
+        floor = 1e-12 * max(abs(x) for x in base.values())
+        for k, a in levs.items():
+            scale = exch.get((n, k), (0.0, 0.0))[1]
+            lx = 1e-14 * gross[n][k - 1] if n in gross else 0.0
+            t = widen(a['tolerance'])
+            X = jic.get(f'CBMZColumn.{n}', jpo.get(f'CBMZColumn.{n}'))
+            mterm = float(met_term(X)[k - 1]) if X is not None else 0.0
+            t['abs'] = ABS_WIDEN * (max(floor, lx) + scale) + (a['tolerance']['abs'] - scale) + mterm
+            out[a['variable']] = t
+    return out
+
+
 def widen(t):
     if t is None:
         return None
@@ -138,8 +198,8 @@ def main():
     tests = []
     for jt in joint['models']['Join']['tests']:
         S = int(jt['id'].rsplit('step', 1)[1])
-        k, e, wl, we, mo = (dump('cbmz_kpp', S), dump('emissions', S), dump('wetdep_ls', S),
-                            dump('wesely', S - 2), dump('mosaic', S))
+        k, e, wl, we, mo, vx = (dump('cbmz_kpp', S), dump('emissions', S), dump('wetdep_ls', S),
+                                dump('wesely', S - 2), dump('mosaic', S), dump('chem_vertmx', S - 2))
         po = {key: val for key, val in jt['parameter_overrides'].items() if key not in COUPLED}
         q = {n: frame(v, n, S) for n in ('QVAPOR', 'QCLOUD', 'QRAIN', 'QICE', 'QSNOW', 'QGRAUP')}
         po.update({
@@ -150,7 +210,7 @@ def main():
             'EqAtmChemScm.mu_p': float(frame(v, 'MU', S)), 'EqAtmChemScm.mu_b': float(frame(v, 'MUB', S)),
             'EqAtmChemScm.p_top': float(v['P_TOP'][S]), 'EqAtmChemScm.alt_wrf': fl(arr(e['alt'])),
             'EqAtmChemScm.tsk': float(arr(we['ta'])), 'EqAtmChemScm.ust': float(arr(we['ustar'])),
-            'EqAtmChemScm.rmol': float(arr(we['rmol'])), 'EqAtmChemScm.znt': float(arr(we['zntt'])),
+            'EqAtmChemScm.rmol': float(arr(we['rmol'])), 'EqAtmChemScm.exch_h': fl(arr(vx['ekmfull'])), 'EqAtmChemScm.znt': float(arr(we['zntt'])),
             'EqAtmChemScm.gsw': float(arr(e['gsw'])), 'EqAtmChemScm.rainncv': float(arr(wl['rain'])),
             'EqAtmChemScm.raincv': 0.0})
         # the coupled fields must equal what the joint column prescribed (checked here, not assumed)
@@ -159,6 +219,7 @@ def main():
         assert np.array_equal(jpo['CBMZColumn.qc'], po['EqAtmChemScm.qc'])
         assert jpo['CBMZColumn.rain'] == po['EqAtmChemScm.rainncv'] and jpo['CBMZColumn.T_sfc'] == po['EqAtmChemScm.tsk']
         assert jpo['AerChem.ustar'] == po['EqAtmChemScm.ust']
+        assert np.array_equal(jpo['CBMZColumn.exch_h'], po['EqAtmChemScm.exch_h'])
         # (i) met -> chem fields against what WRF handed the chemistry
         met = []
         def add(var, ref, rel=REL_MET, axis='lev'):
@@ -185,11 +246,12 @@ def main():
                         'tolerance': {'rel': 1e-3, 'abs': 1e-9}})
         # (ii) the joint column's assertions
         asr = []
+        czw = cbmz_widened(jt, S, arr(e['alt']))
         for a in jt['assertions']:
             b = dict(a)
             # SecMove's bounds are already 1e-5 of each quantity's largest rate (not a near-zero floor): kept as they are
             if mode == 'r32' and 'tolerance' in b and not b['variable'].startswith('SecMove.'):
-                b['tolerance'] = widen(b['tolerance'])
+                b['tolerance'] = czw[b['variable']] if b['variable'] in czw else widen(b['tolerance'])
             asr.append(b)
         dropped = collections.Counter()
         if mode == 'r32' and SKIP:
@@ -228,14 +290,14 @@ def main():
                             f"MET STATE: wrfout frame {S} of data/eqwefic/chem170_scm/run_full_met.sh (THM + t0, the six moist "
                             f"species, PH, W at each layer's lower face, MU; base state from couplings/tests/chem170met_base_state_inputs.esm). "
                             f"Still prescribed from the step: alt_wrf (the emissions dump's alt, N128), tsk, ust, rmol, znt (wesely dump of call "
-                            f"{S - 2} = ktau {S}), gsw (emissions dump), the step's grid-scale rain (wetdep_ls dump) and, from the joint "
+                            f"{S - 2} = ktau {S}), exch_h (the PBL's diffusivity vertmx mixes the gases with, ekmfull of the chem_vertmx dump of the same call), gsw (emissions dump), the step's grid-scale rain (wetdep_ls dump) and, from the joint "
                             f"column, the photolysis frequencies and every aerosol input. CHEMISTRY: the joint column's state and "
                             f"expectations, couplings/chem170_column.esm test chem170_joint_step{S} @ {JOINT_REV} (see its description). "
                             f"ASSERTED: (i) {len(met)} met -> chem fields against what WRF handed the chemistry, rel {REL_MET:g} (KPP TEMP, "
                             f"rho_phy, C_M, FIX(H2O), p_phy, z_at_w; MOSAIC's ptotclm, cairclm, relhumclm, temperature; rhchem; the flags "
                             f"exactly), and d_alt against the real64 offset of the frame (rel 1e-3); (ii) the joint column's {len(asr)} "
                             + ("assertions at their own tolerances." if mode == 'orig' else
-                               f"assertions with rel raised to 1e-5 and every absolute floor scaled by {ABS_WIDEN:g} (the CBM-Z floors, 1e-14 of each species gross loss, become 1e-5 of it): the chemistry now reads "
+                               f"assertions with rel raised to 1e-5 and every absolute floor scaled by {ABS_WIDEN:g} (the CBM-Z floors, 1e-14 of each species gross loss, become 1e-5 of it; the CBM-Z column's vertmx bound, already 1e-5 of the layer's gross vertmx terms, is not scaled, and gains twice the vertmx stencil applied to the real32 rounding of WRF's rho_phy against this document's 1/alt, which is the whole net tendency of a well-mixed gas such as CH4 where its two fluxes cancel): the chemistry now reads "
                                "real64 recomputations of WRF's real32 meteorology instead of the real32 values the joint column's "
                                "expectations were replayed at. The " + f"{sum(dropped.values())} joint assertions this moves beyond even that bound (" + json.dumps(dict(dropped)) + "; data/eqwefic/eqatmchem_scm/skip_r32.json: MTEM activity coefficients and nucleation, steep in the relative humidity and temperature, and at the shower step a few radicals whose net tendency cancels below 1e-5 of the gross terms) are asserted at the joint column's own tolerance against the same Fortran kernels re-run in real64 at THIS document's met inputs (astem_section_driver, mosaic_subproc_driver, cbmz_driver; data/eqwefic/eqatmchem_scm/replay_coupled.py, 2026-11-20). There the document agrees to 3e-13 (activities), 5e-14 (nucleation) and 2e-11 (radicals), and the replays at WRF's inputs reproduce the joint expectations exactly, so every one is the kernels' sensitivity to the real32-vs-real64 meteorology (up to 7e-3 in nucleation, 0.53 in a cancelling C2O3 net tendency); none is a branch flip.") +
                             " Filled by tools/fill_eqatmchem_scm_tests.py."),
