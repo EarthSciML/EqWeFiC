@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Fill the acoustic-step tests of components/atmospheric_dynamics/wrf_arw_3d from r8 WRF small-step dumps.
+
+usage: fill_wrf_acoustic_tests.py [<data-dir>]
+
+<data-dir> defaults to /projects/illinois/eng/cee/ctessum/ctessum/data/eqwefic/wrf_small_step. Its runs/<case>/dumps
+hold the 'ss_prep', 'small_step' and 'ss_finish' dumps of the ctessum-claude/WRF fork (branch earthsciml-instrumented,
+67de9ffb; data/eqwefic/notes/wrf_small_step_dumps.md).
+
+This only extracts numbers. Each acoustic routine is a forward (or, for advance_w, off-centred implicit) update
+x_new = x_old + dts (slow + fast), so the fast tendency WRF applied in a substep is (x_new - x_old)/dts minus the
+stage's slow tendency, both dumped; the inputs of the leaf are the dumped small-step state the routine read and the
+coefficients small_step_prep/calc_coef_w hold over the stage (ss_prep). For advance_w the leaf is evaluated at the
+off-centred state theta x_new + (1 - theta) x_old, theta = (1 + epssm)/2, the state WRF's implicit step evaluates
+its terms at (t_2ave, muave and the epssm weights of advance_w); the phi it compares against has WRF's mu* / mu_ts
+inconsistency removed (see acoustic_vertical.esm). Since the expected tendency is a difference of two states over dts
+less the slow tendency, it is resolved only to about one ulp of the larger of those; where the fast tendency is far
+smaller than the slow one (the first substep from rest, when the predictor's pressure gradient is nearly all of it), the
+bound is 1e-9 times the slow tendency's max instead of the field's. Tests are replaced by id.
+"""
+import json
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fill_wrf_arw_3d_tests import NXYL, REL, check, jl, rules  # noqa: E402
+
+DATA = sys.argv[1] if len(sys.argv) > 1 else '/projects/illinois/eng/cee/ctessum/ctessum/data/eqwefic/wrf_small_step'
+HERE = os.path.dirname(os.path.abspath(__file__))
+COMP = os.path.join(HERE, '..', 'components', 'atmospheric_dynamics', 'wrf_arw_3d')
+
+CASES = {
+    'grav2d_nodamp': ('grav2d_nodiff_nodamp', 'periodic', 'periodic',
+                      'em_grav2d_x (the dry 2-D gravity-wave case, flat, periodic x and y, run with NY 9 identical rows), NX 10, NY 9, NLEV 8, dx 100 m, dt 1 s, diff_opt 0, smdiv 0, emdiv 0'),
+    'grav2d': ('grav2d_nodiff', 'periodic', 'periodic',
+               'em_grav2d_x as grav2d_nodamp but with WRF\'s default acoustic damping, smdiv 0.1 and emdiv 0.01'),
+    'qss_periodic': ('qss_periodic_noemdiv', 'periodic', 'periodic',
+                     'em_quarter_ss dry (warm bubble in a sheared sounding) with periodic x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, smdiv 0.1, emdiv 0'),
+    'qss_open': ('qss_open_noemdiv', 'open', 'open', 'em_quarter_ss dry as qss_periodic but with open x and y'),
+}
+# substep -> (step, stage, iteration) for time_step_sound 6: 1 + 3 + 6 substeps a step
+SUB = {}
+n = 0
+for step in (1, 2):
+    for stage, m in ((1, 1), (2, 3), (3, 6)):
+        for it in range(1, m + 1):
+            n += 1
+            SUB[n] = (step, stage, it)
+CALLS = [1, 3, 8, 13]
+
+
+def load(run, name, call):
+    v = json.load(open(f'{DATA}/runs/{run}/dumps/esm_dump_{name}_{call}.json'))['vars']
+
+    def A(k):
+        x = v[k]
+        a = np.array(x['data'], dtype=float)
+        return a.reshape(x['shape'], order='F') if x['shape'] else a.ravel()[0]
+    return A
+
+
+def where(call):
+    step, stage, it = SUB[call]
+    return (f'acoustic substep {call} (step {step}, RK stage {stage}, substep {it}); the \'small_step\' dump of that '
+            f'substep and the \'ss_prep\' dump of its stage (call {3 * (step - 1) + stage})')
+
+
+def dumps(run, call):
+    step, stage, _ = SUB[call]
+    return load(run, 'small_step', call), load(run, 'ss_prep', 3 * (step - 1) + stage)
+
+
+def pressure(run, call):
+    S, Q = dumps(run, call)
+    m = 'WRFAcousticPressure'
+    ov = {f'{m}.mu_pp': jl(S('mut_mu')), f'{m}.t_pp': jl(S('mut_t')), f'{m}.ph_pp': jl(S('w_ph')),
+          f'{m}.muts': jl(S('mut_muts')), f'{m}.pm1': jl(S('in_pm1')), f'{m}.theta_s': jl(Q('t_save')),
+          f'{m}.alt': jl(Q('alt')), f'{m}.c2a': jl(Q('c2a')), f'{m}.c1h': jl(Q('c1h')), f'{m}.c2h': jl(Q('c2h')),
+          f'{m}.rdnw': jl(Q('rdnw')), f'{m}.smdiv': float(Q('smdiv'))}
+    asserts = [check(m, 'al_pp', 'x,y,l', S('prho_al'), 0.0), check(m, 'p_pp', 'x,y,l', S('prho_pm1'), 0.0),
+               check(m, 'p_div', 'x,y,l', S('prho_p'), 0.0)]
+    what = ('calc_p_rho after advance_w: its inputs mu, t, ph (mut_mu, mut_t, w_ph), muts and the previous pm1, its '
+            'outputs al, p (damped) and pm1 (undamped)')
+    return ov, asserts, what
+
+
+def theta(run, call):
+    S, Q = dumps(run, call)
+    m = 'WRFAcousticTheta'
+    dts = float(S('dts_rk'))
+    ref = (S('mut_t') - S('in_t')) / dts - Q('msfty')[:, None, :] * Q('t_tend')
+    ov = {f'{m}.u_pp': jl(S('uv_u')), f'{m}.v_pp': jl(S('uv_v')), f'{m}.ww_pp': jl(S('mut_ww')),
+          f'{m}.theta_s': jl(Q('t_save'))}
+    ov.update({f'{m}.{k}': jl(Q(k)) for k in ['msftx', 'msfty', 'fnm', 'fnp', 'rdnw']})
+    ov.update({f'{m}.{k}': float(Q(k)) for k in ['rdx', 'rdy', 'cf1', 'cf2', 'cf3']})
+    asserts = [check(m, 'dtheta_fast', 'x,y,l', ref, float(np.abs(Q('t_tend')).max()))]
+    what = ('advance_mu_t\'s theta update: inputs u, v after advance_uv (uv_u, uv_v), ww after advance_mu_t (mut_ww) '
+            'and t_save; expected (mut_t - in_t)/dts - msfty t_tend')
+    return ov, asserts, what
+
+
+def vertical(run, call):
+    S, Q = dumps(run, call)
+    m = 'WRFAcousticVertical'
+    dts = float(S('dts_rk'))
+    th = 0.5 * (1.0 + float(Q('epssm')))
+    g = float(Q('g'))
+    c1f, c2f = Q('c1f'), Q('c2f')
+    msfty, mut, muts = Q('msfty'), Q('mut'), S('mut_muts')
+    mf = lambda mu: c1f[None, :, None] * mu[:, None, :] + c2f[None, :, None]
+    # WRF's phi after advance_w divides the new W by muts; the tridiagonal that produced that W used mut
+    ph_eff = S('w_ph') - dts * th * g * msfty[:, None, :] * S('w_w') * (1.0 / mf(muts) - 1.0 / mf(mut))
+    ph_eff[:, 0, :] = S('w_ph')[:, 0, :]
+    avg = lambda new, old: th * new + (1.0 - th) * old
+    ref_w = (S('w_w') - S('in_w')) / dts - Q('rw_tend')
+    ref_w[:, 0, :] = 0.0  # the ground interface: kinematic boundary condition, imposed diagnostically
+    ref_ph = (ph_eff - S('in_ph')) / dts - msfty[:, None, :] * Q('ph_tend') / mf(mut)
+    ref_ph[:, 0, :] = 0.0
+    ov = {f'{m}.w_pp': jl(avg(S('w_w'), S('in_w'))), f'{m}.ph_pp': jl(avg(ph_eff, S('in_ph'))),
+          f'{m}.t_pp': jl(avg(S('mut_t'), S('in_t'))), f'{m}.mu_pp': jl(avg(S('mut_mu'), S('in_mu'))),
+          f'{m}.ww_pp': jl(S('mut_ww')), f'{m}.ph_s': jl(Q('ph_save')), f'{m}.theta_s': jl(Q('t_save')),
+          f'{m}.muts': jl(muts)}
+    ov.update({f'{m}.{k}': jl(Q(k)) for k in ['phb', 'alt', 'c2a', 'cqw', 'mut', 'c1h', 'c2h', 'c1f', 'c2f', 'rdnw',
+                                              'rdn', 'fnm', 'fnp', 'msfty']})
+    ov.update({f'{m}.{k}': float(Q(k)) for k in ['cf1', 'cf2', 'cf3']})
+    slow_ph = msfty[:, None, :] * Q('ph_tend') / mf(mut)
+    asserts = [check(m, 'dw_fast', 'x,y,ln', ref_w, float(np.abs(Q('rw_tend')).max())),
+               check(m, 'dph_fast', 'x,y,ln', ref_ph, float(np.abs(slow_ph).max()))]
+    what = ('advance_w: inputs the off-centred state theta new + (1 - theta) old of w, ph, t and mu (theta = (1 + '
+            'epssm)/2; new = w_w, w_ph, mut_t, mut_mu, old = in_*), ww after advance_mu_t, the stage\'s ph_save, '
+            't_save, c2a, alt, mut and the current muts; expected (w_w - in_w)/dts - rw_tend and (ph - in_ph)/dts - '
+            'msfty ph_tend/(c1f mut + c2f), with ph = w_ph less WRF\'s mu*/mu_ts difference (acoustic_vertical.esm), '
+            'both 0 at the ground interface')
+    return ov, asserts, what
+
+
+def momentum(run, call):
+    """advance_uv's pressure-gradient force is horizontal_pressure_gradient on the small-step perturbations."""
+    S, Q = dumps(run, call)
+    m = 'WRFHorizontalPressureGradient'
+    dts = float(S('dts_rk'))
+    assert float(Q('emdiv')) == 0.0, run
+    ov = {f'{m}.ph': jl(S('in_ph')), f'{m}.p': jl(S('in_p')), f'{m}.al': jl(S('in_al')), f'{m}.mu': jl(S('in_mu'))}
+    ov.update({f'{m}.{k}': jl(Q(k)) for k in ['php', 'alt', 'pb', 'muu', 'muv', 'cqu', 'cqv', 'c1h', 'c2h', 'fnm',
+                                              'fnp', 'rdnw', 'msfux', 'msfuy', 'msfvx', 'msfvy']})
+    ov.update({f'{m}.{k}': float(Q(k)) for k in ['rdx', 'rdy', 'cf1', 'cf2', 'cf3']})
+    asserts = [check(m, 'pg_u', 'xs,y,l', (S('uv_u') - S('in_u')) / dts - Q('ru_tend'), float(np.abs(Q('ru_tend')).max())),
+               check(m, 'pg_v', 'x,ys,l', (S('uv_v') - S('in_v')) / dts - Q('rv_tend'), float(np.abs(Q('rv_tend')).max()))]
+    what = ('advance_uv with emdiv 0: the small-step ph, p (damped), al and mu it reads (in_*) and the stage\'s php, '
+            'alt, pb and muu/muv; expected (uv_u - in_u)/dts - ru_tend, and the same for v. advance_uv\'s force is '
+            'exactly this component evaluated on the small-step perturbations with the predictor\'s coefficients')
+    return ov, asserts, what
+
+
+def mass(run, call):
+    """advance_mu_t's dmdt and ww are calc_ww_cp of the CURRENT full mass fluxes U* + U''."""
+    S, Q = dumps(run, call)
+    m = 'WRFVerticalMassFlux'
+    assert np.all(Q('mu_tend') == 0.0) and np.all(Q('msftx') == 1.0) and np.all(Q('msfty') == 1.0), run
+    c1h, c2h = Q('c1h'), Q('c2h')
+    ru = S('uv_u') + (c1h[None, :, None] * Q('muu')[:, None, :] + c2h[None, :, None]) * Q('u_save') / Q('msfuy')[:, None, :]
+    rv = S('uv_v') + (c1h[None, :, None] * Q('muv')[:, None, :] + c2h[None, :, None]) * Q('v_save') * Q('msfvx_inv')[:, None, :]
+    dnw = np.asarray(Q('dnw'))
+    ov = {f'{m}.ru': jl(ru), f'{m}.rv': jl(rv), f'{m}.c1h': jl(c1h), f'{m}.dnw': jl(dnw), f'{m}.msftx': jl(Q('msftx')),
+          f'{m}.znw': np.concatenate([[1.0], 1.0 + np.cumsum(dnw)]).tolist()}
+    ov.update({f'{m}.{k}': float(Q(k)) for k in ['rdx', 'rdy']})
+    term = float(Q('rdx')) * float(np.abs(ru).max()) * float(np.abs(dnw).max())
+    asserts = [check(m, 'dmu_dt', 'x,y', S('mut_mudf'), term), check(m, 'ww', 'x,y,ln', S('mut_ww') + Q('ww1'), term)]
+    what = ('advance_mu_t: the full mass fluxes it differences, u_2 + (c1h muu + c2h) u_save/msfuy after advance_uv (and '
+            'the same for v), and its outputs mudf = dmdt + mu_tend (mu_tend 0) and ww + ww_save; both bounds are 1e-9 '
+            'times the larger of the field\'s max and one summed divergence term, rdx max|ru| max|dnw| (%.3g Pa/s), '
+            'since the sums nearly cancel' % term)
+    return ov, asserts, what
+
+
+COMPONENTS = {
+    'acoustic_pressure.esm': ('WRFAcousticPressure', pressure, 'ac_prho', ['grav2d_nodamp', 'grav2d', 'qss_periodic', 'qss_open']),
+    'acoustic_theta.esm': ('WRFAcousticTheta', theta, 'ac_theta', ['grav2d_nodamp', 'qss_periodic', 'qss_open']),
+    'acoustic_vertical.esm': ('WRFAcousticVertical', vertical, 'ac_w', ['grav2d_nodamp', 'qss_periodic', 'qss_open']),
+    'horizontal_pressure_gradient.esm': ('WRFHorizontalPressureGradient', momentum, 'ac_uv', ['grav2d_nodamp', 'qss_periodic', 'qss_open']),
+    'vertical_mass_flux.esm': ('WRFVerticalMassFlux', mass, 'ac_mu', ['grav2d_nodamp', 'qss_periodic', 'qss_open']),
+}
+
+
+def main(only=None):
+    for fname, (model, fn, prefix, cases) in COMPONENTS.items():
+        if only and fname not in only:
+            continue
+        path = os.path.join(COMP, fname)
+        doc = json.load(open(path))
+        tests = {t['id']: t for t in doc['models'][model].get('tests', [])}
+        for case in cases:
+            run, bx, by, cdesc = CASES[case]
+            for call in CALLS:
+                ov, asserts, what = fn(run, call)
+                tid = f'{prefix}_{case}_ss{call}'
+                tests[tid] = {
+                    'id': tid,
+                    'description': (f'Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-smallstep, '
+                                    f'ctessum-claude/WRF earthsciml-instrumented 67de9ffb), {cdesc}; {where(call)}; '
+                                    f'{what}. Lateral rules injected: grids/wrf_arw_c {bx} along x, {by} along y. Every '
+                                    f'map factor is 1. Each assertion is the Linf error over the whole field, bounded by '
+                                    f'{REL:g} times the largest |WRF value| of that field. Filled by '
+                                    f'tools/fill_wrf_acoustic_tests.py.'),
+                    'time_span': {'start': 0.0, 'end': 0.0},
+                    'operator_imports': [{'ref': '${ESD_ROOT}/grids/wrf_arw_c/' + r + '.esm',
+                                          'bindings': {'NX': NXYL[0], 'NY': NXYL[1], 'NLEV': NXYL[2]}} for r in rules(bx, by)],
+                    'parameter_overrides': ov,
+                    'assertions': asserts,
+                }
+        doc['models'][model]['tests'] = list(tests.values())
+        with open(path, 'w') as f:
+            json.dump(doc, f, indent=1)
+            f.write('\n')
+        print(fname, len(doc['models'][model]['tests']), 'tests')
+
+
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# couplings/eqweather_dry_ideal_split.esm: the large-step tendencies of the PROGNOSTIC state at a stage predictor
+# ---------------------------------------------------------------------------------------------------------------
+def split_state(Q):
+    """WRF's predictor y* (ss_prep: u_save, ..., mu_save and the predictor's mut, muu, muv) as the coupled state."""
+    c1h, c2h, c1f, c2f = Q('c1h'), Q('c2h'), Q('c1f'), Q('c2f')
+    lay = lambda mu: c1h[None, :, None] * mu[:, None, :] + c2h[None, :, None]
+    return {'U': lay(Q('muu')) * Q('u_save') / Q('msfuy')[:, None, :],
+            'V': lay(Q('muv')) * Q('v_save') * Q('msfvx_inv')[:, None, :],
+            'W': (c1f[None, :, None] * Q('mut')[:, None, :] + c2f[None, :, None]) * Q('w_save') / Q('msfty')[:, None, :],
+            'Th': lay(Q('mut')) * Q('t_save'), 'ph': Q('ph_save'), 'mu': Q('mu_save')}
+
+
+def split_test(run, stage):
+    Q = load(run, 'ss_prep', stage)
+    H = 'EqWeatherDryIdealSplit'
+    dnw = np.asarray(Q('dnw'))
+    ic = {f'{H}.{k}': jl(v) for k, v in split_state(Q).items()}
+    ov = {f'{H}.{k}': jl(Q(k)) for k in ['mub', 'phb', 'alb', 'pb', 'cqu', 'cqv', 'c1h', 'c2h', 'c1f', 'c2f',
+                                          'rdnw', 'dnw', 'rdn', 'fnm', 'fnp', 'msftx', 'msfty', 'msfux', 'msfuy', 'msfvx',
+                                          'msfvy']}
+    ov.update({f'{H}.{k}': float(Q(k)) for k in ['rdx', 'rdy', 'cf1', 'cf2', 'cf3']})
+    ov[f'{H}.znw'] = np.concatenate([[1.0], 1.0 + np.cumsum(dnw)]).tolist()
+    # cqw is the mixing ratio q on the interfaces as pg_buoy_w reads it (0 dry); ss_prep holds 1/(1 + q), written over it
+    assert np.all(Q('cqw')[:, 1:-1, :] == 1.0), run  # 1 inside the column; WRF leaves the two ends unset (0)
+    ov[f'{H}.cqw'] = np.zeros_like(Q('cqw')).transpose(0, 2, 1).tolist()
+    # the lid extrapolation weights (start_em.F): cfn = (dnw/2 + dn)/dn, cfn1 = -dnw/2/dn at the top layer
+    dn_top = 1.0 / float(Q('rdn')[-2])
+    ov[f'{H}.cfn'] = (0.5 * dnw[-1] + dn_top) / dn_top
+    ov[f'{H}.cfn1'] = -0.5 * dnw[-1] / dn_top
+    nx, ny = Q('mub').shape
+    ov.update({f'{H}.f': np.zeros((nx, ny)).tolist(), f'{H}.e': np.zeros((nx, ny)).tolist(),
+               f'{H}.sina': np.zeros((nx, ny)).tolist(), f'{H}.cosa': np.ones((nx, ny)).tolist()})
+    ov.update({f'{H}.{k}': 0.0 for k in ['open_xs', 'open_xe', 'open_ys', 'open_ye']})
+    hyd = float(Q('g')) * float(np.abs(Q('mut')).max())  # size of the hydrostatic terms that cancel in rw_tend
+    c1f, c2f, msfty, mut = Q('c1f'), Q('c2f'), Q('msfty'), Q('mut')
+    asserts = [check(H, 'ru_tend_dyn', 'xs,y,l', Q('ru_tend'), 0.0), check(H, 'rv_tend_dyn', 'x,ys,l', Q('rv_tend'), 0.0),
+               check(H, 'rw_tend_dyn', 'x,y,ln', Q('rw_tend'), hyd), check(H, 't_tend_dyn', 'x,y,l', Q('t_tend'), 0.0),
+               check(H, 'ph_tend_dyn', 'x,y,ln', Q('ph_tend'), 0.0)]
+    tid = f'split_grav2d_nodamp_stage{stage}'
+    return {'id': tid,
+            'description': (f'Reference: WRF 4.8 r8 build (code/.build-cache/wrf-r8-smallstep, ctessum-claude/WRF '
+                            f'earthsciml-instrumented 67de9ffb), {CASES["grav2d_nodamp"][3]}; the \'ss_prep\' dump of RK '
+                            f'stage {stage} of step 1. Initial state: the stage predictor y* (u_save, v_save, w_save, '
+                            f't_save, ph_save, mu_save) coupled with the predictor\'s column masses (muu, muv, mut) into '
+                            f'U, V, W, Theta, phi\', mu\'; expected: the stage\'s large-step tendencies ru_tend, rv_tend, '
+                            f'rw_tend, t_tend and ph_tend, which WRF adds in every acoustic substep (no diffusion in this '
+                            f'run, so they are rk_tendency\'s alone). This tests the diagnosis of u, v, w, theta\', the '
+                            f'column masses and the mass fluxes from the prognostic state against the arrays WRF itself '
+                            f'computed. rw_tend is hydrostatically balanced to ~1e-9 of terms of size g mu_t, so its bound '
+                            f'is 1e-9 g max|mu_t| ({1e-9 * hyd:.3g}). The acoustic parts are 0 at y = y*. Filled by '
+                            f'tools/fill_wrf_acoustic_tests.py.'),
+            'time_span': {'start': 0.0, 'end': 0.0},
+            'initial_conditions': ic, 'parameter_overrides': ov, 'assertions': asserts}
+
+
+def main_split():
+    path = os.path.join(HERE, '..', 'couplings', 'eqweather_dry_ideal_split.esm')
+    doc = json.load(open(path))
+    m = doc['models']['EqWeatherDryIdealSplit']
+    tests = {t['id']: t for t in m.get('tests', [])}
+    for stage in (1, 2, 3):
+        t = split_test('grav2d_nodiff_nodamp', stage)
+        tests[t['id']] = t
+    m['tests'] = list(tests.values())
+    with open(path, 'w') as f:
+        json.dump(doc, f, indent=1)
+        f.write('\n')
+    print('eqweather_dry_ideal_split.esm', len(m['tests']), 'tests')
+
+
+if __name__ == '__main__':
+    if sys.argv[2:] == ['split']:
+        main_split()
+    else:
+        main(sys.argv[2:] or None)
