@@ -39,6 +39,11 @@ CASES = {
     'qss_periodic': ('qss_periodic_noemdiv', 'periodic', 'periodic',
                      'em_quarter_ss dry (warm bubble in a sheared sounding) with periodic x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, smdiv 0.1, emdiv 0'),
     'qss_open': ('qss_open_noemdiv', 'open', 'open', 'em_quarter_ss dry as qss_periodic but with open x and y'),
+    'qss_periodic_em': ('qss_periodic', 'periodic', 'periodic',
+                        'em_quarter_ss dry with periodic x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, WRF\'s default '
+                        'acoustic damping smdiv 0.1 and emdiv 0.01 (and diff_opt 2, damp_opt 2, which enter only the slow '
+                        'tendencies)'),
+    'qss_open_em': ('qss_open', 'open', 'open', 'em_quarter_ss dry as qss_periodic_em but with open x and y'),
 }
 # substep -> (step, stage, iteration) for time_step_sound 6: 1 + 3 + 6 substeps a step
 SUB = {}
@@ -154,6 +159,67 @@ def momentum(run, call):
     return ov, asserts, what
 
 
+def face_diff(m, periodic):
+    """m[i] - m[i-1] on the NX+1 faces along the first axis: the periodic wrap at the edge faces, or 0 there
+    (WRF's i_start_up/i_end_up leave an open edge face out of advance_uv)."""
+    m = np.asarray(m)
+    d = np.concatenate([m[:1] - m[-1:], m[1:] - m[:-1], m[:1] - m[-1:]])
+    if not periodic:
+        d[0] = 0.0
+        d[-1] = 0.0
+    return d
+
+
+# the run that differs from a case's run only in emdiv = 0: at call 2 (the first substep of step 1's stage 2) both read
+# identical inputs, since stage 1's single substep has mudf = 0 and no smdiv history, so their u and v after advance_uv
+# differ by exactly WRF's filter increment
+EM_OFF = {'grav2d': 'grav2d_nodiff_smdivonly', 'qss_periodic_em': 'qss_periodic_noemdiv', 'qss_open_em': 'qss_open_noemdiv'}
+EM_CALLS = [1, 2, 8, 12]
+
+
+def filter_em(run, call):
+    """advance_uv's external-mode filter: c1h(k) mudf_xy(i) added to u per substep, from the dumped mudf."""
+    S, Q = dumps(run, call)
+    step, stage, it = SUB[call]
+    m = 'WRFExternalModeFilter'
+    dts = float(S('dts_rk'))
+    emdiv = float(Q('emdiv'))
+    assert emdiv > 0.0, run
+    periodic = [c for c in CASES.values() if c[0] == run][0][1] == 'periodic'
+    c1h = np.asarray(Q('c1h'))
+    mudf = S('in_mudf')
+    off = [v for k, v in EM_OFF.items() if CASES[k][0] == run][0]
+    if call == 2:
+        # WRF's own increment: u (and v) after advance_uv, less the same from the emdiv = 0 run
+        O = load(off, 'small_step', call)
+        assert np.array_equal(O('in_mudf'), mudf) and np.array_equal(O('in_u'), S('in_u')), (run, off)
+        em_u = (S('uv_u') - O('uv_u')) / dts
+        em_v = (S('uv_v') - O('uv_v')) / dts
+        src = (f'expected em_u = (u after advance_uv - the same in run {off}, identical but for emdiv = 0) / dts, '
+               f'WRF\'s own filter increment, and the same for v')
+    else:
+        # WRF: mudf_xy(i) = -emdiv dx (mudf(i,j) - mudf(i-1,j)) / msfuy(i,j); u += c1h(k) mudf_xy(i), over the substep dts
+        xu = -emdiv / float(Q('rdx')) * face_diff(mudf, periodic) / Q('msfuy')
+        yv = -emdiv / float(Q('rdy')) * face_diff(mudf.T, periodic).T * Q('msfvx_inv')
+        em_u = c1h[None, :, None] * xu[:, None, :] / dts
+        em_v = c1h[None, :, None] * yv[:, None, :] / dts
+        src = ('expected em_u = c1h(k) mudf_xy(i) / dts with mudf_xy(i) = -emdiv dx (mudf(i) - mudf(i-1)) / msfuy, '
+               'advance_uv\'s line applied to the dumped mudf (WRF does not dump mudf_xy; at call 2 the same line '
+               'matches WRF\'s own increment to 4e-13 of the field), and the same for v with dy and msfvx_inv')
+    ov = {f'{m}.mudf': jl(mudf), f'{m}.dts': dts, f'{m}.emdiv': emdiv,
+          f'{m}.c1h': jl(c1h), f'{m}.rdx': float(Q('rdx')), f'{m}.rdy': float(Q('rdy')),
+          f'{m}.msfuy': jl(Q('msfuy')), f'{m}.msfvx': jl(Q('msfvx'))}
+    zero = not np.any(mudf)
+    floor = 1.0 if zero else 0.0
+    if call == 2:  # a difference of two u fields, resolved to ~1e-13 of max|u| / dts rather than of the increment
+        floor = 1e-4 * max(float(np.abs(S('uv_u')).max()), float(np.abs(S('uv_v')).max())) / dts
+    asserts = [check(m, 'em_u', 'xs,y,l', em_u, floor), check(m, 'em_v', 'x,ys,l', em_v, floor)]
+    what = ('advance_uv\'s external-mode filter: input mudf = the dumped in_mudf, advance_mu_t\'s column-mass tendency of '
+            'the previous substep of the step, which WRF carries across RK stages (small_step_prep zeroes it only at '
+            'rk_step 1); ' + src + ('; mudf is 0 here, so every expected value is 0, bounded absolutely by 1e-9' if zero else ''))
+    return ov, asserts, what
+
+
 def mass(run, call):
     """advance_mu_t's dmdt and ww are calc_ww_cp of the CURRENT full mass fluxes U* + U''."""
     S, Q = dumps(run, call)
@@ -181,11 +247,12 @@ COMPONENTS = {
     'acoustic_vertical.esm': ('WRFAcousticVertical', vertical, 'ac_w', ['grav2d_nodamp', 'qss_periodic', 'qss_open']),
     'horizontal_pressure_gradient.esm': ('WRFHorizontalPressureGradient', momentum, 'ac_uv', ['grav2d_nodamp', 'qss_periodic', 'qss_open']),
     'vertical_mass_flux.esm': ('WRFVerticalMassFlux', mass, 'ac_mu', ['grav2d_nodamp', 'qss_periodic', 'qss_open']),
+    'external_mode_filter.esm': ('WRFExternalModeFilter', filter_em, 'ac_em', ['grav2d', 'qss_periodic_em', 'qss_open_em'], EM_CALLS),
 }
 
 
 def main(only=None):
-    for fname, (model, fn, prefix, cases) in COMPONENTS.items():
+    for fname, (model, fn, prefix, cases, *calls) in COMPONENTS.items():
         if only and fname not in only:
             continue
         path = os.path.join(COMP, fname)
@@ -193,7 +260,7 @@ def main(only=None):
         tests = {t['id']: t for t in doc['models'][model].get('tests', [])}
         for case in cases:
             run, bx, by, cdesc = CASES[case]
-            for call in CALLS:
+            for call in (calls[0] if calls else CALLS):
                 ov, asserts, what = fn(run, call)
                 tid = f'{prefix}_{case}_ss{call}'
                 tests[tid] = {
