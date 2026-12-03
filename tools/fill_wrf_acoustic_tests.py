@@ -299,7 +299,40 @@ def split_state(Q):
             'Th': lay(Q('mut')) * Q('t_save'), 'ph': Q('ph_save'), 'mu': Q('mu_save')}
 
 
-def split_test(run, stage):
+SPLIT_CASES = {  # test-id stem: (run, open flag, case description)
+    'grav2d_nodamp': ('grav2d_nodiff_nodamp', 0.0, CASES['grav2d_nodamp'][3]),
+    'qss_open': ('qss_open_nd', 1.0, 'em_quarter_ss made dry (qv 0 in the sounding; warm bubble in a sheared sounding) with open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 0, damp_opt 0, smdiv 0, emdiv 0'),
+    'qss_open_ray': ('qss_open_ray', 1.0, 'em_quarter_ss made dry with open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 0, damp_opt 2 (dampcoef 0.003 1/s, zdamp 5 km), smdiv 0, emdiv 0'),
+}
+RAYDESC = (' WRF\'s tendencies here also hold the damp_opt 2 Rayleigh terms, evaluated once per step at RK stage 1 '
+           '(rk_tendency\'s forward step) and added to every stage by rk_addtend_dry; they are taken out of the expected '
+           'sums using the run\'s \'tendf3d\' dump of step 1 (ctessum-claude/WRF 380e4cf8, code/.build-cache/'
+           'wrf-r8-tendf), and at stage 1, whose predictor is the state they were evaluated at, the Rayleigh '
+           'component\'s tendencies of U, V, W and Theta are asserted against them.')
+SPLIT_FILE = {'grav2d_nodamp': 'eqweather_dry_ideal_split.esm', 'qss_open': 'eqweather_dry_ideal_split_open.esm',
+              'qss_open_ray': 'eqweather_dry_ideal_split_open.esm'}
+
+
+def base_sounding(run):
+    """WRF's u_base, v_base, t_base, z_base (module_initialize_ideal.F: the first column of the initial state, z the
+    layer-mean height), from the stage-1 'ss_prep' dump's time-n state; and dampcoef, zdamp from the namelist."""
+    Q = load(run, 'ss_prep', 1)
+    phi = Q('phb')[0, :, 0] + Q('ph_1')[0, :, 0]
+    nml = open(f'{DATA}/runs/{run}/namelist.input').read()
+    import re
+    damp = int(re.search(r'^\s*damp_opt\s*=\s*(\d+)', nml, re.M).group(1))
+    num = lambda k: float(re.search(rf'^\s*{k}\s*=\s*([-0-9.eE]+)', nml, re.M).group(1))
+    return {'u_base': Q('u_1')[0, :, 0], 'v_base': Q('v_1')[0, :, 0], 't_base': Q('t_1')[0, :, 0],
+            'z_base': 0.5 * (phi[:-1] + phi[1:]) / float(Q('g')),
+            'dampcoef': num('dampcoef') if damp == 2 else 0.0, 'zdamp': num('zdamp')}
+
+
+def load_tendf(run, call):
+    return load(run, 'tendf3d', call)
+
+
+def split_test(case, stage):
+    run, opn, cdesc = SPLIT_CASES[case]
     Q = load(run, 'ss_prep', stage)
     H = 'EqWeatherDryIdealSplit'
     dnw = np.asarray(Q('dnw'))
@@ -319,46 +352,64 @@ def split_test(run, stage):
     nx, ny = Q('mub').shape
     ov.update({f'{H}.f': np.zeros((nx, ny)).tolist(), f'{H}.e': np.zeros((nx, ny)).tolist(),
                f'{H}.sina': np.zeros((nx, ny)).tolist(), f'{H}.cosa': np.ones((nx, ny)).tolist()})
-    ov.update({f'{H}.{k}': 0.0 for k in ['open_xs', 'open_xe', 'open_ys', 'open_ye']})
+    ov.update({f'{H}.{k}': opn for k in ['open_xs', 'open_xe', 'open_ys', 'open_ye']})
+    if SPLIT_FILE[case] != 'eqweather_dry_ideal_split.esm':  # the documents with the Rayleigh damping (Ray)
+        ov.update({f'{H}.{k}': (v.tolist() if hasattr(v, 'tolist') else v) for k, v in base_sounding(run).items()})
     hyd = float(Q('g')) * float(np.abs(Q('mut')).max())  # size of the hydrostatic terms that cancel in rw_tend
     c1f, c2f, msfty, mut = Q('c1f'), Q('c2f'), Q('msfty'), Q('mut')
-    asserts = [check(H, 'ru_tend_dyn', 'xs,y,l', Q('ru_tend'), 0.0), check(H, 'rv_tend_dyn', 'x,ys,l', Q('rv_tend'), 0.0),
-               check(H, 'rw_tend_dyn', 'x,y,ln', Q('rw_tend'), hyd), check(H, 't_tend_dyn', 'x,y,l', Q('t_tend'), 0.0),
-               check(H, 'ph_tend_dyn', 'x,y,ln', Q('ph_tend'), 0.0)]
-    tid = f'split_grav2d_nodamp_stage{stage}'
+    ru, rv, rw, tt = Q('ru_tend'), Q('rv_tend'), Q('rw_tend'), Q('t_tend')
+    ray = []
+    if case.endswith('_ray'):
+        # rk_addtend_dry added the stage-1 Rayleigh terms (tendf3d call 1) to every stage's tendency: take them out of
+        # WRF's sums, and at stage 1, where the frozen terms were evaluated at this very state, check them too
+        T = load_tendf(run, 1)
+        msfuy, msfvx, msfty = Q('msfuy'), Q('msfvx'), Q('msfty')
+        dU, dV, dW = T('ray_u') / msfuy[:, None, :], T('ray_v') / msfvx[:, None, :], T('ray_w') / msfty[:, None, :]
+        ru, rv, rw, tt = ru - dU, rv - dV, rw - dW, tt - T('ray_t') / msfty[:, None, :]
+        if stage == 1:
+            ray = [check('Ray', 'dU_ray', 'xs,y,l', dU, 0.0), check('Ray', 'dV_ray', 'x,ys,l', dV, 0.0),
+                   check('Ray', 'dW_ray', 'x,y,ln', dW, 0.0), check('Ray', 'dTh_ray', 'x,y,l', T('ray_t'), 0.0)]
+    asserts = [check(H, 'ru_tend_dyn', 'xs,y,l', ru, 0.0), check(H, 'rv_tend_dyn', 'x,ys,l', rv, 0.0),
+               check(H, 'rw_tend_dyn', 'x,y,ln', rw, hyd), check(H, 't_tend_dyn', 'x,y,l', tt, 0.0),
+               check(H, 'ph_tend_dyn', 'x,y,ln', Q('ph_tend'), 0.0)] + ray
+    tid = f'split_{case}_stage{stage}'
     return {'id': tid,
             'description': (f'Reference: WRF 4.8 r8 build (code/.build-cache/wrf-r8-smallstep, ctessum-claude/WRF '
-                            f'earthsciml-instrumented 67de9ffb), {CASES["grav2d_nodamp"][3]}; the \'ss_prep\' dump of RK '
+                            f'earthsciml-instrumented 67de9ffb), {cdesc}; the \'ss_prep\' dump of RK '
                             f'stage {stage} of step 1. Initial state: the stage predictor y* (u_save, v_save, w_save, '
                             f't_save, ph_save, mu_save) coupled with the predictor\'s column masses (muu, muv, mut) into '
                             f'U, V, W, Theta, phi\', mu\'; expected: the stage\'s large-step tendencies ru_tend, rv_tend, '
                             f'rw_tend, t_tend and ph_tend, which WRF adds in every acoustic substep (no diffusion in this '
                             f'run, so they are rk_tendency\'s alone). This tests the diagnosis of u, v, w, theta\', the '
                             f'column masses and the mass fluxes from the prognostic state against the arrays WRF itself '
-                            f'computed. rw_tend is hydrostatically balanced to ~1e-9 of terms of size g mu_t, so its bound '
+                            f'computed.{RAYDESC if case.endswith("_ray") else ""} rw_tend is hydrostatically balanced to ~1e-9 of terms of size g mu_t, so its bound '
                             f'is 1e-9 g max|mu_t| ({1e-9 * hyd:.3g}). The acoustic parts are 0 at y = y*. Filled by '
                             f'tools/fill_wrf_acoustic_tests.py.'),
             'time_span': {'start': 0.0, 'end': 0.0},
             'initial_conditions': ic, 'parameter_overrides': ov, 'assertions': asserts}
 
 
-def main_split():
-    path = os.path.join(HERE, '..', 'couplings', 'eqweather_dry_ideal_split.esm')
+def main_split(cases=('grav2d_nodamp',)):
+    fname = SPLIT_FILE[cases[0]]
+    path = os.path.join(HERE, '..', 'couplings', fname)
     doc = json.load(open(path))
     m = doc['models']['EqWeatherDryIdealSplit']
     tests = {t['id']: t for t in m.get('tests', [])}
-    for stage in (1, 2, 3):
-        t = split_test('grav2d_nodiff_nodamp', stage)
-        tests[t['id']] = t
+    for case in cases:
+        for stage in (1, 2, 3):
+            t = split_test(case, stage)
+            tests[t['id']] = t
     m['tests'] = list(tests.values())
     with open(path, 'w') as f:
         json.dump(doc, f, indent=1)
         f.write('\n')
-    print('eqweather_dry_ideal_split.esm', len(m['tests']), 'tests')
+    print(fname, len(m['tests']), 'tests')
 
 
 if __name__ == '__main__':
     if sys.argv[2:] == ['split']:
         main_split()
+    elif sys.argv[2:] == ['split_open']:
+        main_split(('qss_open', 'qss_open_ray'))
     else:
         main(sys.argv[2:] or None)
