@@ -287,7 +287,7 @@ def main(only=None):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# couplings/eqweather_dry_ideal_split.esm: the large-step tendencies of the PROGNOSTIC state at a stage predictor
+# couplings/eqweather_dry_ideal_split{,_open}.esm: the large-step tendencies of the PROGNOSTIC state at a stage predictor
 # ---------------------------------------------------------------------------------------------------------------
 def split_state(Q):
     """WRF's predictor y* (ss_prep: u_save, ..., mu_save and the predictor's mut, muu, muv) as the coupled state."""
@@ -304,6 +304,7 @@ SPLIT_CASES = {  # test-id stem: (run, open flag, case description)
     'qss_open': ('qss_open_nd', 1.0, 'em_quarter_ss made dry (qv 0 in the sounding; warm bubble in a sheared sounding) with open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 0, damp_opt 0, smdiv 0, emdiv 0'),
     'qss_open_ray': ('qss_open_ray', 1.0, 'em_quarter_ss made dry with open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 0, damp_opt 2 (dampcoef 0.003 1/s, zdamp 5 km), smdiv 0, emdiv 0'),
     'qss_open_diff1': ('qss_open_diff1', 1.0, 'em_quarter_ss made dry with open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 1, km_opt 1 (khdif = kvdif = 500 m2/s), bl_pbl_physics 0, damp_opt 0, smdiv 0, emdiv 0'),
+    'qss_open_full': ('qss_open_full', 1.0, 'em_quarter_ss made dry with open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 1, km_opt 1 (khdif = kvdif = 500 m2/s), bl_pbl_physics 0, damp_opt 2 (dampcoef 0.003 1/s, zdamp 5 km), smdiv 0.1, emdiv 0.01 (WRF\'s defaults)'),
 }
 DIFFDESC = (' WRF\'s tendencies here also hold the diff_opt 1 diffusion, evaluated once per step at RK stage 1 '
             '(rk_tendency\'s forward step) and added to every stage by rk_addtend_dry; it is taken out of the expected '
@@ -317,7 +318,10 @@ RAYDESC = (' WRF\'s tendencies here also hold the damp_opt 2 Rayleigh terms, eva
            'wrf-r8-tendf), and at stage 1, whose predictor is the state they were evaluated at, the Rayleigh '
            'component\'s tendencies of U, V, W and Theta are asserted against them.')
 SPLIT_FILE = {'grav2d_nodamp': 'eqweather_dry_ideal_split.esm', 'qss_open': 'eqweather_dry_ideal_split_open.esm',
-              'qss_open_ray': 'eqweather_dry_ideal_split_open.esm', 'qss_open_diff1': 'eqweather_dry_ideal_split_open.esm'}
+              'qss_open_ray': 'eqweather_dry_ideal_split_open.esm', 'qss_open_diff1': 'eqweather_dry_ideal_split_open.esm',
+              'qss_open_full': 'eqweather_dry_ideal_split_open.esm'}
+RAY_ON = ('_ray', '_full')  # cases whose run has damp_opt 2
+DIFF_ON = ('_diff1', '_full')  # cases whose run has diff_opt 1
 
 
 def base_sounding(run):
@@ -332,6 +336,16 @@ def base_sounding(run):
     return {'u_base': Q('u_1')[0, :, 0], 'v_base': Q('v_1')[0, :, 0], 't_base': Q('t_1')[0, :, 0],
             'z_base': 0.5 * (phi[:-1] + phi[1:]) / float(Q('g')),
             'dampcoef': num('dampcoef') if damp == 2 else 0.0, 'zdamp': num('zdamp')}
+
+
+def acoustic_namelist(run):
+    """smdiv, emdiv and the acoustic substep dts = time_step / time_step_sound of the run's namelist: what the split
+    documents' host reads for the divergence damping and the external-mode filter. A test carries them so that a case
+    built from it (tools/split_run_case.py) runs the WRF run's damping, and checks dts against the run config."""
+    import re
+    nml = open(f'{DATA}/runs/{run}/namelist.input').read()
+    num = lambda k: float(re.search(rf'^\s*{k}\s*=\s*([-0-9.eE]+)', nml, re.M).group(1))
+    return {'smdiv': num('smdiv'), 'emdiv': num('emdiv'), 'dts': num('time_step') / num('time_step_sound')}
 
 
 def load_tendf(run, call):
@@ -360,13 +374,14 @@ def split_test(case, stage):
     ov.update({f'{H}.f': np.zeros((nx, ny)).tolist(), f'{H}.e': np.zeros((nx, ny)).tolist(),
                f'{H}.sina': np.zeros((nx, ny)).tolist(), f'{H}.cosa': np.ones((nx, ny)).tolist()})
     ov.update({f'{H}.{k}': opn for k in ['open_xs', 'open_xe', 'open_ys', 'open_ye']})
-    if SPLIT_FILE[case] != 'eqweather_dry_ideal_split.esm':  # the documents with the Rayleigh damping (Ray)
+    ov.update({f'{H}.{k}': v for k, v in acoustic_namelist(run).items()})
+    if opn:  # the open cases set the Rayleigh sounding; the periodic em_grav2d_x tests leave Ray at its defaults (off)
         ov.update({f'{H}.{k}': (v.tolist() if hasattr(v, 'tolist') else v) for k, v in base_sounding(run).items()})
     hyd = float(Q('g')) * float(np.abs(Q('mut')).max())  # size of the hydrostatic terms that cancel in rw_tend
     c1f, c2f, msfty, mut = Q('c1f'), Q('c2f'), Q('msfty'), Q('mut')
     ru, rv, rw, tt = Q('ru_tend'), Q('rv_tend'), Q('rw_tend'), Q('t_tend')
     ray = []
-    if case.endswith('_ray'):
+    if case.endswith(RAY_ON):
         # rk_addtend_dry added the stage-1 Rayleigh terms (tendf3d call 1) to every stage's tendency: take them out of
         # WRF's sums, and at stage 1, where the frozen terms were evaluated at this very state, check them too
         T = load_tendf(run, 1)
@@ -377,7 +392,7 @@ def split_test(case, stage):
             ray = [check('Ray', 'dU_ray', 'xs,y,l', dU, 0.0), check('Ray', 'dV_ray', 'x,ys,l', dV, 0.0),
                    check('Ray', 'dW_ray', 'x,y,ln', dW, 0.0), check('Ray', 'dTh_ray', 'x,y,l', T('ray_t'), 0.0)]
     dif = []
-    if case.endswith('_diff1'):
+    if case.endswith(DIFF_ON):
         # the same for the diff_opt 1 diffusion: hdiff_* + vdiff_* of step 1, divided by the map factor as
         # rk_addtend_dry adds them; the component reads t_init, the K fields and kvdif, which the host carries
         T = load_tendf(run, 1)
@@ -397,7 +412,7 @@ def split_test(case, stage):
                check(H, 'rw_tend_dyn', 'x,y,ln', rw, hyd), check(H, 't_tend_dyn', 'x,y,l', tt, 0.0),
                check(H, 'ph_tend_dyn', 'x,y,ln', Q('ph_tend'), 0.0)] + ray + dif
     tid = f'split_{case}_stage{stage}'
-    tendf_run = case.endswith('_ray') or case.endswith('_diff1')
+    tendf_run = case.endswith(RAY_ON + DIFF_ON)
     build = ('code/.build-cache/wrf-r8-tendf, ctessum-claude/WRF earthsciml-instrumented 380e4cf8' if tendf_run else
              'code/.build-cache/wrf-r8-smallstep, ctessum-claude/WRF earthsciml-instrumented 67de9ffb')
     alone = '' if tendf_run else ' (no diffusion in this run, so they are rk_tendency\'s alone)'
@@ -408,7 +423,7 @@ def split_test(case, stage):
                             f'U, V, W, Theta, phi\', mu\'; expected: the stage\'s large-step tendencies ru_tend, rv_tend, '
                             f'rw_tend, t_tend and ph_tend, which WRF adds in every acoustic substep{alone}. This tests the diagnosis of u, v, w, theta\', the '
                             f'column masses and the mass fluxes from the prognostic state against the arrays WRF itself '
-                            f'computed.{RAYDESC if case.endswith("_ray") else ""}{DIFFDESC if case.endswith("_diff1") else ""} rw_tend is hydrostatically balanced to ~1e-9 of terms of size g mu_t, so its bound '
+                            f'computed.{RAYDESC if case.endswith(RAY_ON) else ""}{DIFFDESC if case.endswith(DIFF_ON) else ""} rw_tend is hydrostatically balanced to ~1e-9 of terms of size g mu_t, so its bound '
                             f'is 1e-9 g max|mu_t| ({1e-9 * hyd:.3g}). The acoustic parts are 0 at y = y*. Filled by '
                             f'tools/fill_wrf_acoustic_tests.py.'),
             'time_span': {'start': 0.0, 'end': 0.0},
@@ -419,7 +434,7 @@ def main_split(cases=('grav2d_nodamp',)):
     fname = SPLIT_FILE[cases[0]]
     path = os.path.join(HERE, '..', 'couplings', fname)
     doc = json.load(open(path))
-    m = doc['models']['EqWeatherDryIdealSplit']
+    m = doc['models']['SplitTests']  # the test carrier: the host is mounted by reference, which drops its tests
     tests = {t['id']: t for t in m.get('tests', [])}
     for case in cases:
         for stage in (1, 2, 3):
@@ -436,6 +451,6 @@ if __name__ == '__main__':
     if sys.argv[2:] == ['split']:
         main_split()
     elif sys.argv[2:] == ['split_open']:
-        main_split(('qss_open', 'qss_open_ray', 'qss_open_diff1'))
+        main_split(('qss_open', 'qss_open_ray', 'qss_open_diff1', 'qss_open_full'))
     else:
         main(sys.argv[2:] or None)
