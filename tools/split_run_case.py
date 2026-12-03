@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Write a runnable case of a split-explicit dry-dynamics coupling from one of its tests and a run config.
+
+    split_run_case.py <coupling.esm> <test id> <run config> <case dir> [--set name=value ...] [--end T]
+
+couplings/eqweather_dry_ideal_split{,_open}.esm carry no meaningful default state: every test supplies the WRF
+state, base state and geometry of one RK stage predictor. A case is a copy of the files the coupling needs
+(couplings/, components/atmospheric_dynamics/wrf_arw_3d/, lib/) in which the test's initial conditions and parameter
+overrides become the host's defaults (couplings/lib/eqweather_dry_ideal_split_state.esm), plus the run config,
+written beside the coupling, which `esm plan` / `esm run` then take as they are.
+
+The tool also enforces the two things a run config must agree with in the model and that no planner checks:
+
+  * the acoustic substep. The external-mode filter divides by the host's dts, which must be the run config's
+    split_explicit step over its substeps. The tool derives dts from the run config and refuses a test whose dts
+    (the WRF run's time_step / time_step_sound, written by tools/fill_wrf_acoustic_tests.py) disagrees with it.
+  * the previous-substep reads. smdiv != 0 needs AcState.p_m1 in the node's `lag` and emdiv != 0 needs AcState.mudf
+    in its `carry` (EarthSciIntegrator D175); without them the damping is silently 0 and the filter its continuous
+    limit, so the tool refuses such a case.
+
+--set overrides a scalar host parameter after the test (e.g. --set smdiv=0); --end sets the run config's end time.
+"""
+import argparse, json, os, shutil, sys
+
+H = 'EqWeatherDryIdealSplit'
+STATE = os.path.join('couplings', 'lib', 'eqweather_dry_ideal_split_state.esm')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[1])
+    ap.add_argument('coupling')
+    ap.add_argument('test')
+    ap.add_argument('run_config')
+    ap.add_argument('case')
+    ap.add_argument('--set', action='append', default=[], metavar='NAME=VALUE')
+    ap.add_argument('--end', type=float)
+    a = ap.parse_args()
+
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(a.coupling)))
+    if os.path.exists(a.case):
+        shutil.rmtree(a.case)
+    for d in ['couplings/lib', 'components/atmospheric_dynamics/wrf_arw_3d', 'lib']:
+        shutil.copytree(os.path.join(repo, d), os.path.join(a.case, d))
+    for root, _, files in os.walk(os.path.join(a.case, 'components')):  # leaf tests are not run and are large
+        for f in files:
+            q = os.path.join(root, f)
+            c = json.load(open(q))
+            for m in c['models'].values():
+                m.pop('tests', None)
+            json.dump(c, open(q, 'w'))
+
+    doc = json.load(open(a.coupling))
+    tests = {t['id']: t for t in doc['models']['SplitTests']['tests']}
+    if a.test not in tests:
+        sys.exit(f'no test {a.test!r}; the tests are {sorted(tests)}')
+    t = tests[a.test]
+    doc['models']['SplitTests']['tests'] = []
+    json.dump(doc, open(os.path.join(a.case, 'couplings', os.path.basename(a.coupling)), 'w'), indent=1)
+
+    sp = os.path.join(a.case, STATE)
+    state = json.load(open(sp))
+    host = state['models'][H]['variables']
+    for k, v in list(t['initial_conditions'].items()) + list(t['parameter_overrides'].items()):
+        comp, name = k.split('.', 1)
+        if comp != H or name not in host:
+            sys.exit(f'test key {k} is not a host variable')
+        host[name]['default'] = v
+    for kv in a.set:
+        name, v = kv.split('=', 1)
+        if name not in host or 'shape' in host[name]:
+            sys.exit(f'--set {name}: not a scalar host parameter')
+        host[name]['default'] = float(v)
+
+    rc = json.load(open(a.run_config))
+    node = rc['schedule']['split_explicit']
+    dts = float(rc['step']['dt']) / int(node['substeps'])
+    if abs(host['dts']['default'] - dts) > 1e-12 * dts:
+        sys.exit(f'the test\'s dts {host["dts"]["default"]} s is not the run config\'s step over its substeps '
+                 f'({rc["step"]["dt"]} / {node["substeps"]} = {dts} s): the run config does not match the WRF run')
+    host['dts']['default'] = dts
+    if host['smdiv']['default'] != 0 and 'AcState.p_m1' not in node.get('lag', []):
+        sys.exit('smdiv != 0 but the run config does not lag AcState.p_m1: the divergence damping would be 0')
+    if host['emdiv']['default'] != 0 and 'AcState.mudf' not in node.get('carry', []):
+        sys.exit('emdiv != 0 but the run config does not carry AcState.mudf: the filter would read the current '
+                 'tendency (its continuous limit), not WRF\'s previous substep')
+    json.dump(state, open(sp, 'w'), indent=1)
+
+    if a.end is not None:
+        rc['time']['end'] = a.end
+    rc['description'] = f'{rc.get("description", "")} Case from test {a.test}.'.strip()
+    rp = os.path.join(a.case, 'couplings', os.path.basename(a.run_config))
+    json.dump(rc, open(rp, 'w'), indent=1)
+    print(f'case {a.case}: test {a.test}, dts {dts} s, smdiv {host["smdiv"]["default"]}, '
+          f'emdiv {host["emdiv"]["default"]}; run config {rp}')
+
+
+if __name__ == '__main__':
+    main()

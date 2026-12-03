@@ -1,0 +1,2432 @@
+{
+ "esm": "2.4.0",
+ "metadata": {
+  "name": "eqweather_dry_ideal_split_state",
+  "description": "The host and the stage-predictor state of the dry WRF-ARW dynamics on the C-grid as a time-split model, mounted by reference (with the `model` selector) by couplings/eqweather_dry_ideal_split.esm (periodic) and couplings/eqweather_dry_ideal_split_open.esm (open), which inject the lateral rule family on the mount edge; the wiring is couplings/lib/eqweather_dry_ideal_split_coupling.esm beside the large step's couplings/lib/eqweather_dry_ideal_coupling.esm. Neither model imports a discretization (esm-spec 9.7.10).\n\nThe host EqWeatherDryIdealSplit advances what WRF's RK3 and acoustic steps advance, the coupled momenta U, V, W (mass times velocity over map factor), the coupled perturbation potential temperature Theta = (c1h mu + c2h) theta', the perturbation geopotential phi' and the perturbation dry column mass mu', and diagnoses from them the u, v, w, theta', mu_t, mu_u, mu_v and mass fluxes that the large-step components read. Each state's tendency is the sum of a large-step, an acoustic and a frozen part:\n\n  dU/dt     = ru_tend + F_U(p'' + smdiv (p'' - p''_m1), alpha'', phi'', mu'') + E_U(mudf) + Ray_U + Diff_U   (rk_tendency; advance_uv)\n  dV/dt     = rv_tend + F_V(...) + E_V(mudf) + Ray_V + Diff_V\n  dmu/dt    = -integral of the divergence of (U, V) over the column   (advance_mu_t)\n  dTheta/dt = m_y t_tend - div(U'' theta*, V'' theta*, Omega'' theta*) + Ray_Th + Diff_Th  (advance_mu_t)\n  dW/dt     = rw_tend + vertical pressure gradient and buoyancy of the perturbations + Ray_W + Diff_W   (advance_w)\n  dphi/dt   = m_y ph_tend / (c1f mu* + c2f) + m_y (g W'' - Omega'' dphi*/deta) / (c1f mu* + c2f)\n\neach written as a sum of named host observeds, one per process (ru_tend_dyn + ac_pg_u_in + ac_em_u_in + ray_u_in + diff_u_in, ...), because a run config that lists the host in `inline` splits a tendency into operators by its summands outside any faq.\n\nThe acoustic parts are written in WRF's small-step variables, the perturbations x'' = x - x* from the RK stage's predictor y* (AcState): F_U and F_V are the horizontal pressure gradient (AcPg, the same component as the large step's Pg) evaluated on the perturbation pressure, inverse density, geopotential and column mass with the predictor's coefficients; p'' and alpha'' come from the linearised equation of state (AcP, acoustic_pressure.esm); the column-mass tendency and Omega of the current mass fluxes from the continuity diagnosis (AcVmf, vertical_mass_flux.esm); Theta's and W/phi's terms from acoustic_theta.esm (AcTh) and acoustic_vertical.esm (AcW); E_U and E_V from the external-mode filter (Em, external_mode_filter.esm). At y = y* every perturbation is 0 and every acoustic part vanishes, so integrated continuously (esm test, diffsol) this is the full compressible system with every term at the current state; the split appears only when EarthSciIntegrator's split_explicit node (D173) evaluates the large-step operator once per RK stage at y* and holds AcState's predictor copies (U_s, ..., c2a_s, alt_s, mut_s, ww_s) over the stage's substeps (hold, D174). Operator partition of a run config: slow Eos, Pg, Vmf, Adv, Geo, Pgb, Rot; fast, in forward-backward order, AcPg and Em, then AcVmf, AcTh and AcW; frozen Ray and Diff.\n\nDIFFUSION AND DAMPING. Ray (the damp_opt 2 Rayleigh damping, rayleigh_damping.esm, reading the host's sounding u_base, v_base, t_base, z_base and dampcoef, zdamp) and Diff (the diff_opt 1 constant-K diffusion on eta surfaces with km_opt 1 and no PBL scheme, constant_k_diffusion.esm, reading t_init, xkmhd = khdif, xkhh = khdif/prandtl, kvdif and the full inverse density of Eos) are frozen operators of split_explicit: evaluated once per big step at its start and added unchanged to every RK stage, as WRF's rk_tendency forward step fills the *_tendf arrays at RK stage 1 and rk_addtend_dry adds them to each stage; integrated continuously they are ordinary tendencies at the current state. dampcoef = 0 and xkmhd = xkhh = kvdif = 0 (the defaults) switch them off.\n\nWRF's divergence damping (smdiv) reads the previous substep's pressure and its external-mode filter (emdiv) the previous substep's column-mass tendency; neither is a function of the state. The damping is written with AcState.p_m1 = p'' (acoustic_pressure.esm), so that integrated continuously it is 0, and a run config whose split_explicit node lags that observed (EarthSciIntegrator D175, lag: [AcState.p_m1]) hands the fast operator its value at the start of the previous substep, which is WRF's damping exactly. The filter is written with AcState.mudf = AcVmf.dmu_dt, and the run config carries it (carry: [AcState.mudf]): the fast operator reads its value at the end of the step's previous substep, across RK stages, and 0 in the step's first substep, which is WRF's mudf (small_step_prep zeroes it only at rk_step 1). Integrated continuously, or under a run config that does not carry it, the filter reads the current tendency, -emdiv dx^2 d(dmu/dt)/dx / dts, the continuous limit of WRF's filter rather than 0; so a run with emdiv != 0 needs the carry, and one with smdiv != 0 the lag (tools/split_run_case.py checks both). The filter's tendency divides by the substep dts, a parameter that must equal the run config's step over its substeps (see dts).\n\nWHAT IS NOT WRF HERE, AND WHY. (1) WRF's advance_w divides by the column mass at two time levels (FORTRAN_BUGS N130): the buoyancy by mu_ts after this substep's advance_mu_t, phi's old-w half and the implicit coefficients by the predictor's mu_t, phi's new-w half by mu_ts. A theta-step of a state function cannot do that; here dphi uses mu_t* and the buoyancy the current mu_t (AcW.muts), the closest single choice, and mapping AcW.muts from AcState.mut_s instead gives WRF-with-one-time-level to round-off. (2) EarthSciIntegrator's theta-step weights the TENDENCY at the old and new substep states, while WRF weights the perturbation STATE (t_2ave, muave) and divides by the new column mass; the two agree where the tendency is linear in the substep's states, and differ in the buoyancy by a term of second order in the perturbations. (3) w damping, damp_opt 3, top_lid, sixth-order filtering, deformation-based K (km_opt 2/4), specified (relaxation) lateral boundaries, terrain (the kinematic lower boundary is 0 here) and moisture are not in the model yet.",
+  "license": "MIT",
+  "tags": [
+   "wrf",
+   "wrf-arw",
+   "dynamics",
+   "acoustic",
+   "split-explicit",
+   "c-grid",
+   "3d"
+  ],
+  "references": []
+ },
+ "metaparameters": {
+  "NX": {
+   "type": "integer",
+   "default": 10,
+   "description": "Mass cells along x."
+  },
+  "NY": {
+   "type": "integer",
+   "default": 9,
+   "description": "Mass cells along y."
+  },
+  "NLEV": {
+   "type": "integer",
+   "default": 8,
+   "description": "Eta layers."
+  }
+ },
+ "index_sets": {
+  "x": {
+   "kind": "interval",
+   "size": "NX"
+  },
+  "y": {
+   "kind": "interval",
+   "size": "NY"
+  },
+  "x_stag": {
+   "kind": "interval",
+   "size": {
+    "op": "+",
+    "args": [
+     "NX",
+     1
+    ]
+   }
+  },
+  "y_stag": {
+   "kind": "interval",
+   "size": {
+    "op": "+",
+    "args": [
+     "NY",
+     1
+    ]
+   }
+  },
+  "lev": {
+   "kind": "interval",
+   "size": "NLEV"
+  },
+  "lev_nodes": {
+   "kind": "interval",
+   "size": {
+    "op": "+",
+    "args": [
+     "NLEV",
+     1
+    ]
+   }
+  }
+ },
+ "models": {
+  "EqWeatherDryIdealSplit": {
+   "variables": {
+    "u": {
+     "type": "unknown",
+     "units": "m/s",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "description": "x wind (WRF u). Diagnosed from the prognostic state."
+    },
+    "v": {
+     "type": "unknown",
+     "units": "m/s",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "description": "y wind (WRF v). Diagnosed from the prognostic state."
+    },
+    "w": {
+     "type": "unknown",
+     "units": "m/s",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "vertical wind (WRF w). Diagnosed from the prognostic state."
+    },
+    "theta_p": {
+     "type": "unknown",
+     "units": "K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "theta_m perturbation (WRF t). Diagnosed from the prognostic state."
+    },
+    "ph": {
+     "type": "unknown",
+     "units": "m^2/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "Perturbation geopotential phi' (WRF ph_2), prognostic."
+    },
+    "mu": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "Perturbation dry column mass mu' (WRF mu_2), prognostic."
+    },
+    "ru": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "description": "coupled x mass flux (WRF ru). Diagnosed from the prognostic state."
+    },
+    "rv": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "description": "coupled y mass flux (WRF rv). Diagnosed from the prognostic state."
+    },
+    "mut": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "full dry column mass at the stage's time level (WRF mut). Diagnosed from the prognostic state."
+    },
+    "muts": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "full dry column mass after the stage's acoustic steps (WRF muts); equal to mut to round-off at the next stage. Diagnosed from the prognostic state."
+    },
+    "muu": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x_stag",
+      "y"
+     ],
+     "description": "full dry column mass at the u points (WRF muu). Diagnosed from the prognostic state."
+    },
+    "muv": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y_stag"
+     ],
+     "description": "full dry column mass at the v points (WRF muv). Diagnosed from the prognostic state."
+    },
+    "phb": {
+     "type": "parameter",
+     "units": "m^2/s^2",
+     "default": 0.0,
+     "description": "base-state geopotential (WRF phb).",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ]
+    },
+    "alb": {
+     "type": "parameter",
+     "units": "m^3/kg",
+     "default": 1.0,
+     "description": "base-state inverse density (WRF alb).",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ]
+    },
+    "pb": {
+     "type": "parameter",
+     "units": "Pa",
+     "default": 0.0,
+     "description": "base-state pressure (WRF pb).",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ]
+    },
+    "cqu": {
+     "type": "parameter",
+     "units": "1",
+     "default": 1.0,
+     "description": "moisture coefficient at the u points (WRF cqu); 1 in a dry run.",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ]
+    },
+    "cqv": {
+     "type": "parameter",
+     "units": "1",
+     "default": 1.0,
+     "description": "moisture coefficient at the v points (WRF cqv).",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ]
+    },
+    "c1h": {
+     "type": "parameter",
+     "units": "1",
+     "default": 1.0,
+     "description": "hybrid-coordinate mass coefficient (WRF c1h).",
+     "shape": [
+      "lev"
+     ]
+    },
+    "c2h": {
+     "type": "parameter",
+     "units": "Pa",
+     "default": 0.0,
+     "description": "hybrid-coordinate pressure offset (WRF c2h).",
+     "shape": [
+      "lev"
+     ]
+    },
+    "rdnw": {
+     "type": "parameter",
+     "units": "1",
+     "default": -10.0,
+     "description": "1/dnw (WRF rdnw).",
+     "shape": [
+      "lev"
+     ]
+    },
+    "dnw": {
+     "type": "parameter",
+     "units": "1",
+     "default": -0.1,
+     "description": "layer eta thickness (WRF dnw).",
+     "shape": [
+      "lev"
+     ]
+    },
+    "znw": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.0,
+     "description": "eta on the interfaces (WRF znw).",
+     "shape": [
+      "lev_nodes"
+     ]
+    },
+    "rdn": {
+     "type": "parameter",
+     "units": "1",
+     "default": -10.0,
+     "description": "1/dn (WRF rdn).",
+     "shape": [
+      "lev_nodes"
+     ]
+    },
+    "fnm": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.5,
+     "description": "upper interpolation weight (WRF fnm).",
+     "shape": [
+      "lev_nodes"
+     ]
+    },
+    "fnp": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.5,
+     "description": "lower interpolation weight (WRF fnp).",
+     "shape": [
+      "lev_nodes"
+     ]
+    },
+    "cf1": {
+     "type": "parameter",
+     "units": "1",
+     "default": 1.5,
+     "description": "ground extrapolation weight (WRF cf1)."
+    },
+    "cf2": {
+     "type": "parameter",
+     "units": "1",
+     "default": -0.5,
+     "description": "ground extrapolation weight (WRF cf2)."
+    },
+    "cf3": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.0,
+     "description": "ground extrapolation weight (WRF cf3)."
+    },
+    "rdx": {
+     "type": "parameter",
+     "units": "1/m",
+     "default": 0.0005,
+     "description": "1/dx."
+    },
+    "rdy": {
+     "type": "parameter",
+     "units": "1/m",
+     "default": 0.0005,
+     "description": "1/dy."
+    },
+    "msftx": {
+     "type": "parameter",
+     "units": "1",
+     "default": 1.0,
+     "description": "map factor (WRF msftx).",
+     "shape": [
+      "x",
+      "y"
+     ]
+    },
+    "msfux": {
+     "type": "parameter",
+     "units": "1",
+     "default": 1.0,
+     "description": "map factor (WRF msfux).",
+     "shape": [
+      "x_stag",
+      "y"
+     ]
+    },
+    "msfuy": {
+     "type": "parameter",
+     "units": "1",
+     "default": 1.0,
+     "description": "map factor (WRF msfuy).",
+     "shape": [
+      "x_stag",
+      "y"
+     ]
+    },
+    "msfvx": {
+     "type": "parameter",
+     "units": "1",
+     "default": 1.0,
+     "description": "map factor (WRF msfvx).",
+     "shape": [
+      "x",
+      "y_stag"
+     ]
+    },
+    "msfvy": {
+     "type": "parameter",
+     "units": "1",
+     "default": 1.0,
+     "description": "map factor (WRF msfvy).",
+     "shape": [
+      "x",
+      "y_stag"
+     ]
+    },
+    "open_xs": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.0,
+     "description": "1 if the west boundary is open."
+    },
+    "open_xe": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.0,
+     "description": "1 if the east boundary is open."
+    },
+    "open_ys": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.0,
+     "description": "1 if the south boundary is open."
+    },
+    "open_ye": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.0,
+     "description": "1 if the north boundary is open."
+    },
+    "adv_u_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "default": 0.0,
+     "description": "coupling target: advective tendency of U from Adv.",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ]
+    },
+    "adv_v_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "default": 0.0,
+     "description": "coupling target: advective tendency of V from Adv.",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ]
+    },
+    "adv_w_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "default": 0.0,
+     "description": "coupling target: advective tendency of mu w from Adv.",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ]
+    },
+    "adv_theta_in": {
+     "type": "parameter",
+     "units": "Pa*K/s",
+     "default": 0.0,
+     "description": "coupling target: advective tendency of mu theta from Adv.",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ]
+    },
+    "pg_u_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "default": 0.0,
+     "description": "coupling target: pressure-gradient tendency of U from Pg.",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ]
+    },
+    "pg_v_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "default": 0.0,
+     "description": "coupling target: pressure-gradient tendency of V from Pg.",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ]
+    },
+    "rw": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "Coupled vertical mass flux mu_f w / m_y (WRF rw). Diagnosed from the prognostic state."
+    },
+    "mub": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "Base-state dry column mass (WRF mub)."
+    },
+    "cqw": {
+     "type": "parameter",
+     "units": "1",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "Moisture mixing ratio on the interfaces (WRF cqw from calc_cq)."
+    },
+    "c1f": {
+     "type": "parameter",
+     "units": "1",
+     "shape": [
+      "lev_nodes"
+     ],
+     "default": 1.0,
+     "description": "Hybrid-coordinate mass coefficient on the interfaces (WRF c1f)."
+    },
+    "c2f": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "Hybrid-coordinate pressure offset on the interfaces (WRF c2f)."
+    },
+    "cfn": {
+     "type": "parameter",
+     "units": "1",
+     "default": 1.5,
+     "description": "Lid extrapolation weight of the top layer (WRF cfn)."
+    },
+    "cfn1": {
+     "type": "parameter",
+     "units": "1",
+     "default": -0.5,
+     "description": "Lid extrapolation weight of the layer below it (WRF cfn1)."
+    },
+    "msfty": {
+     "type": "parameter",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 1.0,
+     "description": "Map factor at the mass points, y component (WRF msfty)."
+    },
+    "f": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "Coriolis parameter (WRF f)."
+    },
+    "e": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "Horizontal Coriolis parameter (WRF e)."
+    },
+    "sina": {
+     "type": "parameter",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "Sine of the grid rotation (WRF sina)."
+    },
+    "cosa": {
+     "type": "parameter",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 1.0,
+     "description": "Cosine of the grid rotation (WRF cosa)."
+    },
+    "ph_tend_in": {
+     "type": "parameter",
+     "units": "Pa*m^2/s^3",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "Coupling target: the geopotential tendency (Geo)."
+    },
+    "pgb_w_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "Coupling target: the w pressure gradient and buoyancy (Pgb)."
+    },
+    "cor_u_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Coupling target: the Coriolis tendency of U (Rot)."
+    },
+    "cor_v_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Coupling target: the Coriolis tendency of V (Rot)."
+    },
+    "cor_w_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "Coupling target: the Coriolis tendency of W (Rot)."
+    },
+    "curv_u_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Coupling target: the curvature tendency of U (Rot)."
+    },
+    "curv_v_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Coupling target: the curvature tendency of V (Rot)."
+    },
+    "curv_w_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "Coupling target: the curvature tendency of W (Rot)."
+    },
+    "phi": {
+     "type": "unknown",
+     "units": "m^2/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "full geopotential phi_b + phi' on the interfaces."
+    },
+    "php": {
+     "type": "unknown",
+     "units": "m^2/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "full geopotential on the layers, the mean of its two interfaces (WRF calc_php)."
+    },
+    "ru_tend_dyn": {
+     "type": "unknown",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "description": "large-step tendency of U from these components: advection + horizontal pressure gradient."
+    },
+    "rv_tend_dyn": {
+     "type": "unknown",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "description": "large-step tendency of V: advection + horizontal pressure gradient."
+    },
+    "rw_tend_dyn": {
+     "type": "unknown",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "large-step tendency of mu w from these components: advection only (pg_buoy_w not yet a component)."
+    },
+    "t_tend_dyn": {
+     "type": "unknown",
+     "units": "Pa*K/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "large-step tendency of mu theta: advection."
+    },
+    "ph_tend_dyn": {
+     "type": "unknown",
+     "units": "Pa*m^2/s^3",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "Large-step tendency of the mass-coupled geopotential (WRF ph_tend after rk_tendency)."
+    },
+    "U": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Coupled x momentum U = (c1h mu_u + c2h) u / m_uy, prognostic (what WRF's RK3 and acoustic steps advance)."
+    },
+    "V": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Coupled y momentum V = (c1h mu_v + c2h) v / m_vx, prognostic."
+    },
+    "W": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "Coupled vertical momentum W = (c1f mu_t + c2f) w / m_y, prognostic."
+    },
+    "Th": {
+     "type": "unknown",
+     "units": "Pa*K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Coupled perturbation potential temperature Theta = (c1h mu_t + c2h) theta', prognostic."
+    },
+    "ac_pg_u_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: fast (acoustic) tendency of U, AcPg.pg_u."
+    },
+    "ac_pg_v_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: fast tendency of V, AcPg.pg_v."
+    },
+    "ac_w_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "coupling target: fast tendency of W, AcW.dw_fast."
+    },
+    "ac_ph_in": {
+     "type": "parameter",
+     "units": "m^2/s^3",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "coupling target: fast tendency of phi, AcW.dph_fast."
+    },
+    "ac_th_in": {
+     "type": "parameter",
+     "units": "Pa*K/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: fast tendency of Theta, AcTh.dtheta_fast."
+    },
+    "ac_mu_in": {
+     "type": "parameter",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "coupling target: tendency of mu, the column integral of the mass-flux divergence, AcVmf.dmu_dt."
+    },
+    "cq1": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "Moisture coefficient 1/(1 + q) on the interfaces (WRF cqw after pg_buoy_w overwrites it with cq1), for the acoustic w equation."
+    },
+    "th_tend_slow": {
+     "type": "unknown",
+     "units": "Pa*K/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Large-step tendency of Theta, m_y times the dynamics tendency of the coupled theta (WRF t_tend after rk_tendency)."
+    },
+    "ph_tend_slow": {
+     "type": "unknown",
+     "units": "m^2/s^3",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "Large-step tendency of phi', m_y ph_tend / (c1f mu_t + c2f) (WRF ph_tend as advance_w adds it)."
+    },
+    "mu_tend": {
+     "type": "unknown",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Tendency of mu': the column integral of the mass-flux divergence (AcVmf.dmu_dt; WRF advance_mu_t)."
+    },
+    "ray_u_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: Rayleigh-damping tendency of U, Ray.dU_ray (a frozen, once-per-step term)."
+    },
+    "ray_v_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: Rayleigh-damping tendency of V, Ray.dV_ray."
+    },
+    "ray_w_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "coupling target: Rayleigh-damping tendency of W, Ray.dW_ray."
+    },
+    "ray_th_in": {
+     "type": "parameter",
+     "units": "Pa*K/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: Rayleigh-damping tendency of Theta, Ray.dTh_ray."
+    },
+    "dampcoef": {
+     "type": "parameter",
+     "units": "1/s",
+     "default": 0.0,
+     "description": "Rayleigh damping rate at the model top, damp_opt = 2 (namelist dampcoef); 0 switches the damping off."
+    },
+    "zdamp": {
+     "type": "parameter",
+     "units": "m",
+     "default": 5000.0,
+     "description": "Depth of the Rayleigh damping layer below the model top (namelist zdamp)."
+    },
+    "u_base": {
+     "type": "parameter",
+     "units": "m/s",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Initial sounding x wind on its levels (WRF u_base), the state the Rayleigh damping relaxes toward."
+    },
+    "v_base": {
+     "type": "parameter",
+     "units": "m/s",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Initial sounding y wind on its levels (WRF v_base), the state the Rayleigh damping relaxes toward."
+    },
+    "t_base": {
+     "type": "parameter",
+     "units": "K",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Initial sounding perturbation potential temperature on its levels (WRF t_base), the state the Rayleigh damping relaxes toward."
+    },
+    "z_base": {
+     "type": "parameter",
+     "units": "m",
+     "shape": [
+      "lev"
+     ],
+     "default": [
+      1356.6951611804952,
+      3997.8962236825346,
+      6505.848075036696,
+      8900.647931620077,
+      11200.68188251823,
+      13481.56096766569,
+      15865.356899995388,
+      18455.51829719285
+     ],
+     "description": "Initial sounding height on its levels (WRF z_base), the state the Rayleigh damping relaxes toward. The default is the em_quarter_ss sounding for the default NLEV = 8 (module_initialize_ideal.F: the first column's initial layer-mean height), so the sounding lookup is well defined without an override; a run with a different sounding or NLEV must supply its own."
+    },
+    "smdiv": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.1,
+     "description": "Divergence damping of the acoustic pressure (WRF smdiv, namelist; 0.1 by default). It damps against AcState.p_m1, the pressure of the previous substep when the run config's split_explicit node lags it (EarthSciIntegrator D175); without the lag p_m1 = p'' and the damping is off."
+    },
+    "emdiv": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.01,
+     "description": "External-mode filter coefficient (WRF emdiv, namelist; 0.01 by default), external_mode_filter.esm. It filters with AcState.mudf, the column-mass tendency, which a run config that names it in its split_explicit carry (D175) takes from the end of the step's previous substep, as WRF's advance_uv does."
+    },
+    "dts": {
+     "type": "parameter",
+     "units": "s",
+     "default": 0.16666666666666666,
+     "description": "Acoustic substep (WRF dts_rk = dt / time_step_sound), which the external-mode filter's tendency divides by. It is NOT read from the run config: it must equal the run config's split_explicit step over its substeps (em_grav2d_x 1 s / 6; em_quarter_ss 12 s / 6 = 2 s), and tools/split_run_case.py, which writes a runnable case from a test of these documents and a run config, sets it from the run config and refuses a test that sets it otherwise. The default is em_grav2d_x's."
+    },
+    "ac_em_u_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: fast tendency of U from the external-mode filter, Em.em_u."
+    },
+    "ac_em_v_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: fast tendency of V from the external-mode filter, Em.em_v."
+    },
+    "t_init": {
+     "type": "parameter",
+     "units": "K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "The initial perturbation potential temperature (WRF t_init); diff_opt 1 diffuses theta' - t_init."
+    },
+    "xkmhd": {
+     "type": "parameter",
+     "units": "m^2/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Horizontal eddy viscosity (WRF xkmhd): the namelist khdif everywhere for km_opt 1; 0 switches the horizontal diffusion of u, v and w off."
+    },
+    "xkhh": {
+     "type": "parameter",
+     "units": "m^2/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Horizontal eddy diffusivity of theta (WRF xkhh): khdif/prandtl everywhere for km_opt 1."
+    },
+    "kvdif": {
+     "type": "parameter",
+     "units": "m^2/s",
+     "default": 0.0,
+     "description": "Vertical eddy viscosity of diff_opt 1 without a PBL scheme (namelist kvdif); theta takes kvdif/prandtl. 0 switches the vertical diffusion off."
+    },
+    "diff_u_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: diff_opt 1 diffusion tendency of U, Diff.dU_diff (a frozen, once-per-step term)."
+    },
+    "diff_v_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: diff_opt 1 diffusion tendency of V, Diff.dV_diff (a frozen, once-per-step term)."
+    },
+    "diff_w_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "coupling target: diff_opt 1 diffusion tendency of W, Diff.dW_diff (a frozen, once-per-step term)."
+    },
+    "diff_th_in": {
+     "type": "parameter",
+     "units": "Pa*K/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: diff_opt 1 diffusion tendency of Theta, Diff.dTh_diff (a frozen, once-per-step term)."
+    }
+   },
+   "equations": [
+    {
+     "lhs": "phi",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "phb",
+       "ph"
+      ]
+     }
+    },
+    {
+     "lhs": "php",
+     "rhs": {
+      "op": "wrf_avg_lev",
+      "args": [
+       "phi"
+      ]
+     }
+    },
+    {
+     "lhs": "ru_tend_dyn",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "adv_u_in",
+       "pg_u_in",
+       "cor_u_in",
+       "curv_u_in"
+      ]
+     }
+    },
+    {
+     "lhs": "rv_tend_dyn",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "adv_v_in",
+       "pg_v_in",
+       "cor_v_in",
+       "curv_v_in"
+      ]
+     }
+    },
+    {
+     "lhs": "rw_tend_dyn",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "adv_w_in",
+       "pgb_w_in",
+       "cor_w_in",
+       "curv_w_in"
+      ]
+     }
+    },
+    {
+     "lhs": "t_tend_dyn",
+     "rhs": "adv_theta_in"
+    },
+    {
+     "lhs": "ph_tend_dyn",
+     "rhs": "ph_tend_in"
+    },
+    {
+     "lhs": "mut",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "mub",
+       "mu"
+      ]
+     }
+    },
+    {
+     "lhs": "muts",
+     "rhs": "mut"
+    },
+    {
+     "lhs": "cq1",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev_nodes"
+       }
+      },
+      "expr": {
+       "op": "/",
+       "args": [
+        1.0,
+        {
+         "op": "+",
+         "args": [
+          1.0,
+          {
+           "op": "index",
+           "args": [
+            "cqw",
+            "i",
+            "j",
+            "k"
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "muu",
+     "rhs": {
+      "op": "wrf_avg_x",
+      "args": [
+       "mut"
+      ]
+     }
+    },
+    {
+     "lhs": "muv",
+     "rhs": {
+      "op": "wrf_avg_y",
+      "args": [
+       "mut"
+      ]
+     }
+    },
+    {
+     "lhs": "u",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x_stag"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "/",
+       "args": [
+        {
+         "op": "*",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "msfuy",
+            "i",
+            "j"
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "U",
+            "i",
+            "j",
+            "k"
+           ]
+          }
+         ]
+        },
+        {
+         "op": "+",
+         "args": [
+          {
+           "op": "*",
+           "args": [
+            {
+             "op": "index",
+             "args": [
+              "c1h",
+              "k"
+             ]
+            },
+            {
+             "op": "index",
+             "args": [
+              "muu",
+              "i",
+              "j"
+             ]
+            }
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "c2h",
+            "k"
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "v",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y_stag"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "/",
+       "args": [
+        {
+         "op": "*",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "msfvx",
+            "i",
+            "j"
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "V",
+            "i",
+            "j",
+            "k"
+           ]
+          }
+         ]
+        },
+        {
+         "op": "+",
+         "args": [
+          {
+           "op": "*",
+           "args": [
+            {
+             "op": "index",
+             "args": [
+              "c1h",
+              "k"
+             ]
+            },
+            {
+             "op": "index",
+             "args": [
+              "muv",
+              "i",
+              "j"
+             ]
+            }
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "c2h",
+            "k"
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "w",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev_nodes"
+       }
+      },
+      "expr": {
+       "op": "/",
+       "args": [
+        {
+         "op": "*",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "msfty",
+            "i",
+            "j"
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "W",
+            "i",
+            "j",
+            "k"
+           ]
+          }
+         ]
+        },
+        {
+         "op": "+",
+         "args": [
+          {
+           "op": "*",
+           "args": [
+            {
+             "op": "index",
+             "args": [
+              "c1f",
+              "k"
+             ]
+            },
+            {
+             "op": "index",
+             "args": [
+              "mut",
+              "i",
+              "j"
+             ]
+            }
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "c2f",
+            "k"
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "theta_p",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "/",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "Th",
+          "i",
+          "j",
+          "k"
+         ]
+        },
+        {
+         "op": "+",
+         "args": [
+          {
+           "op": "*",
+           "args": [
+            {
+             "op": "index",
+             "args": [
+              "c1h",
+              "k"
+             ]
+            },
+            {
+             "op": "index",
+             "args": [
+              "mut",
+              "i",
+              "j"
+             ]
+            }
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "c2h",
+            "k"
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "ru",
+     "rhs": "U"
+    },
+    {
+     "lhs": "rv",
+     "rhs": "V"
+    },
+    {
+     "lhs": "rw",
+     "rhs": "W"
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "U"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "+",
+      "args": [
+       "ru_tend_dyn",
+       "ac_pg_u_in",
+       "ac_em_u_in",
+       "ray_u_in",
+       "diff_u_in"
+      ]
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "V"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "+",
+      "args": [
+       "rv_tend_dyn",
+       "ac_pg_v_in",
+       "ac_em_v_in",
+       "ray_v_in",
+       "diff_v_in"
+      ]
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "W"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "+",
+      "args": [
+       "rw_tend_dyn",
+       "ac_w_in",
+       "ray_w_in",
+       "diff_w_in"
+      ]
+     }
+    },
+    {
+     "lhs": "th_tend_slow",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "*",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "msfty",
+          "i",
+          "j"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "t_tend_dyn",
+          "i",
+          "j",
+          "k"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "ph_tend_slow",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev_nodes"
+       }
+      },
+      "expr": {
+       "op": "/",
+       "args": [
+        {
+         "op": "*",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "msfty",
+            "i",
+            "j"
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "ph_tend_dyn",
+            "i",
+            "j",
+            "k"
+           ]
+          }
+         ]
+        },
+        {
+         "op": "+",
+         "args": [
+          {
+           "op": "*",
+           "args": [
+            {
+             "op": "index",
+             "args": [
+              "c1f",
+              "k"
+             ]
+            },
+            {
+             "op": "+",
+             "args": [
+              {
+               "op": "index",
+               "args": [
+                "mub",
+                "i",
+                "j"
+               ]
+              },
+              {
+               "op": "index",
+               "args": [
+                "mu",
+                "i",
+                "j"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "c2f",
+            "k"
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "mu_tend",
+     "rhs": "ac_mu_in"
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "Th"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "+",
+      "args": [
+       "th_tend_slow",
+       "ac_th_in",
+       "ray_th_in",
+       "diff_th_in"
+      ]
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "ph"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "+",
+      "args": [
+       "ph_tend_slow",
+       "ac_ph_in"
+      ]
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "mu"
+      ],
+      "wrt": "t"
+     },
+     "rhs": "mu_tend"
+    }
+   ]
+  },
+  "AcState": {
+   "subsystems": {
+    "wrf": {
+     "ref": "../../lib/wrf_constants.esm"
+    }
+   },
+   "variables": {
+    "U_in": {
+     "type": "parameter",
+     "units": "Pa*m/s",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: U at the current state."
+    },
+    "V_in": {
+     "type": "parameter",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: V at the current state."
+    },
+    "W_in": {
+     "type": "parameter",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "coupling target: W at the current state."
+    },
+    "Th_in": {
+     "type": "parameter",
+     "units": "Pa*K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: Theta at the current state."
+    },
+    "ph_in": {
+     "type": "parameter",
+     "units": "m^2/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "coupling target: phi' at the current state."
+    },
+    "mu_in": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "coupling target: mu' at the current state."
+    },
+    "theta_in": {
+     "type": "parameter",
+     "units": "K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: theta' at the current state."
+    },
+    "mut_in": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "coupling target: mu_t at the current state."
+    },
+    "muu_in": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x_stag",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "coupling target: mu_u at the current state."
+    },
+    "muv_in": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y_stag"
+     ],
+     "default": 0.0,
+     "description": "coupling target: mu_v at the current state."
+    },
+    "php_in": {
+     "type": "parameter",
+     "units": "m^2/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the layer full geopotential (php) at the current state."
+    },
+    "p_in": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: p' (Eos.p) at the current state."
+    },
+    "alt_in": {
+     "type": "parameter",
+     "units": "m^3/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: alpha (Eos.alpha_d) at the current state."
+    },
+    "pb_in": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: p_b at the current state."
+    },
+    "ww_in": {
+     "type": "parameter",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "coupling target: Omega from the large-step continuity (Vmf.ww) at the current state."
+    },
+    "ww_now_in": {
+     "type": "parameter",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "coupling target: Omega from the current mass fluxes (AcVmf.ww) at the current state."
+    },
+    "U_s": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "description": "U at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+    },
+    "V_s": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "description": "V at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+    },
+    "W_s": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "W at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+    },
+    "Th_s": {
+     "type": "unknown",
+     "units": "Pa*K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Th at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+    },
+    "ph_s": {
+     "type": "unknown",
+     "units": "m^2/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "ph at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+    },
+    "mu_s": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "mu at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+    },
+    "theta_s": {
+     "type": "unknown",
+     "units": "K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "theta at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+    },
+    "mut_s": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "mut at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+    },
+    "muu_s": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x_stag",
+      "y"
+     ],
+     "description": "muu at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+    },
+    "muv_s": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y_stag"
+     ],
+     "description": "muv at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+    },
+    "php_s": {
+     "type": "unknown",
+     "units": "m^2/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "php at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+    },
+    "alt_s": {
+     "type": "unknown",
+     "units": "m^3/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "alt at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+    },
+    "ww_s": {
+     "type": "unknown",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "ww at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+    },
+    "c2a_s": {
+     "type": "unknown",
+     "units": "Pa*kg/m^3",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "c^2 a* = (cp/cv)(p_b + p*)/alpha* at the stage predictor (WRF c2a, small_step_prep): held."
+    },
+    "U_pp": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "description": "Small-step perturbation from the stage predictor, U - U_s (WRF's small_step_prep variables)."
+    },
+    "V_pp": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "description": "Small-step perturbation from the stage predictor, V - V_s (WRF's small_step_prep variables)."
+    },
+    "W_pp": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "Small-step perturbation from the stage predictor, W - W_s (WRF's small_step_prep variables)."
+    },
+    "Th_pp": {
+     "type": "unknown",
+     "units": "Pa*K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Small-step perturbation from the stage predictor, Th - Th_s (WRF's small_step_prep variables)."
+    },
+    "ph_pp": {
+     "type": "unknown",
+     "units": "m^2/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "Small-step perturbation from the stage predictor, ph - ph_s (WRF's small_step_prep variables)."
+    },
+    "mu_pp": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Small-step perturbation from the stage predictor, mu - mu_s (WRF's small_step_prep variables)."
+    },
+    "ww_pp": {
+     "type": "unknown",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "Small-step perturbation from the stage predictor, ww_now - ww_s (WRF's small_step_prep variables)."
+    },
+    "p_pp_in": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the undamped acoustic pressure p'' (AcP.p_pp)."
+    },
+    "p_m1": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "p'' as the divergence damping reads it: p'' itself, which the run config's split_explicit lag (D175) turns into its value at the start of the previous substep (WRF pm1)."
+    },
+    "mudf_in": {
+     "type": "parameter",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the column-mass tendency of the current mass fluxes (AcVmf.dmu_dt)."
+    },
+    "mudf": {
+     "type": "unknown",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The column-mass tendency as the external-mode filter reads it: the current one, which the run config's split_explicit carry (D175) turns into its value at the end of the step's previous substep, carried across RK stages and 0 in the step's first substep (WRF mudf)."
+    }
+   },
+   "equations": [
+    {
+     "lhs": "U_s",
+     "rhs": "U_in"
+    },
+    {
+     "lhs": "V_s",
+     "rhs": "V_in"
+    },
+    {
+     "lhs": "W_s",
+     "rhs": "W_in"
+    },
+    {
+     "lhs": "Th_s",
+     "rhs": "Th_in"
+    },
+    {
+     "lhs": "ph_s",
+     "rhs": "ph_in"
+    },
+    {
+     "lhs": "mu_s",
+     "rhs": "mu_in"
+    },
+    {
+     "lhs": "theta_s",
+     "rhs": "theta_in"
+    },
+    {
+     "lhs": "mut_s",
+     "rhs": "mut_in"
+    },
+    {
+     "lhs": "muu_s",
+     "rhs": "muu_in"
+    },
+    {
+     "lhs": "muv_s",
+     "rhs": "muv_in"
+    },
+    {
+     "lhs": "php_s",
+     "rhs": "php_in"
+    },
+    {
+     "lhs": "alt_s",
+     "rhs": "alt_in"
+    },
+    {
+     "lhs": "ww_s",
+     "rhs": "ww_in"
+    },
+    {
+     "lhs": "c2a_s",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "*",
+        "args": [
+         "wrf.cpovcv",
+         {
+          "op": "+",
+          "args": [
+           "pb_in",
+           "p_in"
+          ]
+         }
+        ]
+       },
+       "alt_in"
+      ]
+     }
+    },
+    {
+     "lhs": "U_pp",
+     "rhs": {
+      "op": "-",
+      "args": [
+       "U_in",
+       "U_s"
+      ]
+     }
+    },
+    {
+     "lhs": "V_pp",
+     "rhs": {
+      "op": "-",
+      "args": [
+       "V_in",
+       "V_s"
+      ]
+     }
+    },
+    {
+     "lhs": "W_pp",
+     "rhs": {
+      "op": "-",
+      "args": [
+       "W_in",
+       "W_s"
+      ]
+     }
+    },
+    {
+     "lhs": "Th_pp",
+     "rhs": {
+      "op": "-",
+      "args": [
+       "Th_in",
+       "Th_s"
+      ]
+     }
+    },
+    {
+     "lhs": "ph_pp",
+     "rhs": {
+      "op": "-",
+      "args": [
+       "ph_in",
+       "ph_s"
+      ]
+     }
+    },
+    {
+     "lhs": "mu_pp",
+     "rhs": {
+      "op": "-",
+      "args": [
+       "mu_in",
+       "mu_s"
+      ]
+     }
+    },
+    {
+     "lhs": "ww_pp",
+     "rhs": {
+      "op": "-",
+      "args": [
+       "ww_now_in",
+       "ww_s"
+      ]
+     }
+    },
+    {
+     "lhs": "p_m1",
+     "rhs": "p_pp_in"
+    },
+    {
+     "lhs": "mudf",
+     "rhs": "mudf_in"
+    }
+   ]
+  }
+ }
+}
