@@ -31,6 +31,15 @@ CASES = {  # id stem: (run, x family, y family, description)
     'qss_periodic_ray': ('qss_periodic_ray', 'periodic', 'periodic',
                          'em_quarter_ss made dry with periodic x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, damp_opt 2 '
                          '(dampcoef 0.003 1/s, zdamp 5 km), diff_opt 0'),
+    'qss_open_diff1': ('qss_open_diff1', 'open', 'open',
+                       'em_quarter_ss made dry with open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 1, km_opt 1 '
+                       '(khdif = kvdif = 500 m2/s), bl_pbl_physics 0, damp_opt 0'),
+    'qss_periodic_diff1': ('qss_periodic_diff1', 'periodic', 'periodic',
+                           'em_quarter_ss made dry with periodic x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 1, '
+                           'km_opt 1 (khdif = kvdif = 500 m2/s), bl_pbl_physics 0, damp_opt 0'),
+    'qss_xper_diff1': ('qss_xper_diff1', 'periodic', 'open',
+                       'em_quarter_ss made dry with periodic x and open y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 1, '
+                       'km_opt 1 (khdif = kvdif = 500 m2/s), bl_pbl_physics 0, damp_opt 0'),
 }
 CALLS = [1, 5, 10]  # big steps 1, 5 and 10 (the tendf3d dump is written once per big step)
 
@@ -61,7 +70,60 @@ def rayleigh(run, call):
     return ov, asserts, what
 
 
-COMPONENTS = {'rayleigh_damping.esm': ('WRFRayleighDamping', rayleigh, 'ray', ['qss_open_ray', 'qss_periodic_ray'])}
+def diffusion(run, call):
+    D = load(run, call)
+    m = 'WRFConstantKDiffusion'
+    ov = {f'{m}.{k}': jl(D(d)) for k, d in [('u', 'u'), ('v', 'v'), ('w', 'w'), ('theta_p', 't'), ('t_init', 't_init'),
+                                             ('mut', 'mut'), ('muu', 'muu'), ('muv', 'muv'), ('alt', 'alt'),
+                                             ('xkmhd', 'xkmhd'), ('xkhh', 'xkhh'), ('u_base', 'u_base'),
+                                             ('v_base', 'v_base'), ('c1h', 'c1h'), ('c2h', 'c2h'), ('c1f', 'c1f'),
+                                             ('c2f', 'c2f'), ('rdn', 'rdn'), ('rdnw', 'rdnw'), ('msftx', 'msftx'),
+                                             ('msfty', 'msfty'), ('msfux', 'msfux'), ('msfuy', 'msfuy'),
+                                             ('msfvx', 'msfvx'), ('msfvy', 'msfvy')]}
+    ov.update({f'{m}.kvdif': float(D('kvdif')), f'{m}.rdx': float(D('rdx')), f'{m}.rdy': float(D('rdy'))})
+    vd = D('vdiff_v').copy()
+    if bool(D('periodic_y')):
+        # WRF's vertical_diffusion_v stops at jde-1 whatever the boundary, so with periodic y it leaves the last v row
+        # (the duplicate of row 1, which the periodic boundary condition overwrites) untendered; the component diffuses
+        # it as the row it duplicates.  Assert WRF's row 1 there.
+        vd[:, :, -1] = vd[:, :, 0]
+    # Floor of each bound: the largest |value| the term takes over the ten dumped steps, so a term that is still
+    # round-off at step 1 (u = u_base, w = 0 before the bubble moves anything) is bounded at the scale it reaches.
+    run_max = {k: max(float(np.abs(load(run, c)(k)).max()) for c in range(1, 11))
+               for k in ('hdiff_u', 'hdiff_v', 'hdiff_w', 'hdiff_t', 'vdiff_u', 'vdiff_v', 'vdiff_w', 'vdiff_t')}
+    asserts = [check(m, 'hdiff_u', 'xs,y,l', D('hdiff_u'), run_max['hdiff_u']),
+               check(m, 'hdiff_v', 'x,ys,l', D('hdiff_v'), run_max['hdiff_v']),
+               check(m, 'hdiff_w', 'x,y,ln', D('hdiff_w'), run_max['hdiff_w']),
+               check(m, 'hdiff_t', 'x,y,l', D('hdiff_t'), run_max['hdiff_t']),
+               check(m, 'vdiff_u', 'xs,y,l', D('vdiff_u'), run_max['vdiff_u']),
+               check(m, 'vdiff_v', 'x,ys,l', vd, run_max['vdiff_v']),
+               check(m, 'vdiff_w', 'x,y,ln', D('vdiff_w'), run_max['vdiff_w']),
+               check(m, 'vdiff_t', 'x,y,l', D('vdiff_t'), run_max['vdiff_t'])]
+    what = ('diff_opt 1: horizontal_diffusion (u, v, w), horizontal_diffusion_3dmp (theta - t_init), vertical_diffusion_u, '
+            'vertical_diffusion_v, vertical_diffusion (w) and vertical_diffusion_3dmp (theta - t_init), the dumped '
+            'ru/rv/rw/t_tendf after minus before the horizontal calls (hdiff_*) and the vertical calls (vdiff_*); each '
+            'bound is 1e-9 times the larger of the field\'s largest |WRF value| at this step and over the ten steps of '
+            'the run')
+    if bool(D('periodic_y')):
+        what += ('; vdiff_v on the last v row is asserted equal to row 1, which it duplicates under periodic y '
+                 '(WRF leaves that row to the periodic boundary condition)')
+    return ov, asserts, what
+
+
+def diffusion_rules(bx, by):
+    r = 'rules/'
+    s = 'stencils/'
+    return [r + f'wrf_diff_y_u_{by}', r + f'wrf_diff_x_v_{bx}', r + f'wrf_diff_x_w_{bx}', r + f'wrf_diff_y_w_{by}',
+            r + 'wrf_div_y_u', r + 'wrf_div_x_v', r + 'wrf_div_x_w', r + 'wrf_div_y_w', r + 'wrf_diff_lev_u',
+            r + 'wrf_diff_lev_v', r + 'wrf_diff_lev_nodes_u', r + 'wrf_diff_lev_nodes_v', s + 'wrf_mid_lev_mass',
+            s + f'wrf_avg_y_u_2d_{by}', s + f'wrf_avg_x_v_2d_{bx}', s + f'wrf_interior_x_{bx}',
+            s + f'wrf_interior_y_{by}']
+
+
+COMPONENTS = {'rayleigh_damping.esm': ('WRFRayleighDamping', rayleigh, 'ray', ['qss_open_ray', 'qss_periodic_ray']),
+              'constant_k_diffusion.esm': ('WRFConstantKDiffusion', diffusion, 'diff1',
+                                           ['qss_open_diff1', 'qss_periodic_diff1', 'qss_xper_diff1'])}
+EXTRA_RULES = {'constant_k_diffusion.esm': diffusion_rules}
 
 
 def main(only=None):
@@ -87,7 +149,8 @@ def main(only=None):
                                     f'tools/fill_wrf_tendf_tests.py.'),
                     'time_span': {'start': 0.0, 'end': 0.0},
                     'operator_imports': [{'ref': f'${{ESD_ROOT}}/grids/wrf_arw_c/{r}.esm',
-                                          'bindings': {'NX': 10, 'NY': 9, 'NLEV': 8}} for r in rules(bx, by)],
+                                          'bindings': {'NX': 10, 'NY': 9, 'NLEV': 8}}
+                                         for r in rules(bx, by) + EXTRA_RULES.get(fname, lambda a, b: [])(bx, by)],
                     'parameter_overrides': ov, 'assertions': asserts}
         m['tests'] = list(tests.values())
         with open(path, 'w') as f:
