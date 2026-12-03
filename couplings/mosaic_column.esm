@@ -2,7 +2,7 @@
   "esm": "1.2.0",
   "metadata": {
     "name": "MosaicColumn",
-    "description": "MOSAIC's gas-particle partitioning over a whole column, every size section of every grid cell at once (WRF v4.8.0 chem/module_mosaic_therm.F: SUBROUTINE ASTEM with its opening aerosol_phase_state passes, aerosolmtc, ASTEM_non_volatiles and ASTEM_semi_volatiles' flux formation; SUBROUTINE mesa and the thermodynamics ASTEM_flux_wet and mesa_flux_salt call), assembled from components that carry the cell axes [lev, bin] and from per-bin physics lifted pointwise over them. It is the right-hand side of the semi-volatile and non-volatile condensation at a given state, plus the MESA salt rates; ASTEM's and mesa_ptc's integrations and the Kelvin fixed-point loop are solvers and are not written here (CLAUDE.md: numerical solvers belong to EarthSciIntegrator). The Kelvin and MESA equilibria stay inputs (ah2o_a, elec_s_mesa): neither `esm test` nor `esm simulate --backend integrator` evaluates an implicit equation (re-checked 2026-11-14 on EarthSciAST main aa8248719 with EarthSciIntegrator 0.1.0: `unsupported_construct` before the integrator is reached, and the integrator's planner refuses algebraic operators and `solve` nodes until its M4b). Their residuals are asserted instead: Ps.kelvin_residual at the Fortran's last Kelvin iterate and Column.mesa_rate (S - 1) at the solid mesa_ptc exited with.\n\nWHAT IS COMPUTED, per bin, from the cell (T, p, RH, the five condensing gases) and the bin's totals, number, wet diameter and hysteresis water:\n- Lg (mtem_binary_log_gamma.esm, [lev]): the binary MTEM log10 gamma at relhumclm (FORTRAN_BUGS N118).\n- Const (mosaic_gas_equilibrium_constants.esm, 0-D, lifted over lev): the gas-liquid and gas-solid constants, K_w and Keq_ll(1) from the cell's temperature, and Kp_nh4no3_0 / Kp_nh4cl_0 from its temperature and relhumclm.\n- Conform (conform_electrolytes.esm, since 2026-11-14): the electrolytes and conformed totals from the bin's totals, the bins conformed in order with each call's gas edits carried to the next (Column.gas_bin, a prefix reduction; see its description). Its own degassing is exposed (Conform.g, so4_lost, hcl_created), not applied to ASTEM's gases: like ASTEM's absorb/degas edits it is an instantaneous state edit, and at the reference states it moves nothing.\n- Ps (aerosol_phase_state.esm): MESA's branch (path) at the bin's water activity, and on the analytic branches the phase, the solid/liquid partition, the water and the Kelvin factors. On path 6 (mesa_ptc) it takes MESA's outcome -- mesa_state, from mesa_salt_equilibrium.esm's all_solid / all_liquid at MESA's solid, and water_mesa, the ZSR water of MESA's liquid -- and forms the state, water and Kelvin factors from it.\n- Eq (mesa_salt_equilibrium.esm): at MESA's solid, the solid's ions, the liquid by mass balance, MOSAIC's all-solid / all-liquid classification and THE MESA SALT RATES dE_s/dtau = S - 1 (exposed as Column.mesa_rate on path-6 bins, 0 elsewhere): the rates whose bounded steady state is the equilibrium couplings/mosaic_mesa_equilibrium.esm states.\n- I2E, Zsr, Act (ions_to_electrolytes.esm, aerosol_water_zsr.esm, mtem_activities.esm): the liquid electrolytes, the liquid water at the bin's water activity and the molalities, activity coefficients and activities -- from MESA's liquid on path 6 and aerosol_phase_state's on the analytic branches (Column.liq_in), as ASTEM_flux_wet and mesa_flux_salt recompute them.\n- Rates (astem_rate_assembly.esm) with Mtc (gas_particle_mass_transfer.esm, lifted over lev x bin x gas), Liq, Sol and Mix (astem_liquid/solid/mixed_surface_equilibrium.esm, lifted over lev x bin; Sol read at mixed = Rates.route_mix): kg, each bin's surface equilibrium and rates by jaerosolstate, daer[lev, bin, gas] into each bin and the gas tendencies dgas[lev, gas] with their balances, exactly as couplings/mosaic_astem_rates.esm wires them -- there with the phase state and activities given, here computed.\nThe Column model holds the glue: the selection of the partition by branch (mesa, liq_in, elec_s, aer_s, aer_l), mesa_state, and mesa_rate.\n\nWHAT IS GIVEN (the states the solvers decide): ah2o_a, the bin water activity, the unknown of the Kelvin equilibrium (couplings/mosaic_kelvin_equilibrium.esm), and elec_s_mesa, the solid electrolytes, the unknown of the MESA equilibrium (couplings/mosaic_mesa_equilibrium.esm; read on path 6 only). A complete MOSAIC step also needs the wet diameter dp_wet that aerosolmtc forms kg with: it is calc_dry_n_wet_aerosol_props' diameter after ASTEM's OPENING phase-state pass, while the fluxes are formed at the state after ASTEM_non_volatiles' recompute (operator splitting inside ASTEM), so it is an input here rather than Ps.dpmv.\n\nASTEM_flux_mix (route_mix bins) is wired in but the chem170 column never reaches it, so no column test asserts it (couplings/mosaic_astem_rates.esm does, on hand bins). NOT HERE: ASTEM's state edits inside the flux routines and its solver decisions (see couplings/mosaic_astem_rates.esm), the coupled Kelvin-MESA solve (the nested equilibrium is stated by the two equilibrium documents above; solving them together over the column is EarthSciIntegrator's), the move of particles between sections, and the MOSAIC steps before and after ASTEM (nucleation and coagulation are separate components; the gas chemistry and the transport are other columns).\n\nTESTS: whole columns (59 levels x 8 sections) of the chem_opt = 170 single-column run, at the state ASTEM's first semi-volatile sub-step forms its fluxes at, from ONE capture (dumps/chem170_mosaic_astem and the ASTEM tape; tools/fill_mosaic_column_tests.py), real64, rel 1e-9, flags exactly, all at t = 0 on an empty time_span. Per bin: the branch (472 of 472 per column) and jaerosolstate (MESA's classification included) except on a bin whose mesa_ptc call hit its 80-pass cap, where the state is the solver's stopping point (CLAUDE.md: not asserted), the water and the five Kelvin factors, the solid electrolytes of the analytic branches, kg; on every bin ASTEM formed a liquid flux for at its own state, the liquid ions, the H+/NH4+/NO3-/Cl- molalities, gam(HNO3), gam(HCl), gam_ratio and the NH4NO3/NH4Cl activities; and on every level whose eight fluxes were formed at one state, each bin's rates, the gas tendencies and the balances. Excluded, and why: a bin whose mesa_ptc call hit its 80-pass cap (the last step moves the solid after the last water), or whose last mesa_flux_salt call dissolved a small salt AFTER forming the water (mesa_dissolve_small_salt; FORTRAN_BUGS N121): there the Fortran's water and Kelvin factors belong to a liquid it has already left, which ASTEM_flux_wet then recomputes for the water but not for the Kelvin factors; a level with such a bin, or with a state edit between bins, has no rate assertions; mc(jc_h) of a sulfate-poor case-3 liquid, which ASTEM_flux_wet_case3 replaces by its own root before the tape sees it; gam_ratio of a sulfate-poor liquid without NH4NO3, which compute_activities leaves stale. The MESA salt rates are wired and evaluated but asserted only in couplings/mosaic_mesa_salt_rates.esm (the ASTEM capture has no mesa_ptc tape).\n\nIndex sets: lev (NLEV = 59 cells), bin (NBIN = 8 sections), gas (H2SO4, HNO3, HCl, NH3, MSA), ion (SO4, NO3, Cl, NH4, MSA, CO3, Na, Ca, OIN), el / solv (NEL electrolytes), salt (NSALT soluble salts), sp (the liquid species SO4, NO3, Cl, NH4, MSA, Na, Ca), aer (NAER species), pc, mdrhcurve."
+    "description": "MOSAIC's gas-particle partitioning over a whole column, every size section of every grid cell at once (WRF v4.8.0 chem/module_mosaic_therm.F: SUBROUTINE ASTEM with its opening aerosol_phase_state passes, aerosolmtc, ASTEM_non_volatiles and ASTEM_semi_volatiles' flux formation; SUBROUTINE mesa and the thermodynamics ASTEM_flux_wet and mesa_flux_salt call), assembled from components that carry the cell axes [lev, bin] and from per-bin physics lifted pointwise over them. It is the right-hand side of the semi-volatile and non-volatile condensation at a given state, plus the MESA salt rates; ASTEM's and mesa_ptc's integrations and the Kelvin fixed-point loop are solvers and are not written here (CLAUDE.md: numerical solvers belong to EarthSciIntegrator). The Kelvin and MESA equilibria stay inputs (ah2o_a, elec_s_mesa): neither `esm test` nor `esm simulate --backend integrator` evaluates an implicit equation (re-checked 2026-11-14 on EarthSciAST main aa8248719 with EarthSciIntegrator 0.1.0: `unsupported_construct` before the integrator is reached, and the integrator's planner refuses algebraic operators and `solve` nodes until its M4b). Their residuals are asserted instead: Ps.kelvin_residual at the Fortran's last Kelvin iterate and Column.mesa_rate (S - 1) at the solid mesa_ptc exited with.\n\nWHAT IS COMPUTED, per bin, from the cell (T, p, RH, the five condensing gases) and the bin's totals, number, wet diameter and hysteresis water:\n- Lg (mtem_binary_log_gamma.esm, [lev]): the binary MTEM log10 gamma at relhumclm (FORTRAN_BUGS N118).\n- Const (mosaic_gas_equilibrium_constants.esm, 0-D, lifted over lev): the gas-liquid and gas-solid constants, K_w and Keq_ll(1) from the cell's temperature, and Kp_nh4no3_0 / Kp_nh4cl_0 from its temperature and relhumclm.\n- Conform (conform_electrolytes.esm, since 2026-11-14): the electrolytes and conformed totals from the bin's totals, the bins conformed in order with each call's gas edits carried to the next (Column.gas_bin, a prefix reduction; see its description). Its own degassing is exposed (Conform.g, so4_lost, hcl_created), not applied to ASTEM's gases: like ASTEM's absorb/degas edits it is an instantaneous state edit, and at the reference states it moves nothing.\n- Ps (aerosol_phase_state.esm): MESA's branch (path) at the bin's water activity, and on the analytic branches the phase, the solid/liquid partition, the water and the Kelvin factors. On path 6 (mesa_ptc) it takes MESA's outcome -- mesa_state, from mesa_salt_equilibrium.esm's all_solid / all_liquid at MESA's solid, and water_mesa, the ZSR water of MESA's liquid -- and forms the state, water and Kelvin factors from it.\n- Eq (mesa_salt_equilibrium.esm): at MESA's solid, the solid's ions, the liquid by mass balance, MOSAIC's all-solid / all-liquid classification and THE MESA SALT RATES dE_s/dtau = S - 1 (exposed as Column.mesa_rate on path-6 bins, 0 elsewhere): the rates whose bounded steady state is the equilibrium couplings/mosaic_mesa_equilibrium.esm states.\n- I2E, Zsr, Act (ions_to_electrolytes.esm, aerosol_water_zsr.esm, mtem_activities.esm): the liquid electrolytes, the liquid water at the bin's water activity and the molalities, activity coefficients and activities -- from MESA's liquid on path 6 and aerosol_phase_state's on the analytic branches (Column.liq_in), as ASTEM_flux_wet and mesa_flux_salt recompute them.\n- Rates (astem_rate_assembly.esm) with Mtc (gas_particle_mass_transfer.esm, lifted over lev x bin x gas), Liq, Sol and Mix (astem_liquid/solid/mixed_surface_equilibrium.esm, lifted over lev x bin; Sol read at mixed = Rates.route_mix): kg, each bin's surface equilibrium and rates by jaerosolstate, daer[lev, bin, gas] into each bin and the gas tendencies dgas[lev, gas] with their balances, exactly as couplings/mosaic_astem_rates.esm wires them -- there with the phase state and activities given, here computed.\nThe Column model holds the glue: the selection of the partition by branch (mesa, liq_in, elec_s, aer_s, aer_l), mesa_state, mesa_rate, and mesa_phi (the scaled residual on the same bins, the relax method's measure).\n\nWHAT IS GIVEN (the states the solvers decide): ah2o_a, the bin water activity, the unknown of the Kelvin equilibrium (couplings/mosaic_kelvin_equilibrium.esm), and elec_s_mesa, the solid electrolytes, the unknown of the MESA equilibrium (couplings/mosaic_mesa_equilibrium.esm; read on path 6 only). A complete MOSAIC step also needs the wet diameter dp_wet that aerosolmtc forms kg with: it is calc_dry_n_wet_aerosol_props' diameter after ASTEM's OPENING phase-state pass, while the fluxes are formed at the state after ASTEM_non_volatiles' recompute (operator splitting inside ASTEM), so it is an input here rather than Ps.dpmv.\n\nASTEM_flux_mix (route_mix bins) is wired in but the chem170 column never reaches it, so no column test asserts it (couplings/mosaic_astem_rates.esm does, on hand bins). NOT HERE: ASTEM's state edits inside the flux routines and its solver decisions (see couplings/mosaic_astem_rates.esm), the coupled Kelvin-MESA solve (the nested equilibrium is stated by the two equilibrium documents above; solving them together over the column is EarthSciIntegrator's), the move of particles between sections, and the MOSAIC steps before and after ASTEM (nucleation and coagulation are separate components; the gas chemistry and the transport are other columns).\n\nTESTS: whole columns (59 levels x 8 sections) of the chem_opt = 170 single-column run, at the state ASTEM's first semi-volatile sub-step forms its fluxes at, from ONE capture (dumps/chem170_mosaic_astem and the ASTEM tape; tools/fill_mosaic_column_tests.py), real64, rel 1e-9, flags exactly, all at t = 0 on an empty time_span. Per bin: the branch (472 of 472 per column) and jaerosolstate (MESA's classification included) except on a bin whose mesa_ptc call hit its 80-pass cap, where the state is the solver's stopping point (CLAUDE.md: not asserted), the water and the five Kelvin factors, the solid electrolytes of the analytic branches, kg; on every bin ASTEM formed a liquid flux for at its own state, the liquid ions, the H+/NH4+/NO3-/Cl- molalities, gam(HNO3), gam(HCl), gam_ratio and the NH4NO3/NH4Cl activities; and on every level whose eight fluxes were formed at one state, each bin's rates, the gas tendencies and the balances. Excluded, and why: a bin whose mesa_ptc call hit its 80-pass cap (the last step moves the solid after the last water), or whose last mesa_flux_salt call dissolved a small salt AFTER forming the water (mesa_dissolve_small_salt; FORTRAN_BUGS N121): there the Fortran's water and Kelvin factors belong to a liquid it has already left, which ASTEM_flux_wet then recomputes for the water but not for the Kelvin factors; a level with such a bin, or with a state edit between bins, has no rate assertions; mc(jc_h) of a sulfate-poor case-3 liquid, which ASTEM_flux_wet_case3 replaces by its own root before the tape sees it; gam_ratio of a sulfate-poor liquid without NH4NO3, which compute_activities leaves stale. The MESA salt rates are wired and evaluated but asserted only in couplings/mosaic_mesa_salt_rates.esm (the ASTEM capture has no mesa_ptc tape).\n\nIndex sets: lev (NLEV = 59 cells), bin (NBIN = 8 sections), gas (H2SO4, HNO3, HCl, NH3, MSA), ion (SO4, NO3, Cl, NH4, MSA, CO3, Na, Ca, OIN), el / solv (NEL electrolytes), salt (NSALT soluble salts), sp (the liquid species SO4, NO3, Cl, NH4, MSA, Na, Ca), aer (NAER species), pc, mdrhcurve."
   },
   "metaparameters": {
     "NLEV": {
@@ -478,6 +478,17 @@
           "default": 0.0,
           "description": "Coupling target: Eq.flux, MESA's rate dE_s/dtau = S - 1 with its switch-offs."
         },
+        "eq_phi": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin",
+            "salt"
+          ],
+          "default": 0.0,
+          "description": "Coupling target: Eq.phi, MESA's scaled residual (S - 1)/max(S, 1) with its switch-offs."
+        },
         "liq": {
           "type": "parameter",
           "units": "nmol/m^3",
@@ -619,6 +630,16 @@
             "salt"
           ],
           "description": "THE MESA SALT RATES: dE_s/dtau = S_s - 1 of the bins mesa_ptc decides (mesa_salt_equilibrium.esm flux at MESA's state), 0 elsewhere. Their steady state, with E_s >= 0, is the solid-liquid equilibrium EarthSciIntegrator solves (couplings/mosaic_mesa_equilibrium.esm)."
+        },
+        "mesa_phi": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin",
+            "salt"
+          ],
+          "description": "MESA's scaled residual phi = (S_s - 1)/max(S_s, 1) of the bins mesa_ptc decides (mesa_salt_equilibrium.esm phi at MESA's state), 0 elsewhere, as mesa_rate is: the measure EarthSciIntegrator's relax method (D173) relaxes MESA's solid by, zero where MESA does not run so that its rate and its measure agree there."
         }
       },
       "equations": [
@@ -2019,6 +2040,58 @@
                   "op": "index",
                   "args": [
                     "eq_flux",
+                    "k",
+                    "b",
+                    "s"
+                  ]
+                },
+                0.0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "mesa_phi",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b",
+              "s"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "s": {
+                "from": "salt"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": ">",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "mesa",
+                        "k",
+                        "b"
+                      ]
+                    },
+                    0.5
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "eq_phi",
                     "k",
                     "b",
                     "s"
