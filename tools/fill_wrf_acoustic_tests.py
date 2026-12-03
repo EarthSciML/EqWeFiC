@@ -236,14 +236,21 @@ SPLIT_CASES = {  # test-id stem: (run, open flag, case description)
     'grav2d_nodamp': ('grav2d_nodiff_nodamp', 0.0, CASES['grav2d_nodamp'][3]),
     'qss_open': ('qss_open_nd', 1.0, 'em_quarter_ss made dry (qv 0 in the sounding; warm bubble in a sheared sounding) with open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 0, damp_opt 0, smdiv 0, emdiv 0'),
     'qss_open_ray': ('qss_open_ray', 1.0, 'em_quarter_ss made dry with open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 0, damp_opt 2 (dampcoef 0.003 1/s, zdamp 5 km), smdiv 0, emdiv 0'),
+    'qss_open_diff1': ('qss_open_diff1', 1.0, 'em_quarter_ss made dry with open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 1, km_opt 1 (khdif = kvdif = 500 m2/s), bl_pbl_physics 0, damp_opt 0, smdiv 0, emdiv 0'),
 }
+DIFFDESC = (' WRF\'s tendencies here also hold the diff_opt 1 diffusion, evaluated once per step at RK stage 1 '
+            '(rk_tendency\'s forward step) and added to every stage by rk_addtend_dry; it is taken out of the expected '
+            'sums using the run\'s \'tendf3d\' dump of step 1 (hdiff_* + vdiff_*; ctessum-claude/WRF 380e4cf8, '
+            'code/.build-cache/wrf-r8-tendf), and at stage 1, whose predictor is the state it was evaluated at, the '
+            'diffusion component\'s tendencies of U, V, W and Theta are asserted against it, each bounded by 1e-9 '
+            'times the largest |value| of the stage tendency it is part of.')
 RAYDESC = (' WRF\'s tendencies here also hold the damp_opt 2 Rayleigh terms, evaluated once per step at RK stage 1 '
            '(rk_tendency\'s forward step) and added to every stage by rk_addtend_dry; they are taken out of the expected '
            'sums using the run\'s \'tendf3d\' dump of step 1 (ctessum-claude/WRF 380e4cf8, code/.build-cache/'
            'wrf-r8-tendf), and at stage 1, whose predictor is the state they were evaluated at, the Rayleigh '
            'component\'s tendencies of U, V, W and Theta are asserted against them.')
 SPLIT_FILE = {'grav2d_nodamp': 'eqweather_dry_ideal_split.esm', 'qss_open': 'eqweather_dry_ideal_split_open.esm',
-              'qss_open_ray': 'eqweather_dry_ideal_split_open.esm'}
+              'qss_open_ray': 'eqweather_dry_ideal_split_open.esm', 'qss_open_diff1': 'eqweather_dry_ideal_split_open.esm'}
 
 
 def base_sounding(run):
@@ -302,20 +309,39 @@ def split_test(case, stage):
         if stage == 1:
             ray = [check('Ray', 'dU_ray', 'xs,y,l', dU, 0.0), check('Ray', 'dV_ray', 'x,ys,l', dV, 0.0),
                    check('Ray', 'dW_ray', 'x,y,ln', dW, 0.0), check('Ray', 'dTh_ray', 'x,y,l', T('ray_t'), 0.0)]
+    dif = []
+    if case.endswith('_diff1'):
+        # the same for the diff_opt 1 diffusion: hdiff_* + vdiff_* of step 1, divided by the map factor as
+        # rk_addtend_dry adds them; the component reads t_init, the K fields and kvdif, which the host carries
+        T = load_tendf(run, 1)
+        msfuy, msfvx, msfty = Q('msfuy'), Q('msfvx'), Q('msfty')
+        sz = {k: float(np.abs(a).max()) for k, a in (('u', ru), ('v', rv), ('w', rw), ('t', tt))}
+        dU = (T('hdiff_u') + T('vdiff_u')) / msfuy[:, None, :]
+        dV = (T('hdiff_v') + T('vdiff_v')) / msfvx[:, None, :]
+        dW = (T('hdiff_w') + T('vdiff_w')) / msfty[:, None, :]
+        dT = T('hdiff_t') + T('vdiff_t')
+        ru, rv, rw, tt = ru - dU, rv - dV, rw - dW, tt - dT / msfty[:, None, :]
+        ov.update({f'{H}.{k}': jl(T(k)) for k in ['t_init', 'xkmhd', 'xkhh']})
+        ov[f'{H}.kvdif'] = float(T('kvdif'))
+        if stage == 1:
+            dif = [check('Diff', 'dU_diff', 'xs,y,l', dU, sz['u']), check('Diff', 'dV_diff', 'x,ys,l', dV, sz['v']),
+                   check('Diff', 'dW_diff', 'x,y,ln', dW, sz['w']), check('Diff', 'dTh_diff', 'x,y,l', dT, sz['t'])]
     asserts = [check(H, 'ru_tend_dyn', 'xs,y,l', ru, 0.0), check(H, 'rv_tend_dyn', 'x,ys,l', rv, 0.0),
                check(H, 'rw_tend_dyn', 'x,y,ln', rw, hyd), check(H, 't_tend_dyn', 'x,y,l', tt, 0.0),
-               check(H, 'ph_tend_dyn', 'x,y,ln', Q('ph_tend'), 0.0)] + ray
+               check(H, 'ph_tend_dyn', 'x,y,ln', Q('ph_tend'), 0.0)] + ray + dif
     tid = f'split_{case}_stage{stage}'
+    tendf_run = case.endswith('_ray') or case.endswith('_diff1')
+    build = ('code/.build-cache/wrf-r8-tendf, ctessum-claude/WRF earthsciml-instrumented 380e4cf8' if tendf_run else
+             'code/.build-cache/wrf-r8-smallstep, ctessum-claude/WRF earthsciml-instrumented 67de9ffb')
+    alone = '' if tendf_run else ' (no diffusion in this run, so they are rk_tendency\'s alone)'
     return {'id': tid,
-            'description': (f'Reference: WRF 4.8 r8 build (code/.build-cache/wrf-r8-smallstep, ctessum-claude/WRF '
-                            f'earthsciml-instrumented 67de9ffb), {cdesc}; the \'ss_prep\' dump of RK '
+            'description': (f'Reference: WRF 4.8 r8 build ({build}), {cdesc}; the \'ss_prep\' dump of RK '
                             f'stage {stage} of step 1. Initial state: the stage predictor y* (u_save, v_save, w_save, '
                             f't_save, ph_save, mu_save) coupled with the predictor\'s column masses (muu, muv, mut) into '
                             f'U, V, W, Theta, phi\', mu\'; expected: the stage\'s large-step tendencies ru_tend, rv_tend, '
-                            f'rw_tend, t_tend and ph_tend, which WRF adds in every acoustic substep (no diffusion in this '
-                            f'run, so they are rk_tendency\'s alone). This tests the diagnosis of u, v, w, theta\', the '
+                            f'rw_tend, t_tend and ph_tend, which WRF adds in every acoustic substep{alone}. This tests the diagnosis of u, v, w, theta\', the '
                             f'column masses and the mass fluxes from the prognostic state against the arrays WRF itself '
-                            f'computed.{RAYDESC if case.endswith("_ray") else ""} rw_tend is hydrostatically balanced to ~1e-9 of terms of size g mu_t, so its bound '
+                            f'computed.{RAYDESC if case.endswith("_ray") else ""}{DIFFDESC if case.endswith("_diff1") else ""} rw_tend is hydrostatically balanced to ~1e-9 of terms of size g mu_t, so its bound '
                             f'is 1e-9 g max|mu_t| ({1e-9 * hyd:.3g}). The acoustic parts are 0 at y = y*. Filled by '
                             f'tools/fill_wrf_acoustic_tests.py.'),
             'time_span': {'start': 0.0, 'end': 0.0},
@@ -343,6 +369,6 @@ if __name__ == '__main__':
     if sys.argv[2:] == ['split']:
         main_split()
     elif sys.argv[2:] == ['split_open']:
-        main_split(('qss_open', 'qss_open_ray'))
+        main_split(('qss_open', 'qss_open_ray', 'qss_open_diff1'))
     else:
         main(sys.argv[2:] or None)
