@@ -15,7 +15,7 @@ The tool also enforces the two things a run config must agree with in the model 
     split_explicit step over its substeps. The tool derives dts from the run config and refuses a test whose dts
     (the WRF run's time_step / time_step_sound, written by tools/fill_wrf_acoustic_tests.py) disagrees with it.
   * the previous-substep reads. smdiv != 0 needs AcState.p_m1 in the node's `lag` and emdiv != 0 needs AcState.mudf
-    in its `carry` (EarthSciIntegrator D175); without them the damping is silently 0 and the filter its continuous
+    in its `carry` (EarthSciIntegrator D177); without them the damping is silently 0 and the filter its continuous
     limit, so the tool refuses such a case.
 
 --set overrides a scalar host parameter after the test (e.g. --set smdiv=0); --end sets the run config's end time and
