@@ -419,20 +419,27 @@ def load_tendf(run, call):
     return load(run, 'tendf3d', call)
 
 
-def split_test(case, stage):
+def split_test(case, stage, moist=False):
+    """moist: the moist documents (couplings/eqweather_moist_ideal_split_open.esm), whose host takes cqu, cqv and
+    cqw from the moisture coefficients of the predictor's qv: no cq overrides, and the coupled qv as a state."""
     run, opn, cdesc = SPLIT_CASES[case]
     Q = load(run, 'ss_prep', stage)
     H = 'EqWeatherDryIdealSplit'
     dnw = np.asarray(Q('dnw'))
     ic = {f'{H}.{k}': jl(v) for k, v in split_state(Q).items()}
-    ov = {f'{H}.{k}': jl(Q(k)) for k in ['mub', 'phb', 'alb', 'pb', 'cqu', 'cqv', 'c1h', 'c2h', 'c1f', 'c2f',
-                                          'rdnw', 'dnw', 'rdn', 'fnm', 'fnp', 'msftx', 'msfty', 'msfux', 'msfuy', 'msfvx',
-                                          'msfvy']}
+    ov = {f'{H}.{k}': jl(Q(k)) for k in ['mub', 'phb', 'alb', 'pb'] + ([] if moist else ['cqu', 'cqv']) +
+          ['c1h', 'c2h', 'c1f', 'c2f', 'rdnw', 'dnw', 'rdn', 'fnm', 'fnp', 'msftx', 'msfty', 'msfux', 'msfuy', 'msfvx',
+           'msfvy']}
     ov.update({f'{H}.{k}': float(Q(k)) for k in ['rdx', 'rdy', 'cf1', 'cf2', 'cf3']})
     ov[f'{H}.znw'] = np.concatenate([[1.0], 1.0 + np.cumsum(dnw)]).tolist()
     # cqw is the mixing ratio q on the interfaces as pg_buoy_w reads it (0 dry); ss_prep holds 1/(1 + q), written over it
-    assert np.all(Q('cqw')[:, 1:-1, :] == 1.0), run  # 1 inside the column; WRF leaves the two ends unset (0)
-    ov[f'{H}.cqw'] = np.zeros_like(Q('cqw')).transpose(0, 2, 1).tolist()
+    if moist:  # the predictor's qv (moist at the stage's start), coupled with the predictor's column mass
+        M = load(run, 'moist_upd', stage)
+        lay = Q('c1h')[None, :, None] * Q('mut')[:, None, :] + Q('c2h')[None, :, None]
+        ic['EqWeatherMoistScalars.Q_qv'] = jl(lay * M('q_star_qv'))
+    else:
+        assert np.all(Q('cqw')[:, 1:-1, :] == 1.0), run  # 1 inside the column; WRF leaves the two ends unset (0)
+        ov[f'{H}.cqw'] = np.zeros_like(Q('cqw')).transpose(0, 2, 1).tolist()
     # the lid extrapolation weights (start_em.F): cfn = (dnw/2 + dn)/dn, cfn1 = -dnw/2/dn at the top layer
     dn_top = 1.0 / float(Q('rdn')[-2])
     ov[f'{H}.cfn'] = (0.5 * dnw[-1] + dn_top) / dn_top

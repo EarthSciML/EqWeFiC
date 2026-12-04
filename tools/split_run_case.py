@@ -25,6 +25,8 @@ import argparse, json, os, shutil, sys
 
 H = 'EqWeatherDryIdealSplit'
 STATE = os.path.join('couplings', 'lib', 'eqweather_dry_ideal_split_state.esm')
+# the moist documents' state (couplings/eqweather_moist_ideal_split_open.esm): its keys set this model's defaults
+MOIST = (os.path.join('couplings', 'lib', 'eqweather_moist_split_state.esm'), 'EqWeatherMoistScalars')
 
 
 def main():
@@ -62,8 +64,13 @@ def main():
     sp = os.path.join(a.case, STATE)
     state = json.load(open(sp))
     host = state['models'][H]['variables']
+    mp = os.path.join(a.case, MOIST[0])
+    moist = json.load(open(mp))
     for k, v in list(t['initial_conditions'].items()) + list(t['parameter_overrides'].items()):
         comp, name = k.split('.', 1)
+        if comp == MOIST[1] and name in moist['models'][comp]['variables']:
+            moist['models'][comp]['variables'][name]['default'] = v
+            continue
         if comp != H or name not in host:
             sys.exit(f'test key {k} is not a host variable')
         host[name]['default'] = v
@@ -89,6 +96,7 @@ def main():
         sys.exit('emdiv != 0 but the run config does not carry AcState.mudf: the filter would read the current '
                  'tendency (its continuous limit), not WRF\'s previous substep')
     json.dump(state, open(sp, 'w'), indent=1)
+    json.dump(moist, open(mp, 'w'), indent=1)
 
     if a.end is not None:
         rc['time']['end'] = a.end
