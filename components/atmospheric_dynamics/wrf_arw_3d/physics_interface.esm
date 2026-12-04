@@ -2,7 +2,7 @@
   "esm": "2.4.0",
   "metadata": {
     "name": "WRFPhysicsInterface",
-    "description": "The interface between the WRF-ARW dynamics on the C-grid and the column physics (surface layer, boundary layer, and later land surface and radiation), as WRF runs it once per big step at RK stage 1 (first_rk_step_part1/part2, dyn_em). Before the column schemes, phy_prep (module_big_step_utilities_em.F) hands them the time-n state at the mass points; the thermodynamic and geometric part of that (dry theta, Exner function, temperature, pressure, density, heights, dz8w, p8w/t8w, the hydrostatic pressure) is WRFColumnGeometry (wrf_arw/column_geometry.esm), mounted in every column of the 3-D document with `lift_over`. Note what WRF hands the column drivers (first_rk_step_part1): P_PHY = p_hyd and P8W = p_hyd_w, the HYDROSTATIC pressures, beside T_PHY and PI_PHY from the non-hydrostatic p. What is genuinely 3-D stays here: the winds at the mass points,\n\n  u_phy = (u(i) + u(i+1))/2,  v_phy = (v(j) + v(j+1))/2,\n\nthe lowest-layer values the surface layer reads (u1, v1, t1, qv1, p1, dz1) and the surface pressure psfc = p_hyd_w(1) (module_surface_driver.F's PSFC = p8w(kts), where first_rk_step_part1 passes P8W = p_hyd_w). After the column schemes WRF turns their uncoupled mass-point rates into tendencies of the coupled prognostics: calculate_phy_tend (module_em.F) multiplies each by the layer mass c1h mut + c2h; update_phy_ten (module_physics_addtendc.F) adds the theta rate into t_tendf and averages the momentum rates onto the faces (add_a2c_u/v: (r(i-1) + r(i))/2, with phy_bc's zero-gradient halo, so an open edge face takes the one cell it touches, the ESD stencils wrf_avg_x/wrf_avg_y on open boundaries); conv_t_tendf_to_moist (use_theta_m = 1) turns the dry-theta tendency into one of theta_m = theta (1 + (R_v/R_d) q_v),\n\n  t_tendf = (1 + (R_v/R_d) q_v) mass dth/dt + (R_v/R_d) theta mass dq_v/dt,\n\nthe product rule at the time-n state; and rk_addtend_dry adds ru_tendf/msfuy, rv_tendf/msfvx and t_tendf/msfty to the dry tendencies (the host multiplies Theta's by msfty). The coupled moisture rates (WRF moist_tend) enter rk_update_scalar in every stage without a map factor. WRF evaluates all of this once per big step, so the 3-D document freezes it at RK stage 1 (an EarthSciIntegrator `frozen` operator), exactly as it does the Rayleigh damping and the diffusion.",
+    "description": "The interface between the WRF-ARW dynamics on the C-grid and the column physics (surface layer, boundary layer, and later land surface and radiation), as WRF runs it once per big step at RK stage 1 (first_rk_step_part1/part2, dyn_em). Before the column schemes, phy_prep (module_big_step_utilities_em.F) hands them the time-n state at the mass points; the thermodynamic and geometric part of that (dry theta, Exner function, temperature, pressure, density, heights, dz8w, p8w/t8w, the hydrostatic pressure) is WRFColumnGeometry (wrf_arw/column_geometry.esm), mounted in every column of the 3-D document with `lift_over`. Note what WRF hands the column drivers (first_rk_step_part1): P_PHY = p_hyd and P8W = p_hyd_w, the HYDROSTATIC pressures, beside T_PHY and PI_PHY from the non-hydrostatic p. What is genuinely 3-D stays here: the winds at the mass points,\n\n  u_phy = (u(i) + u(i+1))/2,  v_phy = (v(j) + v(j+1))/2,\n\nthe lowest-layer values the surface layer reads (u1, v1, t1, qv1, p1, dz1) and the surface pressure psfc = p_hyd_w(1) (module_surface_driver.F's PSFC = p8w(kts), where first_rk_step_part1 passes P8W = p_hyd_w). After the column schemes WRF turns their uncoupled mass-point rates into tendencies of the coupled prognostics: calculate_phy_tend (module_em.F) multiplies each by the layer mass c1h mut + c2h; update_phy_ten (module_physics_addtendc.F) adds the theta rate, and the radiation's coupled RTHRATEN (`rthraten`, held between radiation calls by the document), into t_tendf and averages the momentum rates onto the faces (add_a2c_u/v: (r(i-1) + r(i))/2, with phy_bc's zero-gradient halo, so an open edge face takes the one cell it touches, the ESD stencils wrf_avg_x/wrf_avg_y on open boundaries); conv_t_tendf_to_moist (use_theta_m = 1) turns the dry-theta tendency into one of theta_m = theta (1 + (R_v/R_d) q_v),\n\n  t_tendf = (1 + (R_v/R_d) q_v) (mass dth/dt + RTHRATEN) + (R_v/R_d) theta mass dq_v/dt,\n\nthe product rule at the time-n state; and rk_addtend_dry adds ru_tendf/msfuy, rv_tendf/msfvx and t_tendf/msfty to the dry tendencies (the host multiplies Theta's by msfty). The coupled moisture rates (WRF moist_tend) enter rk_update_scalar in every stage without a map factor. WRF evaluates all of this once per big step, so the 3-D document freezes it at RK stage 1 (an EarthSciIntegrator `frozen` operator), exactly as it does the Rayleigh damping and the diffusion.",
     "license": "MIT",
     "tags": [
       "wrf",
@@ -295,6 +295,17 @@
           "default": 0.0,
           "description": "The boundary-layer scheme's cloud-ice tendency on the mass points, uncoupled (WRF RQIBLTEN as the PBL driver leaves it; YSU.dqidt in each column)."
         },
+        "rthraten": {
+          "type": "parameter",
+          "units": "Pa*K/s",
+          "shape": [
+            "x",
+            "y",
+            "lev"
+          ],
+          "default": 0.0,
+          "description": "The radiation's potential-temperature tendency, COUPLED: WRF RTHRATEN after calculate_phy_tend, (c1h mut + c2h) (RTHRATENLW + RTHRATENSW) with the column mass of the step that called the radiation, and held until the next call. WRF holds the coupled field, not the uncoupled rate: phy_prep_part2 (module_big_step_utilities_em.F) decouples RTHRATEN at the end of every step with the NEW column mass and the next step's calculate_phy_tend recouples it with the same mass, so between radiation calls the coupled heating is constant while the uncoupled RTHRATEN the next step reads drifts by the mass ratio (FORTRAN_BUGS N134). The 3-D document holds it in couplings/lib/eqweather_3d_radiation_state.esm. Default 0: no radiation scheme (ra_lw_physics = ra_sw_physics = 0)."
+        },
         "theta_m": {
           "type": "unknown",
           "units": "K",
@@ -456,7 +467,7 @@
             "y",
             "lev"
           ],
-          "description": "Coupled theta_m physics tendency (WRF t_tendf after conv_t_tendf_to_moist)."
+          "description": "Coupled theta_m physics tendency (WRF t_tendf after update_phy_ten and conv_t_tendf_to_moist): the boundary layer's and the radiation's."
         },
         "dU_phys": {
           "type": "unknown",
@@ -870,39 +881,46 @@
         {
           "lhs": "t_tendf",
           "rhs": {
-            "op": "*",
+            "op": "+",
             "args": [
-              "mass",
               {
-                "op": "+",
+                "op": "*",
                 "args": [
                   {
-                    "op": "*",
+                    "op": "+",
                     "args": [
+                      1.0,
                       {
-                        "op": "+",
+                        "op": "*",
                         "args": [
-                          1.0,
-                          {
-                            "op": "*",
-                            "args": [
-                              "wrf.rvovrd",
-                              "q_v"
-                            ]
-                          }
+                          "wrf.rvovrd",
+                          "q_v"
                         ]
-                      },
-                      "dth_dt"
+                      }
                     ]
                   },
                   {
-                    "op": "*",
+                    "op": "+",
                     "args": [
-                      "wrf.rvovrd",
-                      "th_phy",
-                      "dqv_dt"
+                      {
+                        "op": "*",
+                        "args": [
+                          "mass",
+                          "dth_dt"
+                        ]
+                      },
+                      "rthraten"
                     ]
                   }
+                ]
+              },
+              {
+                "op": "*",
+                "args": [
+                  "wrf.rvovrd",
+                  "th_phy",
+                  "mass",
+                  "dqv_dt"
                 ]
               }
             ]

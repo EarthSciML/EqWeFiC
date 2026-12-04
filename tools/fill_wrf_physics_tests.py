@@ -2,10 +2,11 @@
 """Fill the tests of the 3-D column-physics pieces (physics_interface.esm and couplings/eqweather_3d_physics_split_open.esm)
 from r8 WRF dumps.
 
-usage: fill_wrf_physics_tests.py [<data-dir>] [iface|split|slab]
+usage: fill_wrf_physics_tests.py [<data-dir>] [iface|split|slab|rad]
 
 'slab' fills couplings/eqweather_3d_physics_slab_open.esm from runs/qss_slab (the same case with the slab land surface,
 sf_surface_physics 1, num_soil_layers 5, and its full-domain 'slab' dumps).
+'rad' fills couplings/eqweather_3d_physics_rad_open.esm from runs/qss_rad (qss_slab with RRTM and Dudhia, radt 0.4 min).
 
 <data-dir> defaults to /projects/illinois/eng/cee/ctessum/ctessum/data/eqwefic/wrf_small_step. Its runs/qss_pbl/dumps hold
 the 'phys3d_in', 'phys3d_sfc' and 'phys3d_out' dumps of the ctessum-claude/WRF fork (branch earthsciml-instrumented,
@@ -23,7 +24,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-MODE = sys.argv.pop() if len(sys.argv) > 1 and sys.argv[-1] in ('iface', 'split', 'slab') else None
+MODE = sys.argv.pop() if len(sys.argv) > 1 and sys.argv[-1] in ('iface', 'split', 'slab', 'rad') else None
 # the helper modules read the data directory from sys.argv[1] when they are imported
 import fill_wrf_acoustic_tests as fa  # noqa: E402
 from fill_wrf_arw_3d_tests import REL, SH, check, jl  # noqa: E402
@@ -249,9 +250,9 @@ SLABNOTE = ('THE SLAB. The land state is WRF\'s on entry to the step\'s physics 
 SLABTOL = {1: dict(STEPTOL, t=1e-9), 5: STEPTOL, 10: STEPTOL}
 
 
-def slab_test(step):
-    t = split_phys_test(step, SLABTOL[step], run=SLAB_RUN, limit=False, build=BUILD_SLAB)
-    I, S, O = phys(step, SLAB_RUN)
+def slab_test(step, run=SLAB_RUN, build=BUILD_SLAB, tol=SLABTOL):
+    t = split_phys_test(step, tol[step], run=run, limit=False, build=build)
+    I, S, O = phys(step, run)
     ov, ic = t['parameter_overrides'], t['initial_conditions']
     del ov['Lag.tsk']  # the slab document's skin temperature is the Land state
     SH['s'] = 'soil'  # WRF's soil arrays are (i, soil, j), which jl/check take like (i, k, j)
@@ -283,5 +284,97 @@ def main_slab():
     print('3-D physics slab', len(tests), 'tests')
 
 
+RAD_RUN = 'qss_rad'
+RAD_DOC = os.path.join(HERE, '..', 'couplings', 'eqweather_3d_physics_rad_open.esm')
+BUILD_RAD = BUILD_SLAB.replace('a4202b3d', 'a4202b3d, RRTM_DATA -> RRTM_DATA_DBL').replace(
+    'with ra 0 WRF passes the slab radiation = false, so it emits nothing and gsw = glw = 0), ',
+    'radiation = true: it reads the held GSW and GLW and emits emiss sigma TSK^4), ').replace(
+    'ra 0,', 'ra_lw_physics 1 (RRTM), ra_sw_physics 1 (Dudhia), radt 0.4 min (radiation at steps 1, 3, 5, 7, 9), '
+    'start 12 UTC on day 1 (julian 0.5) at xlat = xlong = 0, albedo 0.2, co2vmr 379e-6, icloud 1,')
+RADNOTE = ('RADIATION. The held radiation (Rad: the coupled RTHRATEN, GLW and GSW of the last call) is WRF\'s: RTHRATEN after '
+           'calculate_phy_tend (phys3d_out), GLW and GSW on entry to the step\'s surface driver (phys3d_in), so the interface\'s '
+           'dTh_phys and the slab\'s energy balance are checked with the radiation in them; the slab\'s radiation switch is on. '
+           'The clock is set to the step: xtime0 = WRF\'s xtime and julian0 = WRF\'s julian at this step. %s')
+RADCALL = ('This is a radiation step, so radiation_driver ran at its start and every radiation output is asserted against '
+           'what it returned (phys3d_in, full domain, identical to the per-row rrtm/sw dumps): RRTM\'s heating (RTHRATENLW, '
+           'Heat.dthdt), GLW and OLR, Dudhia\'s heating (RTHRATENSW, Sw.dthdt) and GSW, the solar geometry\'s cosine at '
+           'xtime + radt/2 (COSZEN), the zero cloud fraction (mp_physics 0), and the capture observed Rad.rthraten_new, the '
+           'coupled heating the run config\'s rad_capture map hands to the held state, against phys3d_out\'s RTHRATEN.')
+RADHELD = ('This step calls no radiation: the held fields are those of step %d, and WRF\'s coupled RTHRATEN here equals that '
+           'step\'s to %.0e of the field (while its uncoupled RTHRATEN has drifted by the column-mass ratio, %.1e; '
+           'FORTRAN_BUGS N134).')
+RADTOL = {1: SLABTOL[1], 5: SLABTOL[5], 10: dict(STEPTOL, ysi=1e-7, pblt=1e-3)}
+RADTOLNOTE = ('At step 10 two bounds are wider than the slab document\'s, both measured: YSU\'s boundary-layer depth is '
+              'ill-conditioned in this state (with every input YSU reads at round-off -- the slab\'s hfx to 1.3e-11 W/m2, the '
+              'surface layer\'s ust to 4e-14 m/s -- hpbl differs from WRF\'s by 1.5e-6 m, against 7e-11 m in the slab case), '
+              'which carries into the diffusivities, so the implicit step\'s residual (Ysi.*_rate) is bounded at 1e-7 of the '
+              'field (3.3e-8 measured), and the implicit-step difference of YSU\'s u tendency is 5.4e-4 of the field, bounded '
+              'at 1e-3.')
+LW = 3e-5  # RRTM's longwave heating: the quantised transmittance lookup, see LWNOTE
+LWNOTE = ('RRTM\'s heating, OLR and the coupled heating are bounded at 3e-5 of the field and everything else at 1e-9. RTRN sees '
+          'the gas optical depth only through the quantised index ITR = INT(5000 TFF + 0.5), a jump of 1/5000 in the transition '
+          'fraction, so a round-off difference in the column (the geometry here agrees with phy_prep\'s to 6e-14 K and 4e-11 Pa) '
+          'can move one g-point of one layer to the neighbouring table entry. At step 5 that happens in two columns: OLR differs '
+          'from WRF\'s by 9.1e-5 W/m2 at (7, 1) and 7.0e-7 W/m2 at (10, 6), and by 1.0-1.7e-7 W/m2 (4e-10) in the other 88 '
+          '(measured column by column), and the heating by 2.5e-6 of its field (1.4e-5 of the coupled lw + sw sum, which '
+          'partly cancel). At step 1 the heating agrees to 1.6e-8. GLW, Dudhia and the solar geometry agree to 1e-9.')
+
+
+def rad_test(step):
+    t = slab_test(step, run=RAD_RUN, build=BUILD_RAD, tol=RADTOL)
+    I, S, O = phys(step, RAD_RUN)
+    ov, ic = t['parameter_overrides'], t['initial_conditions']
+    for k in ('gsw', 'glw'):  # the slab reads the held radiation, not the land state's fixed fields
+        del ov[f'Land.{k}']
+    shp = I('tsk').shape
+    ov['Land.radiation'] = jl(np.ones(shp))
+    ic['Rad.rthraten'] = jl(O('rthraten'))
+    ic['Rad.glw'], ic['Rad.gsw'] = jl(I('glw')), jl(I('gsw'))
+    ov['Rad.xtime0'], ov['Rad.julian0'] = float(I('xtime')), float(I('julian'))
+    ov['Rad.radt'], ov['Rad.gmt'] = jl(np.full(shp, float(I('radt')))), jl(np.full(shp, float(I('gmt'))))
+    for k in ('xlat', 'xlong', 'albedo'):
+        ov[f'Rad.{k}'] = jl(I(k))
+    stepra = int(round(float(I('stepra'))))
+    if (step - 1) % stepra == 0:  # radiation_driver's call steps: 1, 1 + stepra, ...
+        t['assertions'] += [
+            check('Rad', 'rthraten_new', 'x,y,l', O('rthraten'), 0.0),
+            check('Heat', 'dthdt', 'x,y,l', I('rthratenlw'), 0.0), check('Sw', 'dthdt', 'x,y,l', I('rthratensw'), 0.0),
+            check('Heat', 'glw', 'x,y', I('glw'), 0.0), check('Heat', 'olr', 'x,y', I('olr'), 0.0),
+            check('Sw', 'gsw', 'x,y', I('gsw'), 0.0), check('Sol', 'coszen', 'x,y', I('coszen'), 0.0),
+            dict(check('Cldfra', 'cldfra', 'x,y,l', I('cldfra'), 0.0), tolerance={'abs': 0.0, 'rel': 0.0})]
+        for a in t['assertions']:
+            if a['variable'] in ('Rad.rthraten_new', 'Heat.dthdt', 'Heat.olr'):
+                a['tolerance'] = {'abs': LW * a['tolerance']['abs'] / REL, 'rel': 0.0}
+        note = RADCALL + ' ' + LWNOTE
+    else:
+        last = step - (step - 1) % stepra
+        I0, _, O0 = phys(last, RAD_RUN)
+        m = lambda O_: O_('c1h')[None, :, None] * O_('mut')[:, None, :] + O_('c2h')[None, :, None]
+        dc = np.abs(O('rthraten') - O0('rthraten')).max() / np.abs(O0('rthraten')).max()
+        du = np.abs(O('rthraten') / m(O) - O0('rthraten') / m(O0)).max() / np.abs(O0('rthraten') / m(O0)).max()
+        note = RADHELD % (last, max(dc, 1e-16), du) + ' ' + RADTOLNOTE
+    d = t['description']
+    for a, b in (('earthsciml-instrumented 9b7dab43)', 'earthsciml-instrumented a4202b3d, RRTM_DATA -> RRTM_DATA_DBL)'),
+                 ('snowc, gsw, glw, ifsnow and radiation = 0 (the flag WRF passes with ra 0)',
+                  'snowc and ifsnow, with radiation = 1 (the flag WRF passes with a radiation scheme; the held GSW and GLW '
+                  'are the radiation\'s, below)')):
+        assert a in d, a
+        d = d.replace(a, b)
+    t['description'] = d + ' ' + RADNOTE % note
+    return t
+
+
+def main_rad():
+    doc = json.load(open(RAD_DOC))
+    m = doc['models']['RadTests']
+    tests = {t['id']: t for t in m.get('tests', [])}
+    for s in STEPS:
+        t = rad_test(s)
+        tests[t['id']] = t
+    m['tests'] = list(tests.values())
+    open(RAD_DOC, 'w').write(dumps(doc) + '\n')
+    print('3-D physics radiation', len(tests), 'tests')
+
+
 if __name__ == '__main__':
-    {'iface': main_iface, 'split': main_split, 'slab': main_slab}.get(MODE, lambda: (main_iface(), main_split()))()
+    {'iface': main_iface, 'split': main_split, 'slab': main_slab, 'rad': main_rad}.get(MODE, lambda: (main_iface(), main_split()))()
