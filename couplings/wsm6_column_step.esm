@@ -2,7 +2,7 @@
  "esm": "1.2.0",
  "metadata": {
   "name": "WSM6ColumnStep",
-  "description": "One WSM6 call (WRF mp_physics = 6) on one column, assembled from the stage components of components/atmospheric_dynamics/wsm6 by couplings/lib/wsm6_column_coupling.esm, the wiring the single-column model (couplings/eqweather_scm.esm) uses, with an inline host WSM6ColumnStep in the library's Host role (the moist species, the sub-step) and its Geo role (T, p, rho, z_w_agl, exner), and components/atmospheric_dynamics/wsm6/wsm6_tendency.esm mounted as Tend, which sums the stages' operator-split tendencies into the call's mp_d<x>_dt. Its tests take single columns out of the 3-D reference runs (the 'wsm6' dumps of the r8 em_quarter_ss mp_physics 6 runs, one dump per WRF row j) and compare the summed tendencies with the call's own increment over its sub-step, (x_out - x_in)/dtcld. That is the check the 3-D model will need once the WSM6 chain can be lifted over (x, y) (EarthSciAST #865): the same library, the same sums. What it can and cannot match: every process stage is evaluated on the previous stage's output, so their tendencies telescope to the chain's increment exactly; but WSM6 first moves the falling species in place (its semi-Lagrangian sedimentation, then the processes see the fallen state), while the continuous form evaluates the sedimentation tendency and the process chain on the same start-of-call state. The difference is O(dtcld) and is measured column by column in the tests' descriptions and in data/eqwefic/notes/arw_moist_3d.md."
+  "description": "One WSM6 call (WRF mp_physics = 6) on one column, in WSM6's order: the opening clip of the condensate (WSM6OpeningClip, Clip), the fallout as one finite step of WSM6's semi-Lagrangian scheme (components/atmospheric_dynamics/wsm6/sedimentation.esm mounted as Sed with EarthSciDiscretizations' finite-step family sedimentation_jh2010_step_* injected at the mount, TOP_LOSS = 1 for FORTRAN_BUGS B16), the fallen column (WSM6FalloutState, Fall), and then the process stages of components/atmospheric_dynamics/wsm6 wired by couplings/lib/wsm6_column_coupling.esm with Fall in its Host role, so that melting/freezing, the rates, the budget rescaling and the saturation adjustment are evaluated on the state the fallout left, as mp_wsm6_run does. The inline host WSM6ColumnStep carries the call's inputs (the moist species, the sub-step) and the column geometry (Geo role: T, p, rho, z_w_agl, exner); components/atmospheric_dynamics/wsm6/wsm6_tendency.esm is mounted as Tend and sums the fallout's and every process stage's operator-split tendency into the call's mp_d<x>_dt. Because every stage reads the previous stage's output, those tendencies telescope to the call's increment from its clipped state, (x_out - max(x_in, 0))/dtcld, exactly; the clip's own increment is Clip.clip_dq<x>_dt. The tests take single columns of the 3-D reference runs and assert that equality to round-off. This is what the 3-D run (couplings/eqweather_wsm6_ideal_split_open.esm) does with two maps (the clip and the fallout, then the processes). The single-column model (couplings/eqweather_scm.esm) instead evaluates the fallout and the processes on one state, its continuous form; the difference between the two at a 12 s sub-step was 0.05-7 % (step 60) to 1-16 % (step 150) of each field's largest increment, and is what this document pinned before 2026-12-04 (data/eqwefic/notes/arw_moist_3d.md). Note for EqWeFiC #28: the finite family applies WRF's top-two-layer loss itself (TOP_LOSS = 1); where sedimentation.esm carries its own wrf_top_loss switch it must stay 0 under this family, or the loss is applied twice."
  },
  "metaparameters": {
   "NLEV": {
@@ -39,6 +39,13 @@
     }
    ]
   },
+  "Clip": {
+   "ref": "../components/atmospheric_dynamics/wsm6/call_state.esm",
+   "model": "WSM6OpeningClip",
+   "bindings": {
+    "NLEV": "NLEV"
+   }
+  },
   "Sed": {
    "ref": "../components/atmospheric_dynamics/wsm6/sedimentation.esm",
    "bindings": {
@@ -47,8 +54,28 @@
    "expression_template_imports": [
     {
      "ref": "./tests/scmstate_couple_wsm6_inputs.esm"
+    },
+    {
+     "ref": "${ESD_ROOT}/grids/column_nonuniform_1d/rules/sedimentation_jh2010_step_flux_D_lev.esm",
+     "bindings": {
+      "NLEV": "NLEV",
+      "TOP_LOSS": 1
+     }
+    },
+    {
+     "ref": "${ESD_ROOT}/grids/column_nonuniform_1d/rules/sedimentation_jh2010_step_arrival_density_rule.esm",
+     "bindings": {
+      "NLEV": "NLEV"
+     }
     }
    ]
+  },
+  "Fall": {
+   "ref": "../components/atmospheric_dynamics/wsm6/call_state.esm",
+   "model": "WSM6FalloutState",
+   "bindings": {
+    "NLEV": "NLEV"
+   }
   },
   "Melt": {
    "ref": "../components/atmospheric_dynamics/wsm6/melting_freezing.esm",
@@ -240,7 +267,7 @@
    "tests": [
     {
      "id": "wsm6_qss_mp6_long_step60_j5_i5",
-     "description": "Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-mp6, ctessum-claude/WRF earthsciml-instrumented 735351d8, the wsm6 dump with the mp_wsm6_run hooks), em_quarter_ss with mp_physics 6, moist_adv_opt 0, open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s (one WSM6 sub-step per call, dtcld = 12 s); the WSM6 call of big step 60 on row j = 5, column i = 5, pulled from the 3-D run. Inputs: the call's t, q, qc, qr, qi, qs, qg, den, p, pii and delz. Expected: the call's own increments over its sub-step, (x_out - x_in)/dtcld (theta: (t_out - t)/(pii dtcld)), against the summed stage tendencies mp_d<x>_dt evaluated at the input state. These are NOT equal at a finite sub-step: WRF stages sedimentation and melting/freezing first and evaluates every process rate on the state they leave, where this document evaluates all stages at one instantaneous state and sums them (CLAUDE.md, the operator-split rule). Each Linf bound is 1.5 times the difference measured on this column with the esm-b90106273-avg binary (tools/fill_wsm6_column_step_tests.py measure; data/eqwefic/notes/arw_moist_3d.md, stage 2), so the test pins that measured O(dtcld) difference against regression; it is not an accuracy claim. Each stage is tested against the Fortran on its own in the WSM6 component tests. Filled by tools/fill_wsm6_column_step_tests.py.",
+     "description": "Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-mp6, ctessum-claude/WRF earthsciml-instrumented 735351d8, the wsm6 dump with the mp_wsm6_run hooks), em_quarter_ss with mp_physics 6, moist_adv_opt 0, open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s (one WSM6 sub-step per call, dtcld = 12 s); the WSM6 call of big step 60 on row j = 5, column i = 5, pulled from the 3-D run. Inputs: the call's t, q, qc, qr, qi, qs, qg, den, p, pii and delz. Expected: the call's own increments over its sub-step from its clipped state, (x_out - max(x_in, 0))/dtcld (qv and theta unclipped; theta (t_out - t)/(pii dtcld)), against the summed tendencies mp_d<x>_dt of the finite-step fallout and the process stages, evaluated in WSM6's order (the processes on the fallen column). They telescope to the call's increment, so this is an accuracy claim: each Linf bound is 1e-9 of the largest |expected| of that field over the dump row, or 1.5 times the difference measured on this column where that is larger, measured with code/.build-cache/esm-finish147-f17702787 (tools/fill_wsm6_column_step_tests.py measure; data/eqwefic/notes/arw_moist_3d.md). Filled by tools/fill_wsm6_column_step_tests.py.",
      "time_span": {
       "start": 0.0,
       "end": 0.0
@@ -367,7 +394,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 8.5e-09,
+        "abs": 2.1e-14,
         "rel": 0.0
        },
        "reference": {
@@ -409,7 +436,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 3.1e-07,
+        "abs": 1.3e-14,
         "rel": 0.0
        },
        "reference": {
@@ -433,10 +460,10 @@
             1.2577140970008145e-05,
             -2.9322696551364506e-07,
             6.173354462045532e-06,
-            5.932403581954509e-08,
-            1.661765680357296e-08,
+            0.0,
+            0.0,
             -2.006481659313805e-12,
-            8.064049097388598e-17,
+            0.0,
             0.0
            ]
           },
@@ -451,7 +478,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 2.2e-06,
+        "abs": 2e-14,
         "rel": 0.0
        },
        "reference": {
@@ -472,13 +499,13 @@
            "op": "const",
            "args": [],
            "value": [
-            4.204255613171332e-06,
+            2.955398699957487e-06,
             1.9659921491634892e-05,
             -3.1577213803214404e-06,
-            1.4569728471619223e-07,
-            2.8352220407285286e-09,
+            0.0,
+            0.0,
             -3.130693254140938e-13,
-            9.011513808669044e-18,
+            0.0,
             0.0
            ]
           },
@@ -493,7 +520,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 2e-09,
+        "abs": 4.3e-16,
         "rel": 0.0
        },
        "reference": {
@@ -515,12 +542,12 @@
            "args": [],
            "value": [
             -1.9509011012246e-10,
-            1.2470934395855083e-08,
+            0.0,
             1.4969962491748455e-07,
             -2.0365987543704743e-09,
-            3.265630286443686e-10,
+            0.0,
             -2.615163806902545e-14,
-            2.9677955036146556e-17,
+            0.0,
             0.0
            ]
           },
@@ -535,7 +562,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 9.9e-10,
+        "abs": 1.2e-15,
         "rel": 0.0
        },
        "reference": {
@@ -557,13 +584,13 @@
            "args": [],
            "value": [
             -3.488961543070877e-11,
-            2.239555900943721e-09,
+            0.0,
             8.612496848346691e-08,
-            5.686214886431758e-10,
-            8.127958111156299e-11,
+            0.0,
+            0.0,
             -9.678814386301929e-15,
             -3.8465537196917775e-18,
-            6.906456972127791e-41
+            0.0
            ]
           },
           "k"
@@ -577,7 +604,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 2.5e-07,
+        "abs": 5.5e-15,
         "rel": 0.0
        },
        "reference": {
@@ -599,13 +626,13 @@
            "args": [],
            "value": [
             -9.722652409461181e-10,
-            5.982574281429616e-08,
+            0.0,
             3.072987997211185e-06,
             -1.4321612334429617e-09,
-            2.05628481881661e-09,
+            0.0,
             -2.513340675717193e-13,
-            1.6047343093844365e-16,
-            8.773255891248181e-21
+            0.0,
+            0.0
            ]
           },
           "k"
@@ -619,7 +646,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 6.8e-05,
+        "abs": 6e-11,
         "rel": 0.0
        },
        "reference": {
@@ -659,7 +686,7 @@
     },
     {
      "id": "wsm6_qss_mp6_long_step60_j4_i7",
-     "description": "Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-mp6, ctessum-claude/WRF earthsciml-instrumented 735351d8, the wsm6 dump with the mp_wsm6_run hooks), em_quarter_ss with mp_physics 6, moist_adv_opt 0, open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s (one WSM6 sub-step per call, dtcld = 12 s); the WSM6 call of big step 60 on row j = 4, column i = 7, pulled from the 3-D run. Inputs: the call's t, q, qc, qr, qi, qs, qg, den, p, pii and delz. Expected: the call's own increments over its sub-step, (x_out - x_in)/dtcld (theta: (t_out - t)/(pii dtcld)), against the summed stage tendencies mp_d<x>_dt evaluated at the input state. These are NOT equal at a finite sub-step: WRF stages sedimentation and melting/freezing first and evaluates every process rate on the state they leave, where this document evaluates all stages at one instantaneous state and sums them (CLAUDE.md, the operator-split rule). Each Linf bound is 1.5 times the difference measured on this column with the esm-b90106273-avg binary (tools/fill_wsm6_column_step_tests.py measure; data/eqwefic/notes/arw_moist_3d.md, stage 2), so the test pins that measured O(dtcld) difference against regression; it is not an accuracy claim. Each stage is tested against the Fortran on its own in the WSM6 component tests. Filled by tools/fill_wsm6_column_step_tests.py.",
+     "description": "Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-mp6, ctessum-claude/WRF earthsciml-instrumented 735351d8, the wsm6 dump with the mp_wsm6_run hooks), em_quarter_ss with mp_physics 6, moist_adv_opt 0, open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s (one WSM6 sub-step per call, dtcld = 12 s); the WSM6 call of big step 60 on row j = 4, column i = 7, pulled from the 3-D run. Inputs: the call's t, q, qc, qr, qi, qs, qg, den, p, pii and delz. Expected: the call's own increments over its sub-step from its clipped state, (x_out - max(x_in, 0))/dtcld (qv and theta unclipped; theta (t_out - t)/(pii dtcld)), against the summed tendencies mp_d<x>_dt of the finite-step fallout and the process stages, evaluated in WSM6's order (the processes on the fallen column). They telescope to the call's increment, so this is an accuracy claim: each Linf bound is 1e-9 of the largest |expected| of that field over the dump row, or 1.5 times the difference measured on this column where that is larger, measured with code/.build-cache/esm-finish147-f17702787 (tools/fill_wsm6_column_step_tests.py measure; data/eqwefic/notes/arw_moist_3d.md). Filled by tools/fill_wsm6_column_step_tests.py.",
      "time_span": {
       "start": 0.0,
       "end": 0.0
@@ -786,7 +813,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 9.4e-09,
+        "abs": 1.7e-14,
         "rel": 0.0
        },
        "reference": {
@@ -828,7 +855,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 1.3e-07,
+        "abs": 1.2e-14,
         "rel": 0.0
        },
        "reference": {
@@ -849,13 +876,13 @@
            "op": "const",
            "args": [],
            "value": [
-            1.2636563026218126e-06,
+            0.0,
             -4.3625843127962964e-08,
             1.636828823734679e-06,
-            4.218315967538611e-08,
+            0.0,
             -8.873783216946105e-11,
-            5.398819677212478e-14,
-            8.123367168443114e-15,
+            0.0,
+            0.0,
             0.0
            ]
           },
@@ -870,7 +897,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 1.2e-07,
+        "abs": 1.3e-14,
         "rel": 0.0
        },
        "reference": {
@@ -894,10 +921,10 @@
             6.935157390348996e-07,
             5.0483863174840345e-06,
             -1.3706081307181447e-06,
-            6.921976848729072e-09,
+            0.0,
             -2.0521532216694595e-11,
-            5.619571993413484e-15,
-            1.2602805823505705e-15,
+            0.0,
+            0.0,
             0.0
            ]
           },
@@ -912,7 +939,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 7.4e-09,
+        "abs": 2.7e-16,
         "rel": 0.0
        },
        "reference": {
@@ -933,13 +960,13 @@
            "op": "const",
            "args": [],
            "value": [
-            4.5896877181443563e-10,
+            0.0,
             -6.358420279412656e-08,
             2.555112748910415e-07,
             -9.429457131369793e-10,
             -1.2816950713422221e-12,
-            2.3447088145742362e-14,
-            2.6588823894057444e-16,
+            0.0,
+            0.0,
             -1.2398682146825837e-20
            ]
           },
@@ -954,7 +981,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 7e-08,
+        "abs": 2.2e-15,
         "rel": 0.0
        },
        "reference": {
@@ -976,12 +1003,12 @@
            "args": [],
            "value": [
             -3.1740103053511436e-12,
-            2.784539247202166e-08,
+            1.5330202365778106e-08,
             1.3121659176284837e-06,
-            1.640777455124402e-09,
+            0.0,
             -1.7538091116540885e-12,
-            1.3195611674719437e-14,
-            2.1462998424390789e-16,
+            0.0,
+            0.0,
             -6.499219539606303e-39
            ]
           },
@@ -996,7 +1023,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 3e-08,
+        "abs": 2.3e-15,
         "rel": 0.0
        },
        "reference": {
@@ -1017,13 +1044,13 @@
            "op": "const",
            "args": [],
            "value": [
-            5.634315805706235e-10,
+            0.0,
             1.3503023199223338e-08,
             4.881231950924201e-07,
             -3.989015766856826e-10,
-            2.865948073205017e-12,
-            9.71201276461124e-15,
-            2.7029973682988762e-17,
+            9.66594982571256e-13,
+            0.0,
+            0.0,
             -1.1901455981042366e-19
            ]
           },
@@ -1038,7 +1065,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 2.8e-05,
+        "abs": 4.7e-11,
         "rel": 0.0
        },
        "reference": {
@@ -1078,7 +1105,7 @@
     },
     {
      "id": "wsm6_qss_mp6_long_step60_j2_i10",
-     "description": "Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-mp6, ctessum-claude/WRF earthsciml-instrumented 735351d8, the wsm6 dump with the mp_wsm6_run hooks), em_quarter_ss with mp_physics 6, moist_adv_opt 0, open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s (one WSM6 sub-step per call, dtcld = 12 s); the WSM6 call of big step 60 on row j = 2, column i = 10, pulled from the 3-D run. Inputs: the call's t, q, qc, qr, qi, qs, qg, den, p, pii and delz. Expected: the call's own increments over its sub-step, (x_out - x_in)/dtcld (theta: (t_out - t)/(pii dtcld)), against the summed stage tendencies mp_d<x>_dt evaluated at the input state. These are NOT equal at a finite sub-step: WRF stages sedimentation and melting/freezing first and evaluates every process rate on the state they leave, where this document evaluates all stages at one instantaneous state and sums them (CLAUDE.md, the operator-split rule). Each Linf bound is 1.5 times the difference measured on this column with the esm-b90106273-avg binary (tools/fill_wsm6_column_step_tests.py measure; data/eqwefic/notes/arw_moist_3d.md, stage 2), so the test pins that measured O(dtcld) difference against regression; it is not an accuracy claim. Each stage is tested against the Fortran on its own in the WSM6 component tests. Filled by tools/fill_wsm6_column_step_tests.py.",
+     "description": "Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-mp6, ctessum-claude/WRF earthsciml-instrumented 735351d8, the wsm6 dump with the mp_wsm6_run hooks), em_quarter_ss with mp_physics 6, moist_adv_opt 0, open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s (one WSM6 sub-step per call, dtcld = 12 s); the WSM6 call of big step 60 on row j = 2, column i = 10, pulled from the 3-D run. Inputs: the call's t, q, qc, qr, qi, qs, qg, den, p, pii and delz. Expected: the call's own increments over its sub-step from its clipped state, (x_out - max(x_in, 0))/dtcld (qv and theta unclipped; theta (t_out - t)/(pii dtcld)), against the summed tendencies mp_d<x>_dt of the finite-step fallout and the process stages, evaluated in WSM6's order (the processes on the fallen column). They telescope to the call's increment, so this is an accuracy claim: each Linf bound is 1e-9 of the largest |expected| of that field over the dump row, or 1.5 times the difference measured on this column where that is larger, measured with code/.build-cache/esm-finish147-f17702787 (tools/fill_wsm6_column_step_tests.py measure; data/eqwefic/notes/arw_moist_3d.md). Filled by tools/fill_wsm6_column_step_tests.py.",
      "time_span": {
       "start": 0.0,
       "end": 0.0
@@ -1205,7 +1232,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 4.5e-15,
+        "abs": 1.4e-16,
         "rel": 0.0
        },
        "reference": {
@@ -1247,7 +1274,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 0.0,
+        "abs": 1.4e-16,
         "rel": 0.0
        },
        "reference": {
@@ -1289,7 +1316,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 5.8e-15,
+        "abs": 3.6e-19,
         "rel": 0.0
        },
        "reference": {
@@ -1314,9 +1341,9 @@
             -2.3526857798088647e-12,
             -4.6582830417976907e-14,
             -9.736315201262966e-18,
-            9.836661738895772e-19,
+            0.0,
             -2.23486230827993e-42,
-            4.256264179333347e-42,
+            0.0,
             0.0
            ]
           },
@@ -1331,7 +1358,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 2.5e-17,
+        "abs": 9.7e-19,
         "rel": 0.0
        },
        "reference": {
@@ -1373,7 +1400,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 1.3e-15,
+        "abs": 9.3e-20,
         "rel": 0.0
        },
        "reference": {
@@ -1394,7 +1421,7 @@
            "op": "const",
            "args": [],
            "value": [
-            8.635169316673405e-19,
+            0.0,
             -7.849013762573098e-14,
             -6.41570003918374e-13,
             -2.3861728288411074e-16,
@@ -1415,7 +1442,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 7.4e-16,
+        "abs": 1.7e-20,
         "rel": 0.0
        },
        "reference": {
@@ -1436,14 +1463,14 @@
            "op": "const",
            "args": [],
            "value": [
-            1.1293792063720934e-19,
+            0.0,
             -1.1271051387650794e-15,
             -3.7701302438423624e-13,
-            2.8422506407691294e-15,
+            0.0,
             -6.8031369088135836e-18,
             -7.059277420400297e-39,
             -3.8245714051602005e-39,
-            3.4293278145283087e-43
+            0.0
            ]
           },
           "k"
@@ -1457,7 +1484,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 1.3e-11,
+        "abs": 4e-13,
         "rel": 0.0
        },
        "reference": {
@@ -1497,7 +1524,7 @@
     },
     {
      "id": "wsm6_qss_mp6_long_step150_j4_i6",
-     "description": "Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-mp6, ctessum-claude/WRF earthsciml-instrumented 735351d8, the wsm6 dump with the mp_wsm6_run hooks), em_quarter_ss with mp_physics 6, moist_adv_opt 0, open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s (one WSM6 sub-step per call, dtcld = 12 s); the WSM6 call of big step 150 on row j = 4, column i = 6, pulled from the 3-D run. Inputs: the call's t, q, qc, qr, qi, qs, qg, den, p, pii and delz. Expected: the call's own increments over its sub-step, (x_out - x_in)/dtcld (theta: (t_out - t)/(pii dtcld)), against the summed stage tendencies mp_d<x>_dt evaluated at the input state. These are NOT equal at a finite sub-step: WRF stages sedimentation and melting/freezing first and evaluates every process rate on the state they leave, where this document evaluates all stages at one instantaneous state and sums them (CLAUDE.md, the operator-split rule). Each Linf bound is 1.5 times the difference measured on this column with the esm-b90106273-avg binary (tools/fill_wsm6_column_step_tests.py measure; data/eqwefic/notes/arw_moist_3d.md, stage 2), so the test pins that measured O(dtcld) difference against regression; it is not an accuracy claim. Each stage is tested against the Fortran on its own in the WSM6 component tests. Filled by tools/fill_wsm6_column_step_tests.py.",
+     "description": "Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-mp6, ctessum-claude/WRF earthsciml-instrumented 735351d8, the wsm6 dump with the mp_wsm6_run hooks), em_quarter_ss with mp_physics 6, moist_adv_opt 0, open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s (one WSM6 sub-step per call, dtcld = 12 s); the WSM6 call of big step 150 on row j = 4, column i = 6, pulled from the 3-D run. Inputs: the call's t, q, qc, qr, qi, qs, qg, den, p, pii and delz. Expected: the call's own increments over its sub-step from its clipped state, (x_out - max(x_in, 0))/dtcld (qv and theta unclipped; theta (t_out - t)/(pii dtcld)), against the summed tendencies mp_d<x>_dt of the finite-step fallout and the process stages, evaluated in WSM6's order (the processes on the fallen column). They telescope to the call's increment, so this is an accuracy claim: each Linf bound is 1e-9 of the largest |expected| of that field over the dump row, or 1.5 times the difference measured on this column where that is larger, measured with code/.build-cache/esm-finish147-f17702787 (tools/fill_wsm6_column_step_tests.py measure; data/eqwefic/notes/arw_moist_3d.md). Filled by tools/fill_wsm6_column_step_tests.py.",
      "time_span": {
       "start": 0.0,
       "end": 0.0
@@ -1624,7 +1651,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 8.2e-07,
+        "abs": 4.6e-14,
         "rel": 0.0
        },
        "reference": {
@@ -1666,7 +1693,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 4.3e-06,
+        "abs": 1.5e-13,
         "rel": 0.0
        },
        "reference": {
@@ -1692,9 +1719,9 @@
             -9.370245754959717e-06,
             -3.4593704816207957e-07,
             -1.9233484903438846e-06,
-            7.76071842762725e-08,
+            0.0,
             -2.218551512530853e-10,
-            2.232128697162077e-12
+            0.0
            ]
           },
           "k"
@@ -1708,7 +1735,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 1.5e-05,
+        "abs": 1.2e-13,
         "rel": 0.0
        },
        "reference": {
@@ -1729,13 +1756,13 @@
            "op": "const",
            "args": [],
            "value": [
-            2.56457203966098e-05,
+            2.5029899850640813e-05,
             4.1513296699114754e-05,
             -0.00011026408858557408,
-            6.853936649875337e-06,
-            2.7148376077391036e-06,
-            3.863560267305972e-09,
-            5.308222864522743e-11,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
             0.0
            ]
           },
@@ -1750,7 +1777,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 9e-08,
+        "abs": 2.1e-14,
         "rel": 0.0
        },
        "reference": {
@@ -1772,12 +1799,12 @@
            "args": [],
            "value": [
             -2.0647723769914884e-11,
-            5.498361001919992e-09,
+            0.0,
             2.016577806843879e-07,
             5.680714846510631e-07,
             7.255601923843982e-07,
             -4.749234627746371e-07,
-            2.0371924136748888e-08,
+            2.041888879940963e-10,
             -1.1573657447847975e-10
            ]
           },
@@ -1792,7 +1819,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 8.9e-07,
+        "abs": 7.1e-14,
         "rel": 0.0
        },
        "reference": {
@@ -1814,12 +1841,12 @@
            "args": [],
            "value": [
             -2.1375359286760973e-08,
-            1.0752574209051132e-06,
+            0.0,
             2.4805064877356847e-06,
             1.4160007275605343e-05,
             1.1996940188854154e-06,
             -4.738406263213363e-06,
-            4.5817175275706564e-07,
+            0.0,
             -3.655692427586276e-09
            ]
           },
@@ -1834,7 +1861,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 1.4e-05,
+        "abs": 1.6e-13,
         "rel": 0.0
        },
        "reference": {
@@ -1856,12 +1883,12 @@
            "args": [],
            "value": [
             -4.3469392914689367e-07,
-            3.6458538922679495e-05,
+            7.9514018892974e-06,
             0.0001567672009446084,
             1.5155319430276704e-05,
             -2.412240614781197e-05,
             -3.34908827993792e-05,
-            3.294354628501236e-06,
+            0.0,
             -2.628414125126466e-08
            ]
           },
@@ -1876,7 +1903,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 0.0032,
+        "abs": 1.7e-10,
         "rel": 0.0
        },
        "reference": {
@@ -1916,7 +1943,7 @@
     },
     {
      "id": "wsm6_qss_mp6_long_step150_j7_i5",
-     "description": "Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-mp6, ctessum-claude/WRF earthsciml-instrumented 735351d8, the wsm6 dump with the mp_wsm6_run hooks), em_quarter_ss with mp_physics 6, moist_adv_opt 0, open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s (one WSM6 sub-step per call, dtcld = 12 s); the WSM6 call of big step 150 on row j = 7, column i = 5, pulled from the 3-D run. Inputs: the call's t, q, qc, qr, qi, qs, qg, den, p, pii and delz. Expected: the call's own increments over its sub-step, (x_out - x_in)/dtcld (theta: (t_out - t)/(pii dtcld)), against the summed stage tendencies mp_d<x>_dt evaluated at the input state. These are NOT equal at a finite sub-step: WRF stages sedimentation and melting/freezing first and evaluates every process rate on the state they leave, where this document evaluates all stages at one instantaneous state and sums them (CLAUDE.md, the operator-split rule). Each Linf bound is 1.5 times the difference measured on this column with the esm-b90106273-avg binary (tools/fill_wsm6_column_step_tests.py measure; data/eqwefic/notes/arw_moist_3d.md, stage 2), so the test pins that measured O(dtcld) difference against regression; it is not an accuracy claim. Each stage is tested against the Fortran on its own in the WSM6 component tests. Filled by tools/fill_wsm6_column_step_tests.py.",
+     "description": "Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-mp6, ctessum-claude/WRF earthsciml-instrumented 735351d8, the wsm6 dump with the mp_wsm6_run hooks), em_quarter_ss with mp_physics 6, moist_adv_opt 0, open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s (one WSM6 sub-step per call, dtcld = 12 s); the WSM6 call of big step 150 on row j = 7, column i = 5, pulled from the 3-D run. Inputs: the call's t, q, qc, qr, qi, qs, qg, den, p, pii and delz. Expected: the call's own increments over its sub-step from its clipped state, (x_out - max(x_in, 0))/dtcld (qv and theta unclipped; theta (t_out - t)/(pii dtcld)), against the summed tendencies mp_d<x>_dt of the finite-step fallout and the process stages, evaluated in WSM6's order (the processes on the fallen column). They telescope to the call's increment, so this is an accuracy claim: each Linf bound is 1e-9 of the largest |expected| of that field over the dump row, or 1.5 times the difference measured on this column where that is larger, measured with code/.build-cache/esm-finish147-f17702787 (tools/fill_wsm6_column_step_tests.py measure; data/eqwefic/notes/arw_moist_3d.md). Filled by tools/fill_wsm6_column_step_tests.py.",
      "time_span": {
       "start": 0.0,
       "end": 0.0
@@ -2043,7 +2070,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 8.4e-07,
+        "abs": 3.3e-14,
         "rel": 0.0
        },
        "reference": {
@@ -2085,7 +2112,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 2.2e-06,
+        "abs": 1.1e-13,
         "rel": 0.0
        },
        "reference": {
@@ -2112,7 +2139,7 @@
             2.758409099957883e-07,
             -2.475722404223705e-07,
             -2.672682668157141e-09,
-            4.474081538012608e-10,
+            0.0,
             -1.82223556962976e-12
            ]
           },
@@ -2127,7 +2154,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 1.4e-05,
+        "abs": 9.9e-14,
         "rel": 0.0
        },
        "reference": {
@@ -2151,11 +2178,11 @@
             3.719921466985158e-05,
             9.986791293049626e-06,
             -9.801622799168593e-05,
-            7.794192641809438e-06,
-            9.334585858252922e-07,
+            0.0,
+            0.0,
             -7.503199863458197e-09,
             -1.1996192277914343e-09,
-            1.992064495306023e-12
+            0.0
            ]
           },
           "k"
@@ -2169,7 +2196,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 1.2e-07,
+        "abs": 3.7e-13,
         "rel": 0.0
        },
        "reference": {
@@ -2191,13 +2218,13 @@
            "args": [],
            "value": [
             -8.59374673049174e-11,
-            6.1236373910980636e-09,
+            0.0,
             1.760752497752181e-07,
             6.925381234271769e-07,
             -1.692707641879568e-07,
             -1.0202419143018144e-07,
             -5.276941860334734e-08,
-            5.383920987917997e-10
+            0.0
            ]
           },
           "k"
@@ -2211,7 +2238,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 2.1e-07,
+        "abs": 2.7e-14,
         "rel": 0.0
        },
        "reference": {
@@ -2233,13 +2260,13 @@
            "args": [],
            "value": [
             -9.692340933916216e-09,
-            7.762678428129539e-07,
+            0.0,
             4.036014854334857e-06,
             5.730788968436035e-06,
             -2.1367768021749965e-06,
             -2.2021274326982677e-07,
-            1.842309975008762e-08,
-            1.2106597761420533e-10
+            0.0,
+            0.0
            ]
           },
           "k"
@@ -2253,7 +2280,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 1.5e-05,
+        "abs": 3.7e-13,
         "rel": 0.0
        },
        "reference": {
@@ -2275,12 +2302,12 @@
            "args": [],
            "value": [
             -2.224929776288192e-07,
-            3.380091582925921e-05,
+            7.854404402580013e-06,
             0.00012908239517190516,
             -4.904067877291192e-06,
             -2.2868176236588435e-05,
             -1.392445664774632e-06,
-            3.527819048285482e-07,
+            0.0,
             -5.401552110846359e-10
            ]
           },
@@ -2295,7 +2322,7 @@
        "reduce": "Linf_error",
        "expected": 0.0,
        "tolerance": {
-        "abs": 0.003,
+        "abs": 1.5e-10,
         "rel": 0.0
        },
        "reference": {
@@ -2332,6 +2359,425 @@
        }
       }
      ]
+    },
+    {
+     "id": "wsm6_qss_mp6_long_step150_j2_i2",
+     "description": "Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-mp6, ctessum-claude/WRF earthsciml-instrumented 735351d8, the wsm6 dump with the mp_wsm6_run hooks), em_quarter_ss with mp_physics 6, moist_adv_opt 0, open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s (one WSM6 sub-step per call, dtcld = 12 s); the WSM6 call of big step 150 on row j = 2, column i = 2, pulled from the 3-D run. Inputs: the call's t, q, qc, qr, qi, qs, qg, den, p, pii and delz. Expected: the call's own increments over its sub-step from its clipped state, (x_out - max(x_in, 0))/dtcld (qv and theta unclipped; theta (t_out - t)/(pii dtcld)), against the summed tendencies mp_d<x>_dt of the finite-step fallout and the process stages, evaluated in WSM6's order (the processes on the fallen column). They telescope to the call's increment, so this is an accuracy claim: each Linf bound is 1e-9 of the largest |expected| of that field over the dump row, or 1.5 times the difference measured on this column where that is larger, measured with code/.build-cache/esm-finish147-f17702787 (tools/fill_wsm6_column_step_tests.py measure; data/eqwefic/notes/arw_moist_3d.md). Filled by tools/fill_wsm6_column_step_tests.py. This column carries a known O(ulp) defect, pinned rather than hidden: WRF's top-two-layer loss (B16) sets the fallen cloud ice of layer 7 to exactly 0, while the fallen state here is q + dtcld dq/dt|fallout, which leaves a residue of 3e-25 kg/kg; WSM6's qi > 0 tests (pidep, psaut) read that residue as ice and move 2.5e-9 kg/kg between qi and qs, 3.5e-4 of the row's largest qi increment. The fix is for the finite-step rule family to expose the remapped state itself, so the fallen column is the remap and not a difference added back (data/eqwefic/notes/arw_moist_3d.md).",
+     "time_span": {
+      "start": 0.0,
+      "end": 0.0
+     },
+     "parameter_overrides": {
+      "WSM6ColumnStep.T": [
+       289.84514523543874,
+       272.53649083558554,
+       256.38050460838366,
+       239.33772076109153,
+       222.7197235888381,
+       212.98661061869944,
+       208.90813450138253,
+       214.9881782880763
+      ],
+      "WSM6ColumnStep.p": [
+       84360.22636946583,
+       60926.08401488975,
+       43885.98663894982,
+       31436.026881483587,
+       22329.224114011016,
+       15663.61750734205,
+       10790.399789213438,
+       7222.922890011313
+      ],
+      "WSM6ColumnStep.rho": [
+       0.9941230046280923,
+       0.7758615672594191,
+       0.5958804281582455,
+       0.4575732456041985,
+       0.3493179133229067,
+       0.2562363822263134,
+       0.17996019233637853,
+       0.11704773276166189
+      ],
+      "WSM6ColumnStep.exner": [
+       0.952569114527027,
+       0.8679909929603273,
+       0.7903280398617567,
+       0.718468778620928,
+       0.6515742233628856,
+       0.5888018457069756,
+       0.5293281738517491,
+       0.4719739118371702
+      ],
+      "WSM6ColumnStep.z_w_agl": [
+       0.0,
+       2755.337842263068,
+       5338.274260672845,
+       7798.76541667364,
+       10143.011940314287,
+       12389.613319178407,
+       14630.340894322002,
+       16964.53183117095,
+       19590.157416962174
+      ],
+      "WSM6ColumnStep.mp_dtcld": 12.0,
+      "WSM6ColumnStep.mp_tau": 12.0,
+      "WSM6ColumnStep.qv": [
+       0.012507315866144673,
+       0.0024564678286775514,
+       0.0005727031563643064,
+       0.00010592213163640542,
+       1.746586215848799e-05,
+       2.444759312888388e-05,
+       3.413029461236868e-05,
+       7.659179099421171e-05
+      ],
+      "WSM6ColumnStep.qc": [
+       7.047407396420074e-09,
+       4.5218849529626585e-08,
+       1.1357551926348015e-09,
+       -2.7787433475520016e-10,
+       0.0,
+       0.0,
+       0.0,
+       0.0
+      ],
+      "WSM6ColumnStep.qr": [
+       -4.517617261053522e-07,
+       6.6002900153202834e-09,
+       3.2658494266239115e-09,
+       -1.731049039381569e-10,
+       1.0195214901619052e-11,
+       -3.677665659036187e-14,
+       1.4640449882748765e-22,
+       0.0
+      ],
+      "WSM6ColumnStep.qi": [
+       0.0,
+       -1.2627428747848805e-15,
+       1.0342904199883275e-11,
+       2.821173259868637e-10,
+       -5.2555940885674344e-08,
+       -1.6256106294807128e-08,
+       1.294436694647497e-06,
+       7.15414492611708e-09
+      ],
+      "WSM6ColumnStep.qs": [
+       -1.81051195044985e-14,
+       6.212734792588573e-11,
+       -9.660589626765026e-09,
+       -2.3503455880862915e-08,
+       -3.653193000842317e-07,
+       -6.686432919763792e-09,
+       1.0293285793350554e-09,
+       3.1114204671171953e-12
+      ],
+      "WSM6ColumnStep.qg": [
+       -2.5140481892173226e-12,
+       1.2234043258072496e-08,
+       1.9949235517159147e-07,
+       -3.1869610629949056e-06,
+       -5.3429772424213105e-06,
+       -3.212936122904163e-07,
+       1.1896903234824543e-08,
+       3.7270209576299216e-11
+      ]
+     },
+     "assertions": [
+      {
+       "variable": "Tend.mp_dqv_dt",
+       "time": 0.0,
+       "reduce": "Linf_error",
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 6.1e-15,
+        "rel": 0.0
+       },
+       "reference": {
+        "op": "faq",
+        "output_idx": [
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "k": {
+          "from": "lev"
+         }
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          {
+           "op": "const",
+           "args": [],
+           "value": [
+            5.88431565915389e-10,
+            5.3755268012486285e-09,
+            5.230062263517135e-09,
+            2.351062643360669e-11,
+            8.482953626177893e-13,
+            2.5392682598223933e-11,
+            -9.889987478971555e-08,
+            0.0
+           ]
+          },
+          "k"
+         ]
+        }
+       }
+      },
+      {
+       "variable": "Tend.mp_dqc_dt",
+       "time": 0.0,
+       "reduce": "Linf_error",
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 6.1e-15,
+        "rel": 0.0
+       },
+       "reference": {
+        "op": "faq",
+        "output_idx": [
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "k": {
+          "from": "lev"
+         }
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          {
+           "op": "const",
+           "args": [],
+           "value": [
+            -5.872839497016728e-10,
+            -3.768237460802215e-09,
+            -9.464626605290013e-11,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+           ]
+          },
+          "k"
+         ]
+        }
+       }
+      },
+      {
+       "variable": "Tend.mp_dqr_dt",
+       "time": 0.0,
+       "reduce": "Linf_error",
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 5.5e-17,
+        "rel": 0.0
+       },
+       "reference": {
+        "op": "faq",
+        "output_idx": [
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "k": {
+          "from": "lev"
+         }
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          {
+           "op": "const",
+           "args": [],
+           "value": [
+            0.0,
+            -5.50024167943357e-10,
+            -2.72154118885326e-10,
+            0.0,
+            -8.496012418015877e-13,
+            0.0,
+            -1.2200374902290638e-23,
+            0.0
+           ]
+          },
+          "k"
+         ]
+        }
+       }
+      },
+      {
+       "variable": "Tend.mp_dqi_dt",
+       "time": 0.0,
+       "reduce": "Linf_error",
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 3.1e-10,
+        "rel": 0.0
+       },
+       "reference": {
+        "op": "faq",
+        "output_idx": [
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "k": {
+          "from": "lev"
+         }
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          {
+           "op": "const",
+           "args": [],
+           "value": [
+            0.0,
+            0.0,
+            -8.619086833236062e-13,
+            -2.3509777165571976e-11,
+            0.0,
+            1.8289805862152635e-11,
+            -8.969849764242524e-09,
+            -5.9617874384309e-10
+           ]
+          },
+          "k"
+         ]
+        }
+       }
+      },
+      {
+       "variable": "Tend.mp_dqs_dt",
+       "time": 0.0,
+       "reduce": "Linf_error",
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 3.1e-10,
+        "rel": 0.0
+       },
+       "reference": {
+        "op": "faq",
+        "output_idx": [
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "k": {
+          "from": "lev"
+         }
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          {
+           "op": "const",
+           "args": [],
+           "value": [
+            0.0,
+            -5.17701383470265e-12,
+            1.0479619861292542e-15,
+            0.0,
+            0.0,
+            0.0,
+            -8.577738161125462e-11,
+            -2.5928503892643294e-13
+           ]
+          },
+          "k"
+         ]
+        }
+       }
+      },
+      {
+       "variable": "Tend.mp_dqg_dt",
+       "time": 0.0,
+       "reduce": "Linf_error",
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 1.4e-12,
+        "rel": 0.0
+       },
+       "reference": {
+        "op": "faq",
+        "output_idx": [
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "k": {
+          "from": "lev"
+         }
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          {
+           "op": "const",
+           "args": [],
+           "value": [
+            0.0,
+            -1.0195002306397595e-09,
+            -4.909087385934856e-09,
+            1.314768175368353e-31,
+            0.0,
+            0.0,
+            -9.914086029020453e-10,
+            -3.105850798024935e-12
+           ]
+          },
+          "k"
+         ]
+        }
+       }
+      },
+      {
+       "variable": "Tend.mp_dtheta_dt",
+       "time": 0.0,
+       "reduce": "Linf_error",
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 1.6e-11,
+        "rel": 0.0
+       },
+       "reference": {
+        "op": "faq",
+        "output_idx": [
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "k": {
+          "from": "lev"
+         }
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          {
+           "op": "const",
+           "args": [],
+           "value": [
+            -1.4978649386043683e-06,
+            -1.581217574728779e-05,
+            -1.862368191409389e-05,
+            -9.28348387238157e-08,
+            -3.3933429214857007e-09,
+            -1.223560490057137e-07,
+            0.0005300944135581211,
+            0.0
+           ]
+          },
+          "k"
+         ]
+        }
+       }
+      }
+     ]
     }
    ]
   }
@@ -2341,11 +2787,10 @@
    "type": "coupling_import",
    "ref": "lib/wsm6_column_coupling.esm",
    "bind": {
-    "Host": "WSM6ColumnStep",
+    "Host": "Fall",
     "Tend": "Tend",
     "Geo": "WSM6ColumnStep",
     "Sat": "Sat",
-    "Sed": "Sed",
     "Melt": "Melt",
     "Warm": "Warm",
     "Cold": "Cold",
@@ -2353,16 +2798,178 @@
     "Rescale": "Rescale",
     "SatAdj": "SatAdj"
    },
-   "description": "The WSM6 stages' inputs from the host, the chain between them, and their tendencies back into the host."
+   "description": "The process chain (melting/freezing, the rates, the budget rescaling, the saturation adjustment) on the fallen column, WSM6's order; geometry from the host."
   },
   {
    "type": "coupling_import",
-   "ref": "lib/wsm6_sedimentation_tendency_coupling.esm",
+   "ref": "lib/wsm6_sedimentation_input_coupling.esm",
    "bind": {
-    "Sed": "Sed",
-    "Tend": "Tend"
+    "Host": "Clip",
+    "Geo": "WSM6ColumnStep",
+    "Sed": "Sed"
    },
-   "description": "WSM6's fallout tendency into the same tendency sum."
+   "description": "The fallout reads the clipped column (WSM6 clips first)."
+  },
+  {
+   "type": "variable_map",
+   "from": "WSM6ColumnStep.qv",
+   "to": "Clip.qv_in",
+   "transform": "param_to_var",
+   "description": "qv entering the call into the opening clip"
+  },
+  {
+   "type": "variable_map",
+   "from": "WSM6ColumnStep.qc",
+   "to": "Clip.qc_in",
+   "transform": "param_to_var",
+   "description": "qc entering the call into the opening clip"
+  },
+  {
+   "type": "variable_map",
+   "from": "WSM6ColumnStep.qr",
+   "to": "Clip.qr_in",
+   "transform": "param_to_var",
+   "description": "qr entering the call into the opening clip"
+  },
+  {
+   "type": "variable_map",
+   "from": "WSM6ColumnStep.qi",
+   "to": "Clip.qi_in",
+   "transform": "param_to_var",
+   "description": "qi entering the call into the opening clip"
+  },
+  {
+   "type": "variable_map",
+   "from": "WSM6ColumnStep.qs",
+   "to": "Clip.qs_in",
+   "transform": "param_to_var",
+   "description": "qs entering the call into the opening clip"
+  },
+  {
+   "type": "variable_map",
+   "from": "WSM6ColumnStep.qg",
+   "to": "Clip.qg_in",
+   "transform": "param_to_var",
+   "description": "qg entering the call into the opening clip"
+  },
+  {
+   "type": "variable_map",
+   "from": "WSM6ColumnStep.mp_dtcld",
+   "to": "Clip.mp_dtcld",
+   "transform": "param_to_var",
+   "description": "the sub-step into the opening clip"
+  },
+  {
+   "type": "variable_map",
+   "from": "Clip.qv",
+   "to": "Fall.qv_in",
+   "transform": "param_to_var",
+   "description": "clipped qv into the fallout"
+  },
+  {
+   "type": "variable_map",
+   "from": "Clip.qc",
+   "to": "Fall.qc_in",
+   "transform": "param_to_var",
+   "description": "clipped qc into the fallout"
+  },
+  {
+   "type": "variable_map",
+   "from": "Clip.qr",
+   "to": "Fall.qr_in",
+   "transform": "param_to_var",
+   "description": "clipped qr into the fallout"
+  },
+  {
+   "type": "variable_map",
+   "from": "Clip.qi",
+   "to": "Fall.qi_in",
+   "transform": "param_to_var",
+   "description": "clipped qi into the fallout"
+  },
+  {
+   "type": "variable_map",
+   "from": "Clip.qs",
+   "to": "Fall.qs_in",
+   "transform": "param_to_var",
+   "description": "clipped qs into the fallout"
+  },
+  {
+   "type": "variable_map",
+   "from": "Clip.qg",
+   "to": "Fall.qg_in",
+   "transform": "param_to_var",
+   "description": "clipped qg into the fallout"
+  },
+  {
+   "type": "variable_map",
+   "from": "Sed.dqr_dt",
+   "to": "Fall.sed_dqr_dt",
+   "transform": "param_to_var",
+   "description": "the finite-step fallout of qr into the fallen column"
+  },
+  {
+   "type": "variable_map",
+   "from": "Sed.dqi_dt",
+   "to": "Fall.sed_dqi_dt",
+   "transform": "param_to_var",
+   "description": "the finite-step fallout of qi into the fallen column"
+  },
+  {
+   "type": "variable_map",
+   "from": "Sed.dqs_dt",
+   "to": "Fall.sed_dqs_dt",
+   "transform": "param_to_var",
+   "description": "the finite-step fallout of qs into the fallen column"
+  },
+  {
+   "type": "variable_map",
+   "from": "Sed.dqg_dt",
+   "to": "Fall.sed_dqg_dt",
+   "transform": "param_to_var",
+   "description": "the finite-step fallout of qg into the fallen column"
+  },
+  {
+   "type": "variable_map",
+   "from": "WSM6ColumnStep.mp_dtcld",
+   "to": "Fall.mp_dtcld",
+   "transform": "param_to_var",
+   "description": "mp_dtcld into the fallen column, which hands it to the process chain as their Host"
+  },
+  {
+   "type": "variable_map",
+   "from": "WSM6ColumnStep.mp_tau",
+   "to": "Fall.mp_tau",
+   "transform": "param_to_var",
+   "description": "mp_tau into the fallen column, which hands it to the process chain as their Host"
+  },
+  {
+   "type": "variable_map",
+   "from": "Fall.fall_dqr_dt",
+   "to": "Tend.sed_dqr_dt_in",
+   "transform": "param_to_var",
+   "description": "the fallout of qr as the call applies it (floor included) into the tendency sum"
+  },
+  {
+   "type": "variable_map",
+   "from": "Fall.fall_dqi_dt",
+   "to": "Tend.sed_dqi_dt_in",
+   "transform": "param_to_var",
+   "description": "the fallout of qi as the call applies it (floor included) into the tendency sum"
+  },
+  {
+   "type": "variable_map",
+   "from": "Fall.fall_dqs_dt",
+   "to": "Tend.sed_dqs_dt_in",
+   "transform": "param_to_var",
+   "description": "the fallout of qs as the call applies it (floor included) into the tendency sum"
+  },
+  {
+   "type": "variable_map",
+   "from": "Fall.fall_dqg_dt",
+   "to": "Tend.sed_dqg_dt_in",
+   "transform": "param_to_var",
+   "description": "the fallout of qg as the call applies it (floor included) into the tendency sum"
   }
  ]
 }

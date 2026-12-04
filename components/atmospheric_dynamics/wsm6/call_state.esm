@@ -1,0 +1,670 @@
+{
+ "esm": "1.2.0",
+ "metadata": {
+  "name": "WSM6CallState",
+  "description": "The two places where one WSM6 call (WRF mp_physics = 6, mp_wsm6_run in phys/physics_mmm/mp_wsm6.F90) moves the column in place before its process chain, as the column states the chain is handed:\n\n  WSM6OpeningClip:   q_x = max(q_x, 0),  x = c, r, i, s, g           (the first loop of mp_wsm6_run; qv is not clipped),\n  WSM6FalloutState:  q_x = max(q_x + dtcld dq_x/dt|fallout, 0),  x = r, i, s, g   (after nislfv_rain_plm / nislfv_rain_plm6),\n\neach with its increment over the sub-step as a tendency (clip_dq_x/dt, fall_dq_x/dt; CLAUDE.md, the operator-split rule). The clip feeds the sedimentation stage; the fallen state is the Host of couplings/lib/wsm6_column_coupling.esm, so melting/freezing, the process rates, the budget rescaling and the saturation adjustment are evaluated on it, in WSM6's order. With the fallout tendency the finite-step one (one remap of WSM6's semi-Lagrangian scheme over dtcld, divided by dtcld), the clip, the fallout and the process stages' tendencies telescope to the call's increment exactly: the processes start from the state the fallout left, which is what WRF hands them. This is the sequential form of one call, for documents that evaluate a whole call at once (couplings/wsm6_column_step.esm). The single-column model evaluates the same stages on one state instead (its continuous form), and the 3-D run applies the clip and the fallout in a map of their own before the map that evaluates the processes (WRFWSM6Driver, WRFMicrophysicsUpdate), which comes to the same thing. WRF moves cloud ice after the snow/graupel melting rather than before it, with the temperature that melting left; here the ice fallout reads the start-of-call temperature like the other species. That ordering difference does not show at round-off in the reference runs (every stage within 1.5e-8 of the domain's largest increment on calls 532-540 and 1342-1350 of qss_mp6_long, and 1e-9 on steps 30 and 45 of qss_mp6_e2e_consist; data/eqwefic/notes/arw_moist_3d.md), because the cloud-ice fall speed WSM6 uses does not depend on temperature.",
+  "license": "MIT",
+  "tags": [
+   "wrf",
+   "microphysics",
+   "wsm6",
+   "operator-split"
+  ],
+  "references": [
+   {
+    "citation": "Hong, S.-Y., and J.-O. J. Lim (2006). The WRF single-moment 6-class microphysics scheme (WSM6). J. Korean Meteor. Soc., 42, 129-151."
+   }
+  ]
+ },
+ "metaparameters": {
+  "NLEV": {
+   "type": "integer",
+   "default": 8,
+   "description": "Layers of the column, bound at the mount edge."
+  }
+ },
+ "index_sets": {
+  "lev": {
+   "kind": "interval",
+   "size": "NLEV"
+  }
+ },
+ "models": {
+  "WSM6OpeningClip": {
+   "variables": {
+    "qv_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: water vapour entering the WSM6 call."
+    },
+    "qc_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: cloud water entering the WSM6 call."
+    },
+    "qr_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: rain entering the WSM6 call."
+    },
+    "qi_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: cloud ice entering the WSM6 call."
+    },
+    "qs_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: snow entering the WSM6 call."
+    },
+    "qg_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: graupel entering the WSM6 call."
+    },
+    "mp_dtcld": {
+     "type": "parameter",
+     "units": "s",
+     "default": 12.0,
+     "description": "coupling target: the WSM6 sub-step dtcld, over which the clip is written as a tendency."
+    },
+    "qv": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "description": "Water vapour, not clipped (WSM6 floors it only inside its formulas, max(q, qmin))."
+    },
+    "qc": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "description": "Cloud water after the opening clip, max(q, 0)."
+    },
+    "qr": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "description": "Rain after the opening clip, max(q, 0)."
+    },
+    "qi": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "description": "Cloud ice after the opening clip, max(q, 0)."
+    },
+    "qs": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "description": "Snow after the opening clip, max(q, 0)."
+    },
+    "qg": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "description": "Graupel after the opening clip, max(q, 0)."
+    },
+    "clip_dqc_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "The clip of cloud water over the sub-step, (max(q, 0) - q)/dtcld."
+    },
+    "clip_dqr_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "The clip of rain over the sub-step, (max(q, 0) - q)/dtcld."
+    },
+    "clip_dqi_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "The clip of cloud ice over the sub-step, (max(q, 0) - q)/dtcld."
+    },
+    "clip_dqs_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "The clip of snow over the sub-step, (max(q, 0) - q)/dtcld."
+    },
+    "clip_dqg_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "The clip of graupel over the sub-step, (max(q, 0) - q)/dtcld."
+    }
+   },
+   "equations": [
+    {
+     "lhs": "qv",
+     "rhs": "qv_in"
+    },
+    {
+     "lhs": "qc",
+     "rhs": {
+      "op": "max",
+      "args": [
+       "qc_in",
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "qr",
+     "rhs": {
+      "op": "max",
+      "args": [
+       "qr_in",
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "qi",
+     "rhs": {
+      "op": "max",
+      "args": [
+       "qi_in",
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "qs",
+     "rhs": {
+      "op": "max",
+      "args": [
+       "qs_in",
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "qg",
+     "rhs": {
+      "op": "max",
+      "args": [
+       "qg_in",
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "clip_dqc_dt",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "qc",
+         "qc_in"
+        ]
+       },
+       "mp_dtcld"
+      ]
+     }
+    },
+    {
+     "lhs": "clip_dqr_dt",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "qr",
+         "qr_in"
+        ]
+       },
+       "mp_dtcld"
+      ]
+     }
+    },
+    {
+     "lhs": "clip_dqi_dt",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "qi",
+         "qi_in"
+        ]
+       },
+       "mp_dtcld"
+      ]
+     }
+    },
+    {
+     "lhs": "clip_dqs_dt",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "qs",
+         "qs_in"
+        ]
+       },
+       "mp_dtcld"
+      ]
+     }
+    },
+    {
+     "lhs": "clip_dqg_dt",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "qg",
+         "qg_in"
+        ]
+       },
+       "mp_dtcld"
+      ]
+     }
+    }
+   ]
+  },
+  "WSM6FalloutState": {
+   "variables": {
+    "qv_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: water vapour after the opening clip (WSM6OpeningClip.qv)."
+    },
+    "qc_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: cloud water after the opening clip (WSM6OpeningClip.qc)."
+    },
+    "qr_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: rain after the opening clip (WSM6OpeningClip.qr)."
+    },
+    "qi_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: cloud ice after the opening clip (WSM6OpeningClip.qi)."
+    },
+    "qs_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: snow after the opening clip (WSM6OpeningClip.qs)."
+    },
+    "qg_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: graupel after the opening clip (WSM6OpeningClip.qg)."
+    },
+    "sed_dqr_dt": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the fallout of rain over the sub-step divided by it (WSM6Sedimentation.dqr_dt with EarthSciDiscretizations' finite-step rules sedimentation_jh2010_step_* injected at its mount)."
+    },
+    "sed_dqi_dt": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the fallout of cloud ice over the sub-step divided by it (WSM6Sedimentation.dqi_dt with EarthSciDiscretizations' finite-step rules sedimentation_jh2010_step_* injected at its mount)."
+    },
+    "sed_dqs_dt": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the fallout of snow over the sub-step divided by it (WSM6Sedimentation.dqs_dt with EarthSciDiscretizations' finite-step rules sedimentation_jh2010_step_* injected at its mount)."
+    },
+    "sed_dqg_dt": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the fallout of graupel over the sub-step divided by it (WSM6Sedimentation.dqg_dt with EarthSciDiscretizations' finite-step rules sedimentation_jh2010_step_* injected at its mount)."
+    },
+    "mp_dtcld": {
+     "type": "parameter",
+     "units": "s",
+     "default": 12.0,
+     "description": "coupling target: the WSM6 sub-step dtcld, the fallout step."
+    },
+    "mp_tau": {
+     "type": "parameter",
+     "units": "s",
+     "default": 12.0,
+     "description": "coupling target: the saturation adjustment's time scale, handed on unchanged to the process chain, which reads it from the same Host role as the state."
+    },
+    "qv": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "description": "Water vapour, which does not fall: as clipped."
+    },
+    "qc": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "description": "Cloud water, which does not fall: as clipped."
+    },
+    "qr": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "description": "Rain after the fallout, max(q + dtcld dq/dt_sed, 0) (mp_wsm6.F90: q = max(den q / den, 0) after nislfv_rain_plm{,6})."
+    },
+    "qi": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "description": "Cloud ice after the fallout, max(q + dtcld dq/dt_sed, 0) (mp_wsm6.F90: q = max(den q / den, 0) after nislfv_rain_plm{,6})."
+    },
+    "qs": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "description": "Snow after the fallout, max(q + dtcld dq/dt_sed, 0) (mp_wsm6.F90: q = max(den q / den, 0) after nislfv_rain_plm{,6})."
+    },
+    "qg": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "description": "Graupel after the fallout, max(q + dtcld dq/dt_sed, 0) (mp_wsm6.F90: q = max(den q / den, 0) after nislfv_rain_plm{,6})."
+    },
+    "fall_dqr_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "The fallout of rain over the sub-step as the call applies it, floor included, (q - q_in)/dtcld: the fallout's term of the call's tendency sum (WSM6Tendency.sed_dqr_dt_in)."
+    },
+    "fall_dqi_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "The fallout of cloud ice over the sub-step as the call applies it, floor included, (q - q_in)/dtcld: the fallout's term of the call's tendency sum (WSM6Tendency.sed_dqi_dt_in)."
+    },
+    "fall_dqs_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "The fallout of snow over the sub-step as the call applies it, floor included, (q - q_in)/dtcld: the fallout's term of the call's tendency sum (WSM6Tendency.sed_dqs_dt_in)."
+    },
+    "fall_dqg_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "The fallout of graupel over the sub-step as the call applies it, floor included, (q - q_in)/dtcld: the fallout's term of the call's tendency sum (WSM6Tendency.sed_dqg_dt_in)."
+    }
+   },
+   "equations": [
+    {
+     "lhs": "qv",
+     "rhs": "qv_in"
+    },
+    {
+     "lhs": "qc",
+     "rhs": "qc_in"
+    },
+    {
+     "lhs": "qr",
+     "rhs": {
+      "op": "max",
+      "args": [
+       {
+        "op": "+",
+        "args": [
+         "qr_in",
+         {
+          "op": "*",
+          "args": [
+           "mp_dtcld",
+           "sed_dqr_dt"
+          ]
+         }
+        ]
+       },
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "qi",
+     "rhs": {
+      "op": "max",
+      "args": [
+       {
+        "op": "+",
+        "args": [
+         "qi_in",
+         {
+          "op": "*",
+          "args": [
+           "mp_dtcld",
+           "sed_dqi_dt"
+          ]
+         }
+        ]
+       },
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "qs",
+     "rhs": {
+      "op": "max",
+      "args": [
+       {
+        "op": "+",
+        "args": [
+         "qs_in",
+         {
+          "op": "*",
+          "args": [
+           "mp_dtcld",
+           "sed_dqs_dt"
+          ]
+         }
+        ]
+       },
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "qg",
+     "rhs": {
+      "op": "max",
+      "args": [
+       {
+        "op": "+",
+        "args": [
+         "qg_in",
+         {
+          "op": "*",
+          "args": [
+           "mp_dtcld",
+           "sed_dqg_dt"
+          ]
+         }
+        ]
+       },
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "fall_dqr_dt",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "qr",
+         "qr_in"
+        ]
+       },
+       "mp_dtcld"
+      ]
+     }
+    },
+    {
+     "lhs": "fall_dqi_dt",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "qi",
+         "qi_in"
+        ]
+       },
+       "mp_dtcld"
+      ]
+     }
+    },
+    {
+     "lhs": "fall_dqs_dt",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "qs",
+         "qs_in"
+        ]
+       },
+       "mp_dtcld"
+      ]
+     }
+    },
+    {
+     "lhs": "fall_dqg_dt",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "qg",
+         "qg_in"
+        ]
+       },
+       "mp_dtcld"
+      ]
+     }
+    }
+   ]
+  }
+ }
+}
