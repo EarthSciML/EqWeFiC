@@ -65,11 +65,12 @@ def main():
                 m.pop('tests', None)
             json.dump(c, open(q, 'w'))
 
-    tests = {t['id']: t for t in doc['models']['SplitTests']['tests']}
+    tm = next(k for k, m in doc['models'].items() if 'ref' not in m and 'tests' in m)  # SplitTests, SlabTests, ...
+    tests = {t['id']: t for t in doc['models'][tm]['tests']}
     if a.test not in tests:
         sys.exit(f'no test {a.test!r}; the tests are {sorted(tests)}')
     t = tests[a.test]
-    doc['models']['SplitTests']['tests'] = []
+    doc['models'][tm]['tests'] = []
     json.dump(doc, open(os.path.join(a.case, 'couplings', os.path.basename(a.coupling)), 'w'), indent=1)
 
     sp = os.path.join(a.case, STATE)
