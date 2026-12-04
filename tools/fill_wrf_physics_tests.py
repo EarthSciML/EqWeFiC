@@ -93,6 +93,8 @@ def main_iface():
 
 
 PBLT = ('rthblten', 'rublten', 'rvblten', 'rqvblten')
+YSI = (('th', 'th', 'rthblten'), ('u', 'u', 'rublten'), ('v', 'v', 'rvblten'), ('qv', 'qv', 'rqvblten'),
+       ('qc', None, 'rqcblten'), ('qi', None, 'rqiblten'))  # Ysi state, phys3d_in field (none: mp_physics 0), tendency
 LIMIT_RUNS = ('qss_pbl_dt01', 'qss_pbl_dt005')  # the same case at dt = 0.1 s and 0.05 s, one step each
 
 
@@ -126,10 +128,12 @@ def split_phys_test(step, tol):
     P = load(RUN, 'ss_prep', stage)
     msfuy, msfvx, msfty = P('msfuy'), P('msfvx'), P('msfty')
     dU, dV, dT = O('ru_tendf') / msfuy[:, None, :], O('rv_tendf') / msfvx[:, None, :], O('t_tendf')
-    # WRF's own (dt = 12 s) physics tendencies leave WRF's sums; the assertions on them below use limit_ref
+    # WRF's own (dt = 12 s) physics tendencies leave WRF's sums. The interface reads YSU's implicit step (Ysi, set
+    # below to WRF's own step), so it is asserted against WRF's 12 s values; YSU's instantaneous tendencies against
+    # limit_ref at step 1
     pbl, phys_ref = {k: S(k) for k in PBLT}, {'u': dU, 'v': dV, 't': dT, 'q': O('qv_tend')}
     if step == 1:
-        pbl, phys_ref = limit_ref(I, O)
+        pbl = limit_ref(I, O)[0]
     t = fa.split_test(case, stage, moist=True, t_forcing=dT / msfty[:, None, :])
     for a in t['assertions']:  # take the physics out of WRF's ru_tend and rv_tend as split_test did t_tend
         if a['variable'].endswith('.ru_tend_dyn') or a['variable'].endswith('.rv_tend_dyn'):
@@ -150,6 +154,10 @@ def split_phys_test(step, tol):
     for k in ('lakemask', 'water_depth', 'shalwater_z0', 'scm_force_flux', 'isftcflx', 'iz0tlnd'):
         ov[f'Sfc.{k}'] = 0.0
     ov['Pbl.topdown'] = float(I('ysu_topdown_pblmix'))
+    # YSU's implicit step as WRF took it: x_n + 2 dt R (bl_ysu.F90 solves over dt2 = 2 dt and returns (x_{n+1} - x_n)/dt2)
+    dt2 = 2.0 * float(I('dt'))
+    for f, w, ten in YSI:
+        ic[f'Ysi.{f}_s'] = jl((I(w) if w else 0.0) + dt2 * S(ten))
     ov['Prep.p_top'] = float(I('p_hyd_w')[0, -1, 0])
 
     def c(m, v, sh, ref, key):
@@ -169,7 +177,9 @@ def split_phys_test(step, tol):
                                                    'v10', 'znt', 'regime')] + [
         c('Pbl', 'hpbl', 'x,y', S('pblh'), 'pbl'),
         c('Pbl', 'dthdt', 'x,y,l', pbl['rthblten'], 'pblt'), c('Pbl', 'dudt', 'x,y,l', pbl['rublten'], 'pblt'),
-        c('Pbl', 'dvdt', 'x,y,l', pbl['rvblten'], 'pblt'), c('Pbl', 'dqvdt', 'x,y,l', pbl['rqvblten'], 'pblt')]
+        c('Pbl', 'dvdt', 'x,y,l', pbl['rvblten'], 'pblt'), c('Pbl', 'dqvdt', 'x,y,l', pbl['rqvblten'], 'pblt')] + [
+        # the implicit step's residual: YSU's diffusion at WRF's x_{n+1} with the time-n coefficients is WRF's tendency
+        c('Ysi', f'{f}_rate', 'x,y,l', S(ten), 'ysi') for f, w, ten in YSI[:4]]
     t['id'] = f'phys_{RUN}_step{step}_stage1'
     t['description'] = (t['description'].replace('code/.build-cache/wrf-r8-tendf, ctessum-claude/WRF earthsciml-instrumented 380e4cf8',
                                                  'code/.build-cache/wrf-r8-phys, ctessum-claude/WRF earthsciml-instrumented 9b7dab43')
@@ -191,12 +201,12 @@ LIMITNOTE = ('At this first step YSU\'s tendencies, and the interface\'s that fo
              'so WRF\'s own tendency is not the derivative the component evaluates (it differs by up to 1.4e-4 of the '
              'field for u, 9e-6 for theta). Bound 1e-6 of the field: the extrapolation leaves O(dt^2), and the largest '
              'difference measured is 1.2e-7 of the field (dthdt; u, v and qv 4e-9).')
-LIMITTOL = {k: 1e-6 for k in ('pblt', 'u', 'v', 't', 'q')}
+LIMITTOL = {'ysi': 1e-9, 'pblt': 1e-6, 'u': 1e-9, 'v': 1e-9, 't': 1e-9, 'q': 1e-9}
 STEPNOTE = ('At this later step there is no dt -> 0 reference for the state WRF reached, so YSU\'s tendencies and the '
             'interface\'s that follow from them are asserted against WRF\'s 12 s values at 5e-4 of the field: the implicit-'
             'step difference measured at step 1 is up to 1.4e-4 (u), and dTh_phys also carries FORTRAN_BUGS B42 (WRF\'s '
             'conv_t_tendf_to_moist reads the previous step\'s theta_m; 7e-5 of the field here).')
-STEPTOL = {k: 5e-4 for k in ('pblt', 'u', 'v', 't', 'q')}
+STEPTOL = {'ysi': 1e-9, 'pblt': 5e-4, 'u': 1e-9, 'v': 1e-9, 't': 5e-4, 'q': 1e-9}
 
 
 def main_split():

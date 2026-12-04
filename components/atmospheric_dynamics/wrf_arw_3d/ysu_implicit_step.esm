@@ -1,0 +1,848 @@
+{
+ "esm": "1.2.0",
+ "metadata": {
+  "name": "WRFYSUImplicitStep",
+  "description": "WRF's implicit time step of the YSU boundary layer's vertical diffusion, as WRF's 3-D model applies it in every column (bl_ysu_run, phys/physics_mmm/bl_ysu.F90, called once per big step from first_rk_step_part1). YSU (components/atmospheric_dynamics/ysu/ysu.esm) diagnoses, from the column at time n, the interface diffusivities rhoK_h, rhoK_m, rhoK_q, the layer density rho_c, the prescribed fluxes phi (surface heat and moisture fluxes and the nonlocal terms) and the surface drag coefficient cd_sfc; its own tendencies are the instantaneous derivative d(c)/dt = (D(rhoK D(c)) + D(phi))/rho_c (ysu_vertical_diffusion.esm). WRF instead solves (I - dt2 L) c_new = c_n + dt2 S with those coefficients FROZEN at time n, the drag implicit in u_new(1), v_new(1), dt2 = 2 dt, and hands the dynamics (c_new - c_n)/dt2. This component is that step's equation, not its solver: states c_s, a copy of each field, obey the same flux-form diffusion with the coefficients as parameters coupled from YSU, and observeds give the increment per unit step. The run config resets c_s to c_n at each step's start (maps from the *_reset observeds) and advances c_s by one linearized backward-Euler step (EarthSciIntegrator BackwardEuler, implicit_solve linearized, D166): the coefficients belong to YSU's operator, which that leaf does not advance, so they are held at the step's start (spec/plan.md 5.4.1) and the step is exactly the Fortran's tridiagonal solve. A column component over `lev`; the 3-D document mounts it with lift_over [x, y]. Units follow YSU's."
+ },
+ "metaparameters": {
+  "NLEV": {
+   "type": "integer",
+   "default": 8,
+   "description": "Layers in the column (WRF kde - 1)."
+  }
+ },
+ "models": {
+  "WRFYSUImplicitStep": {
+   "expression_template_imports": [
+    {
+     "ref": "${ESD_ROOT}/grids/column_nonuniform_1d/grid.esm",
+     "bindings": {
+      "NLEV": "NLEV"
+     }
+    },
+    {
+     "ref": "${ESD_ROOT}/grids/column_nonuniform_1d/rules/varcoeff_face_laplacian_lev_flux_bc.esm",
+     "bindings": {
+      "NLEV": "NLEV"
+     }
+    },
+    {
+     "ref": "${ESD_ROOT}/grids/column_nonuniform_1d/rules/face_flux_D_lev_supplied_faces.esm",
+     "bindings": {
+      "NLEV": "NLEV"
+     }
+    },
+    {
+     "ref": "../ysu/ysu_vertical_diffusion.esm"
+    }
+   ],
+   "variables": {
+    "th_n": {
+     "type": "parameter",
+     "units": "K",
+     "default": 0.0,
+     "description": "The column's potential temperature at the start of the step (time n), the field YSU diagnosed its coefficients from: WRF's theta in bl_ysu_run before the implicit solve.",
+     "shape": [
+      "lev"
+     ]
+    },
+    "u_n": {
+     "type": "parameter",
+     "units": "m/s",
+     "default": 0.0,
+     "description": "The column's x wind at the start of the step (time n), the field YSU diagnosed its coefficients from: WRF's u in bl_ysu_run before the implicit solve.",
+     "shape": [
+      "lev"
+     ]
+    },
+    "v_n": {
+     "type": "parameter",
+     "units": "m/s",
+     "default": 0.0,
+     "description": "The column's y wind at the start of the step (time n), the field YSU diagnosed its coefficients from: WRF's v in bl_ysu_run before the implicit solve.",
+     "shape": [
+      "lev"
+     ]
+    },
+    "qv_n": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "default": 0.0,
+     "description": "The column's water-vapour mixing ratio at the start of the step (time n), the field YSU diagnosed its coefficients from: WRF's qv in bl_ysu_run before the implicit solve.",
+     "shape": [
+      "lev"
+     ]
+    },
+    "qc_n": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "default": 0.0,
+     "description": "The column's cloud-water mixing ratio at the start of the step (time n), the field YSU diagnosed its coefficients from: WRF's qc in bl_ysu_run before the implicit solve.",
+     "shape": [
+      "lev"
+     ]
+    },
+    "qi_n": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "default": 0.0,
+     "description": "The column's cloud-ice mixing ratio at the start of the step (time n), the field YSU diagnosed its coefficients from: WRF's qi in bl_ysu_run before the implicit solve.",
+     "shape": [
+      "lev"
+     ]
+    },
+    "rhoK_h": {
+     "type": "parameter",
+     "units": "kg/(m*s)",
+     "default": 0.0,
+     "description": "YSU's interface heat diffusivity times interface density, of time n (YSU.rhoK_h), held over the implicit step.",
+     "shape": [
+      "lev_nodes"
+     ]
+    },
+    "rhoK_m": {
+     "type": "parameter",
+     "units": "kg/(m*s)",
+     "default": 0.0,
+     "description": "YSU's interface momentum diffusivity times interface density, of time n (YSU.rhoK_m), held over the implicit step.",
+     "shape": [
+      "lev_nodes"
+     ]
+    },
+    "rhoK_q": {
+     "type": "parameter",
+     "units": "kg/(m*s)",
+     "default": 0.0,
+     "description": "YSU's interface moisture diffusivity times interface density, of time n (YSU.rhoK_q), held over the implicit step.",
+     "shape": [
+      "lev_nodes"
+     ]
+    },
+    "rho_c": {
+     "type": "parameter",
+     "units": "kg/m^3",
+     "default": 0.0,
+     "description": "YSU's layer density (YSU.rho_c), held over the step.",
+     "shape": [
+      "lev"
+     ]
+    },
+    "phi_theta": {
+     "type": "parameter",
+     "units": "K*kg/(m^2*s)",
+     "default": 0.0,
+     "description": "YSU's prescribed heat flux on the interfaces (surface sensible heat flux plus the nonlocal terms), of time n: explicit in WRF's solve.",
+     "shape": [
+      "lev_nodes"
+     ]
+    },
+    "phi_qv": {
+     "type": "parameter",
+     "units": "kg/(m^2*s)",
+     "default": 0.0,
+     "description": "YSU's prescribed moisture flux on the interfaces, of time n: explicit in WRF's solve.",
+     "shape": [
+      "lev_nodes"
+     ]
+    },
+    "phi_u_nl": {
+     "type": "parameter",
+     "units": "kg/(m*s^2)",
+     "default": 0.0,
+     "description": "YSU's nonlocal x-momentum flux (YSU.phi_u_nl), of time n: explicit in WRF's solve.",
+     "shape": [
+      "lev_nodes"
+     ]
+    },
+    "phi_v_nl": {
+     "type": "parameter",
+     "units": "kg/(m*s^2)",
+     "default": 0.0,
+     "description": "YSU's nonlocal y-momentum flux (YSU.phi_v_nl), of time n: explicit in WRF's solve.",
+     "shape": [
+      "lev_nodes"
+     ]
+    },
+    "cd_sfc": {
+     "type": "parameter",
+     "units": "kg/(m^2*s)",
+     "default": 0.0,
+     "description": "YSU's surface drag coefficient (YSU.cd_sfc), of time n; the drag it multiplies is implicit in WRF's solve."
+    },
+    "dt_step": {
+     "type": "parameter",
+     "units": "s",
+     "default": 12.0,
+     "description": "The physics step dt (WRF's dtbl with bldt = 0: the model time step). It must equal the run config's step.dt; tools/split_run_case.py refuses a case where it does not. A parameter rather than a bound step because every variable of a lifted mount is a field over the lift axes."
+    },
+    "step_factor": {
+     "type": "parameter",
+     "units": "1",
+     "default": 2.0,
+     "description": "WRF's YSU takes its implicit step over dt2 = 2 dtstep (bl_ysu.F90: dt2 = 2.*dtstep, rdt = 1./dt2, the tendency (f_new - x)/dt2), a leapfrog-era legacy: the diffusion is solved over twice the model step and the increment divided by twice the step. Backward Euler over h = step_factor dt_step on dc/dt = F(c) is backward Euler over dt_step on dc/dt = step_factor F(c), so the states below advance at step_factor times the diffusion and the increments divide by step_factor dt_step. FORTRAN_BUGS note N133."
+    },
+    "is_sfc": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "lev_nodes"
+     ],
+     "description": "1 on the surface interface (kn = 1), else 0."
+    },
+    "phi_u_s": {
+     "type": "unknown",
+     "units": "kg/(m*s^2)",
+     "shape": [
+      "lev_nodes"
+     ],
+     "description": "The prescribed u-momentum interface flux of the advanced copy: the held nonlocal part plus the surface drag cd_sfc u_s[1], which reads the copy so that the drag stays implicit (WRF: ad(1) = 1 + fric, fric the drag coefficient times dt2 g/del)."
+    },
+    "phi_v_s": {
+     "type": "unknown",
+     "units": "kg/(m*s^2)",
+     "shape": [
+      "lev_nodes"
+     ],
+     "description": "The prescribed v-momentum interface flux of the advanced copy: the held nonlocal part plus the surface drag cd_sfc v_s[1], which reads the copy so that the drag stays implicit (WRF: ad(1) = 1 + fric, fric the drag coefficient times dt2 g/del)."
+    },
+    "th_s": {
+     "type": "unknown",
+     "units": "K",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "The copy of the column's potential temperature that WRF's implicit step advances. The run config resets it to th_n at the start of each step (map th_reset) and advances it over the step by one linearized backward-Euler step (EarthSciIntegrator BackwardEuler with implicit_solve linearized, D166), YSU's coefficients held at their time-n values (spec/plan.md 5.4.1): one tridiagonal solve, as bl_ysu_run does."
+    },
+    "th_reset": {
+     "type": "unknown",
+     "units": "K",
+     "shape": [
+      "lev"
+     ],
+     "description": "th_n, the value the run config's map gives th_s at the start of each step."
+    },
+    "dthdt": {
+     "type": "unknown",
+     "units": "K/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "WRF's implicit YSU tendency of the potential temperature (RTHBLTEN): (th_s - th_n)/(step_factor dt_step), once the step's solve has advanced th_s."
+    },
+    "u_s": {
+     "type": "unknown",
+     "units": "m/s",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "The copy of the column's x wind that WRF's implicit step advances. The run config resets it to u_n at the start of each step (map u_reset) and advances it over the step by one linearized backward-Euler step (EarthSciIntegrator BackwardEuler with implicit_solve linearized, D166), YSU's coefficients held at their time-n values (spec/plan.md 5.4.1): one tridiagonal solve, as bl_ysu_run does."
+    },
+    "u_reset": {
+     "type": "unknown",
+     "units": "m/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "u_n, the value the run config's map gives u_s at the start of each step."
+    },
+    "dudt": {
+     "type": "unknown",
+     "units": "m/s/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "WRF's implicit YSU tendency of the x wind (RUBLTEN): (u_s - u_n)/(step_factor dt_step), once the step's solve has advanced u_s."
+    },
+    "v_s": {
+     "type": "unknown",
+     "units": "m/s",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "The copy of the column's y wind that WRF's implicit step advances. The run config resets it to v_n at the start of each step (map v_reset) and advances it over the step by one linearized backward-Euler step (EarthSciIntegrator BackwardEuler with implicit_solve linearized, D166), YSU's coefficients held at their time-n values (spec/plan.md 5.4.1): one tridiagonal solve, as bl_ysu_run does."
+    },
+    "v_reset": {
+     "type": "unknown",
+     "units": "m/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "v_n, the value the run config's map gives v_s at the start of each step."
+    },
+    "dvdt": {
+     "type": "unknown",
+     "units": "m/s/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "WRF's implicit YSU tendency of the y wind (RVBLTEN): (v_s - v_n)/(step_factor dt_step), once the step's solve has advanced v_s."
+    },
+    "qv_s": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "The copy of the column's water-vapour mixing ratio that WRF's implicit step advances. The run config resets it to qv_n at the start of each step (map qv_reset) and advances it over the step by one linearized backward-Euler step (EarthSciIntegrator BackwardEuler with implicit_solve linearized, D166), YSU's coefficients held at their time-n values (spec/plan.md 5.4.1): one tridiagonal solve, as bl_ysu_run does."
+    },
+    "qv_reset": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "description": "qv_n, the value the run config's map gives qv_s at the start of each step."
+    },
+    "dqvdt": {
+     "type": "unknown",
+     "units": "kg/kg/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "WRF's implicit YSU tendency of the water-vapour mixing ratio (RQVBLTEN): (qv_s - qv_n)/(step_factor dt_step), once the step's solve has advanced qv_s."
+    },
+    "qc_s": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "The copy of the column's cloud-water mixing ratio that WRF's implicit step advances. The run config resets it to qc_n at the start of each step (map qc_reset) and advances it over the step by one linearized backward-Euler step (EarthSciIntegrator BackwardEuler with implicit_solve linearized, D166), YSU's coefficients held at their time-n values (spec/plan.md 5.4.1): one tridiagonal solve, as bl_ysu_run does."
+    },
+    "qc_reset": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "description": "qc_n, the value the run config's map gives qc_s at the start of each step."
+    },
+    "dqcdt": {
+     "type": "unknown",
+     "units": "kg/kg/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "WRF's implicit YSU tendency of the cloud-water mixing ratio (RQCBLTEN): (qc_s - qc_n)/(step_factor dt_step), once the step's solve has advanced qc_s."
+    },
+    "qi_s": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "The copy of the column's cloud-ice mixing ratio that WRF's implicit step advances. The run config resets it to qi_n at the start of each step (map qi_reset) and advances it over the step by one linearized backward-Euler step (EarthSciIntegrator BackwardEuler with implicit_solve linearized, D166), YSU's coefficients held at their time-n values (spec/plan.md 5.4.1): one tridiagonal solve, as bl_ysu_run does."
+    },
+    "qi_reset": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "lev"
+     ],
+     "description": "qi_n, the value the run config's map gives qi_s at the start of each step."
+    },
+    "dqidt": {
+     "type": "unknown",
+     "units": "kg/kg/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "WRF's implicit YSU tendency of the cloud-ice mixing ratio (RQIBLTEN): (qi_s - qi_n)/(step_factor dt_step), once the step's solve has advanced qi_s."
+    },
+    "zc": {
+     "type": "parameter",
+     "units": "m",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Layer-centre heights of the column (YSU.zc), the geometry the column grid's rules read."
+    },
+    "dz": {
+     "type": "parameter",
+     "units": "m",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Layer thicknesses of the column (YSU.dz), the geometry the column grid's rules read."
+    },
+    "kdudz_bot": {
+     "type": "parameter",
+     "default": 0.0,
+     "description": "The ESD flux rule's prescribed surface value of rho K dc/dz. Zero: every prescribed surface flux enters through the Phi arrays instead, so that one rule instance serves all six prognostic fields. Declared without units on purpose: the rule subtracts this one name inside every field's flux row, so it must be unit-polymorphic (a units-free variable is dimension-agnostic to the checker); with units it could satisfy only one of the six fields."
+    },
+    "kdudz_top": {
+     "type": "parameter",
+     "default": 0.0,
+     "description": "The ESD flux rule's prescribed top value of rho K dc/dz; zero (rigid lid), as in the Fortran. Units omitted for the same reason as kdudz_bot."
+    },
+    "th_rate": {
+     "type": "unknown",
+     "units": "K/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "YSU's diffusion of the potential temperature evaluated at the step's column th_s with the time-n coefficients, L(th_s). Backward Euler over step_factor dt_step makes (th_s - th_n)/(step_factor dt_step) = L(th_s) at the step's end, so at WRF's solution this equals WRF's tendency: the residual the inline test checks."
+    },
+    "u_rate": {
+     "type": "unknown",
+     "units": "m/s^2",
+     "shape": [
+      "lev"
+     ],
+     "description": "YSU's diffusion of the u wind evaluated at the step's column u_s with the time-n coefficients, L(u_s). Backward Euler over step_factor dt_step makes (u_s - u_n)/(step_factor dt_step) = L(u_s) at the step's end, so at WRF's solution this equals WRF's tendency: the residual the inline test checks."
+    },
+    "v_rate": {
+     "type": "unknown",
+     "units": "m/s^2",
+     "shape": [
+      "lev"
+     ],
+     "description": "YSU's diffusion of the v wind evaluated at the step's column v_s with the time-n coefficients, L(v_s). Backward Euler over step_factor dt_step makes (v_s - v_n)/(step_factor dt_step) = L(v_s) at the step's end, so at WRF's solution this equals WRF's tendency: the residual the inline test checks."
+    },
+    "qv_rate": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "YSU's diffusion of the water vapour mixing ratio evaluated at the step's column qv_s with the time-n coefficients, L(qv_s). Backward Euler over step_factor dt_step makes (qv_s - qv_n)/(step_factor dt_step) = L(qv_s) at the step's end, so at WRF's solution this equals WRF's tendency: the residual the inline test checks."
+    },
+    "qc_rate": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "YSU's diffusion of the cloud water mixing ratio evaluated at the step's column qc_s with the time-n coefficients, L(qc_s). Backward Euler over step_factor dt_step makes (qc_s - qc_n)/(step_factor dt_step) = L(qc_s) at the step's end, so at WRF's solution this equals WRF's tendency: the residual the inline test checks."
+    },
+    "qi_rate": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "lev"
+     ],
+     "description": "YSU's diffusion of the cloud ice mixing ratio evaluated at the step's column qi_s with the time-n coefficients, L(qi_s). Backward Euler over step_factor dt_step makes (qi_s - qi_n)/(step_factor dt_step) = L(qi_s) at the step's end, so at WRF's solution this equals WRF's tendency: the residual the inline test checks."
+    }
+   },
+   "equations": [
+    {
+     "lhs": "is_sfc",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "kn"
+      ],
+      "args": [],
+      "ranges": {
+       "kn": {
+        "from": "lev_nodes"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "==",
+         "args": [
+          "kn",
+          1
+         ]
+        },
+        1.0,
+        0.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "phi_u_s",
+     "rhs": {
+      "op": "+",
+      "args": [
+       {
+        "op": "*",
+        "args": [
+         "is_sfc",
+         "cd_sfc",
+         {
+          "op": "index",
+          "args": [
+           "u_s",
+           1
+          ]
+         }
+        ]
+       },
+       "phi_u_nl"
+      ]
+     }
+    },
+    {
+     "lhs": "phi_v_s",
+     "rhs": {
+      "op": "+",
+      "args": [
+       {
+        "op": "*",
+        "args": [
+         "is_sfc",
+         "cd_sfc",
+         {
+          "op": "index",
+          "args": [
+           "v_s",
+           1
+          ]
+         }
+        ]
+       },
+       "phi_v_nl"
+      ]
+     }
+    },
+    {
+     "lhs": "th_rate",
+     "rhs": {
+      "op": "apply_expression_template",
+      "args": [],
+      "name": "flux_form_diffusion",
+      "bindings": {
+       "rhoK": "rhoK_h",
+       "c": "th_s",
+       "phi": "phi_theta",
+       "rho": "rho_c"
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "th_s"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "*",
+      "args": [
+       "step_factor",
+       "th_rate"
+      ]
+     }
+    },
+    {
+     "lhs": "th_reset",
+     "rhs": "th_n"
+    },
+    {
+     "lhs": "dthdt",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "th_s",
+         "th_n"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "step_factor",
+         "dt_step"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "u_rate",
+     "rhs": {
+      "op": "apply_expression_template",
+      "args": [],
+      "name": "flux_form_diffusion",
+      "bindings": {
+       "rhoK": "rhoK_m",
+       "c": "u_s",
+       "phi": "phi_u_s",
+       "rho": "rho_c"
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "u_s"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "*",
+      "args": [
+       "step_factor",
+       "u_rate"
+      ]
+     }
+    },
+    {
+     "lhs": "u_reset",
+     "rhs": "u_n"
+    },
+    {
+     "lhs": "dudt",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "u_s",
+         "u_n"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "step_factor",
+         "dt_step"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "v_rate",
+     "rhs": {
+      "op": "apply_expression_template",
+      "args": [],
+      "name": "flux_form_diffusion",
+      "bindings": {
+       "rhoK": "rhoK_m",
+       "c": "v_s",
+       "phi": "phi_v_s",
+       "rho": "rho_c"
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "v_s"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "*",
+      "args": [
+       "step_factor",
+       "v_rate"
+      ]
+     }
+    },
+    {
+     "lhs": "v_reset",
+     "rhs": "v_n"
+    },
+    {
+     "lhs": "dvdt",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "v_s",
+         "v_n"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "step_factor",
+         "dt_step"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "qv_rate",
+     "rhs": {
+      "op": "apply_expression_template",
+      "args": [],
+      "name": "flux_form_diffusion",
+      "bindings": {
+       "rhoK": "rhoK_q",
+       "c": "qv_s",
+       "phi": "phi_qv",
+       "rho": "rho_c"
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "qv_s"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "*",
+      "args": [
+       "step_factor",
+       "qv_rate"
+      ]
+     }
+    },
+    {
+     "lhs": "qv_reset",
+     "rhs": "qv_n"
+    },
+    {
+     "lhs": "dqvdt",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "qv_s",
+         "qv_n"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "step_factor",
+         "dt_step"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "qc_rate",
+     "rhs": {
+      "op": "apply_expression_template",
+      "args": [],
+      "name": "gradient_diffusion",
+      "bindings": {
+       "rhoK": "rhoK_q",
+       "c": "qc_s",
+       "rho": "rho_c"
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "qc_s"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "*",
+      "args": [
+       "step_factor",
+       "qc_rate"
+      ]
+     }
+    },
+    {
+     "lhs": "qc_reset",
+     "rhs": "qc_n"
+    },
+    {
+     "lhs": "dqcdt",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "qc_s",
+         "qc_n"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "step_factor",
+         "dt_step"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "qi_rate",
+     "rhs": {
+      "op": "apply_expression_template",
+      "args": [],
+      "name": "gradient_diffusion",
+      "bindings": {
+       "rhoK": "rhoK_q",
+       "c": "qi_s",
+       "rho": "rho_c"
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "qi_s"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "*",
+      "args": [
+       "step_factor",
+       "qi_rate"
+      ]
+     }
+    },
+    {
+     "lhs": "qi_reset",
+     "rhs": "qi_n"
+    },
+    {
+     "lhs": "dqidt",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "qi_s",
+         "qi_n"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "step_factor",
+         "dt_step"
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

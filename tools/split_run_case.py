@@ -17,6 +17,9 @@ The tool also enforces the two things a run config must agree with in the model 
   * the previous-substep reads. smdiv != 0 needs AcState.p_m1 in the node's `lag` and emdiv != 0 needs AcState.mudf
     in its `carry` (EarthSciIntegrator D177); without them the damping is silently 0 and the filter its continuous
     limit, so the tool refuses such a case.
+  * YSU's implicit step. A mounted ysu_implicit_step.esm differences its states over dt_step, which must be the run
+    config's step.dt, and needs the linearized BackwardEuler leaf with dt "step" that advances it; the tool refuses a
+    case without either.
 
 --set overrides a scalar host parameter after the test (e.g. --set smdiv=0); --end sets the run config's end time and
 --dt its step (the WRF run's time_step).
@@ -113,6 +116,17 @@ def main():
     if host['emdiv']['default'] != 0 and 'AcState.mudf' not in node.get('carry', []):
         sys.exit('emdiv != 0 but the run config does not carry AcState.mudf: the filter would read the current '
                  'tendency (its continuous limit), not WRF\'s previous substep')
+    for comp, mnt in doc['models'].items():  # YSU's implicit step: its dt_step is the leaf's step, the run's dt
+        if mnt.get('ref', '').endswith('ysu_implicit_step.esm'):
+            q = os.path.normpath(os.path.join(a.case, 'couplings', mnt['ref']))
+            od = others.setdefault(q, json.load(open(q)))
+            v = next(iter(od['models'].values()))['variables']['dt_step']
+            if abs(float(v['default']) - float(rc['step']['dt'])) > 1e-12 * float(rc['step']['dt']):
+                sys.exit(f'{comp}.dt_step {v["default"]} s is not the run config\'s step {rc["step"]["dt"]} s: the '
+                         f'implicit step would difference over the wrong interval')
+            if not any(n.get('alg') == 'BackwardEuler' and n.get('implicit_solve') == 'linearized'
+                       and n.get('dt') == 'step' for n in sched.get('sequence', [])):
+                sys.exit(f'{comp} is mounted but the run config has no linearized BackwardEuler leaf with dt "step"')
     json.dump(state, open(sp, 'w'), indent=1)
     json.dump(moist, open(mp, 'w'), indent=1)
     for q, od in others.items():
