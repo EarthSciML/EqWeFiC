@@ -43,17 +43,25 @@ def main():
     repo = os.path.dirname(os.path.dirname(os.path.abspath(a.coupling)))
     if os.path.exists(a.case):
         shutil.rmtree(a.case)
-    for d in ['couplings/lib', 'components/atmospheric_dynamics/wrf_arw_3d', 'lib']:
-        shutil.copytree(os.path.join(repo, d), os.path.join(a.case, d))
+    doc = json.load(open(a.coupling))
+    dirs = {'couplings/lib', 'components/atmospheric_dynamics/wrf_arw_3d', 'lib'}
+    for mnt in doc['models'].values():  # the directories of every other mounted component (the column physics) and
+        r = mnt.get('ref', '')          # of the mount-edge libraries they import
+        refs = [r] + [i['ref'] for i in mnt.get('expression_template_imports', []) + mnt.get('operator_imports', [])]
+        for q in refs:
+            if q and not q.startswith('$'):
+                dirs.add(os.path.relpath(os.path.dirname(os.path.normpath(os.path.join(repo, 'couplings', q))), repo))
+    for d in sorted(dirs):
+        if not os.path.exists(os.path.join(a.case, d)):
+            shutil.copytree(os.path.join(repo, d), os.path.join(a.case, d))
     for root, _, files in os.walk(os.path.join(a.case, 'components')):  # leaf tests are not run and are large
         for f in files:
             q = os.path.join(root, f)
             c = json.load(open(q))
-            for m in c['models'].values():
+            for m in c.get('models', {}).values():
                 m.pop('tests', None)
             json.dump(c, open(q, 'w'))
 
-    doc = json.load(open(a.coupling))
     tests = {t['id']: t for t in doc['models']['SplitTests']['tests']}
     if a.test not in tests:
         sys.exit(f'no test {a.test!r}; the tests are {sorted(tests)}')
@@ -66,10 +74,20 @@ def main():
     host = state['models'][H]['variables']
     mp = os.path.join(a.case, MOIST[0])
     moist = json.load(open(mp))
+    others = {}  # file -> document, for a key of another mounted model (lift_over mounts take a field per column)
     for k, v in list(t['initial_conditions'].items()) + list(t['parameter_overrides'].items()):
         comp, name = k.split('.', 1)
         if comp == MOIST[1] and name in moist['models'][comp]['variables']:
             moist['models'][comp]['variables'][name]['default'] = v
+            continue
+        if comp != H and comp in doc['models'] and 'ref' in doc['models'][comp]:
+            q = os.path.normpath(os.path.join(a.case, 'couplings', doc['models'][comp]['ref']))
+            od = others.setdefault(q, json.load(open(q)))
+            mname = doc['models'][comp].get('model') or next(iter(od['models']))
+            var = od['models'][mname]['variables'].get(name)
+            if var is None:
+                sys.exit(f'test key {k} is not a variable of {mname}')
+            var['default'] = v
             continue
         if comp != H or name not in host:
             sys.exit(f'test key {k} is not a host variable')
@@ -97,6 +115,8 @@ def main():
                  'tendency (its continuous limit), not WRF\'s previous substep')
     json.dump(state, open(sp, 'w'), indent=1)
     json.dump(moist, open(mp, 'w'), indent=1)
+    for q, od in others.items():
+        json.dump(od, open(q, 'w'), indent=1)
 
     if a.end is not None:
         rc['time']['end'] = a.end
