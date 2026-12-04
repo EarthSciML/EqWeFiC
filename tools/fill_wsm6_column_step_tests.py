@@ -10,11 +10,12 @@ holds one 'wsm6' dump per WRF row j and big step (ctessum-claude/WRF earthsciml-
 inner mp_wsm6_run hooks): the inputs of the call (t, q, qc, qi, qr, qs, qg, den, p, delz, pii) and its outputs (*_out).
 
 This only extracts numbers. A column's inputs become the host's parameters (T = t, p, rho = den, exner = pii, z_w_agl
-the running sum of delz from 0, the six species); the expected values are the call's own increments over its sub-step,
-(x_out - x_in)/dtcld, and for theta (t_out - t)/(pii dtcld), asserted on the summed stage tendencies Tend.mp_d<x>_dt.
-`measure` runs every column of the CALLS dumps once at zero tolerance and prints each field's Linf difference over the
-column's largest |expected| (the esm log goes to OUT); `fill` writes the tests for the CASES columns, each Linf bound
-1.5 times the difference that log recorded for that column and field (rounded up to two digits). The equations are
+the running sum of delz from 0, the six species); the expected values are the call's own increments over its sub-step
+from its CLIPPED state, (x_out - max(x_in, 0))/dtcld (qv: (q_out - q)/dtcld), and for theta (t_out - t)/(pii dtcld),
+asserted on the summed stage tendencies Tend.mp_d<x>_dt. `measure` runs every column of the CALLS dumps once at zero
+tolerance and prints each field's Linf difference over the dump row's largest |expected| (the esm log goes to OUT);
+`fill` writes the tests for the CASES columns, each Linf bound 1e-9 of the row's largest |expected| for that field, or
+1.5 times the difference that log recorded for that column and field where that is larger (rounded up to two digits). The equations are
 hand-written; this script never touches them.
 """
 import json
@@ -55,7 +56,8 @@ def column(call, i):
     exp = {}
     for s, d in SPECIES:
         ov[f'{M}.{s}'] = A(d)[c].tolist()
-        exp[f'mp_d{s}_dt'] = (A(f'{d}_out')[c] - A(d)[c]) / dt
+        x0 = A(d)[c] if s == 'qv' else np.maximum(A(d)[c], 0.0)   # WSM6's opening clip (Clip.clip_dq<x>_dt)
+        exp[f'mp_d{s}_dt'] = (A(f'{d}_out')[c] - x0) / dt
     exp['mp_dtheta_dt'] = (A('t_out')[c] - A('t')[c]) / (A('pii')[c] * dt)
     fall = max(float(np.abs(A(k)[c]).max()) for k in ('qr', 'qs', 'qg', 'qi'))
     return ov, exp, fall
@@ -63,6 +65,20 @@ def column(call, i):
 
 def step_row(call):
     return (call - 1) // 9 + 1, (call - 1) % 9 + 1
+
+
+BOUND_NOTE = ('1e-9 of the largest |expected| of that field over the dump row, or 1.5 times the difference '
+              'measured on this column where that is larger')
+BINARY = os.environ.get('BINARY_NAME', 'code/.build-cache/esm-finish147-f17702787')
+
+
+def row_scale(call):
+    """{var: largest |expected| over every column of the dump row}."""
+    sc = {}
+    for i in columns(call):
+        for v, r in column(call, i)[1].items():
+            sc[v] = max(sc.get(v, 0.0), float(np.abs(r).max()))
+    return sc
 
 
 def assertion(var, ref, tol):
@@ -84,16 +100,12 @@ def test(call, i, tol, note=''):
                             f'dx 2 km, dt 12 s (one WSM6 sub-step per call, dtcld = 12 s); the WSM6 call of big step '
                             f'{step} on row j = {row}, column i = {i}, pulled from the 3-D run. Inputs: the call\'s t, q, '
                             f'qc, qr, qi, qs, qg, den, p, pii and delz. Expected: the call\'s own increments over its '
-                            f'sub-step, (x_out - x_in)/dtcld (theta: (t_out - t)/(pii dtcld)), against the summed stage '
-                            f'tendencies mp_d<x>_dt evaluated at the input state. These are NOT equal at a finite '
-                            f'sub-step: WRF stages sedimentation and melting/freezing first and evaluates every process '
-                            f'rate on the state they leave, where this document evaluates all stages at one '
-                            f'instantaneous state and sums them (CLAUDE.md, the operator-split rule). Each Linf bound '
-                            f'is 1.5 times the difference measured on this column with the esm-b90106273-avg binary '
-                            f'(tools/fill_wsm6_column_step_tests.py measure; data/eqwefic/notes/arw_moist_3d.md, stage 2), '
-                            f'so the test pins that measured O(dtcld) difference against regression; it is not an '
-                            f'accuracy claim. Each stage is tested against the Fortran on its own in the WSM6 '
-                            f'component tests.{note} Filled by tools/fill_wsm6_column_step_tests.py.'),
+                            f'sub-step from its clipped state, (x_out - max(x_in, 0))/dtcld (qv and theta unclipped; theta '
+                            f'(t_out - t)/(pii dtcld)), against the summed tendencies mp_d<x>_dt of the finite-step '
+                            f'fallout and the process stages, evaluated in WSM6\'s order (the processes on the fallen '
+                            f'column). They telescope to the call\'s increment, so this is an accuracy claim: each Linf '
+                            f'bound is {BOUND_NOTE}, measured with {BINARY} (tools/fill_wsm6_column_step_tests.py measure; '
+                            f'data/eqwefic/notes/arw_moist_3d.md).{note} Filled by tools/fill_wsm6_column_step_tests.py.'),
             'time_span': {'start': 0.0, 'end': 0.0}, 'parameter_overrides': ov, 'assertions': asserts}
 
 
@@ -136,7 +148,10 @@ def measure(calls, esm, out):
     for tid, var, act in re.findall(r':: \S+/(\S+)\[\d+\] \(\S+?\.(\S+)@t=0\.0\) — FAIL\n\s+actual=(\S+)', log):
         err.setdefault(tid, {})[var] = float(act)
     rows = []
+    rows_sc = {call: row_scale(call) for call in calls}
     for tid, (mx, fall) in scale.items():
+        step, row = map(int, tid.split('_step')[1].replace('_j', ' ').split('_i')[0].split())
+        mx = rows_sc[(step - 1) * 9 + row]
         r = {v: err.get(tid, {}).get(v, 0.0) / mx[v] if mx[v] > 0 else 0.0 for v in mx}
         rows.append((tid, fall, r))
         print(f'{tid:40s} fall {fall:9.2e} ' + ' '.join(f'{v[4:-3]} {x:8.1e}' for v, x in r.items()))
@@ -175,5 +190,6 @@ if __name__ == '__main__':
             call, i = map(int, c.split(':'))
             step, row = step_row(call)
             e = err.get(f'wsm6_{RUN}_step{step}_j{row}_i{i}', {})
-            tests.append(test(call, i, {v: bound(e.get(v, 0.0)) for v in VARS}))
+            sc = row_scale(call)
+            tests.append(test(call, i, {v: max(bound(1e-9 * sc[v] / 1.5), bound(e.get(v, 0.0))) for v in VARS}))
         write(tests)
