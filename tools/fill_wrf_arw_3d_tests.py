@@ -35,7 +35,10 @@ CASES = {
     'qss_periodic': ('periodic', 'periodic', 'em_quarter_ss dry with periodic x and y, otherwise as qss_open'),
     'qss_rot_open': ('open', 'open', 'em_quarter_ss as qss_open, initialised by ideal.exe with ESM_IDEAL_ROT set (run_rot.sh): smooth periodic NON-UNIFORM map factors (0.95 to 1.05, conformal, each evaluated at its own staggered point), a varying Coriolis pair f, e (0.85e-4 to 1.37e-4 1/s) and a grid rotation sina, cosa (|alpha| up to 0.3 rad), so the Coriolis and map-factor curvature terms, identically 0 in the standard idealized cases, are taped'),
     'qss_rot_periodic': ('periodic', 'periodic', 'em_quarter_ss as qss_periodic, with the ESM_IDEAL_ROT map factors and rotating frame of qss_rot_open'),
+    'hill3d_nd': ('open', 'open', 'em_quarter_ss made dry over an isolated 3-D bell-shaped hill (ideal.exe with ESM_IDEAL_HILL=500: ht = 500 m / (1 + r^2/(2 dx)^2)^1.5, centred at 0.4 NX, 0.55 NY, 10 to 500 m over the domain; ctessum-claude/WRF cf092a53, code/.build-cache/wrf-r8-terrain, run data/eqwefic/wrf_terrain/runs/hill3d_nd), hybrid_opt 2 (so c1h differs from 1 near the ground), open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 0, damp_opt 0'),
 }
+BUILD = {'hill3d_nd': 'code/.build-cache/wrf-r8-terrain, ctessum-claude/WRF cf092a53'}
+ONLY = os.environ.get('FILL_CASES', '').split(',') if os.environ.get('FILL_CASES') else None
 ROTATING = {'qss_rot_open', 'qss_rot_periodic'}
 CALL_DESC = {1: 'RK stage 1 of step 1 (the initial state)', 2: 'RK stage 2 of step 1', 3: 'RK stage 3 of step 1',
              6: 'RK stage 3 of step 2'}
@@ -221,12 +224,14 @@ def main(only=None):
         doc = json.load(open(path))
         tests = {t['id']: t for t in doc['models'][model].get('tests', [])}
         for case, (bx, by, cdesc) in CASES.items():
+            if ONLY and case not in ONLY:
+                continue
             for call in CALLS:
                 D, ov, asserts, what = fn(case, call)
                 tid = f'{prefix}_{case}_call{call}'
                 tests[tid] = {
                     'id': tid,
-                    'description': (f'Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-grav2d, '
+                    'description': (f'Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; {BUILD.get(case, "code/.build-cache/wrf-r8-grav2d")}, '
                                     f'ctessum-claude/WRF earthsciml-instrumented), {cdesc}, dump call {call} = '
                                     f'{CALL_DESC[call]}; the \'{dump}\' dump of {what}. Lateral rules injected: '
                                     f'grids/wrf_arw_c {bx} along x, {by} along y. '
@@ -252,7 +257,7 @@ def main(only=None):
 
 
 COUPLINGS = {  # document: cases
-    'eqweather_dry_ideal.esm': ['qss_open', 'qss_rot_open'],
+    'eqweather_dry_ideal.esm': ['qss_open', 'qss_rot_open', 'hill3d_nd'],
     'eqweather_dry_ideal_periodic.esm': ['grav2d', 'qss_periodic', 'qss_rot_periodic'],
 }
 COUPLED_CALLS = [(2, 1), (3, 2)]  # (dyn3d/ww_cp call n, p_rho_phi call n-1): the same state, checked bit for bit
@@ -298,13 +303,15 @@ def main_couplings():
         host = doc['models']['EqWeatherDryIdeal']
         tests = {t['id']: t for t in host.get('tests', [])}
         for case in cases:
+            if ONLY and case not in ONLY:
+                continue
             bx, by, cdesc = CASES[case]
             for call, pcall in COUPLED_CALLS:
                 ov, asserts, term = coupled(case, call, pcall)
                 tid = f'dry_{case}_call{call}'
                 tests[tid] = {
                     'id': tid,
-                    'description': (f'Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-grav2d, '
+                    'description': (f'Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; {BUILD.get(case, "code/.build-cache/wrf-r8-grav2d")}, '
                                     f'ctessum-claude/WRF earthsciml-instrumented), {cdesc}. Inputs: the state rk_tendency read at '
                                     f'dump call {call} ({CALL_DESC[call]}; the \'dyn3d\' dump), the base state and muts of the '
                                     f'calc_p_rho_phi call that produced it (\'p_rho_phi\' call {pcall}; ph, t, mu, pb agree bit for '

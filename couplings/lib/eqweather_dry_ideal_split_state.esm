@@ -2,7 +2,7 @@
  "esm": "2.4.0",
  "metadata": {
   "name": "eqweather_dry_ideal_split_state",
-  "description": "The host and the stage-predictor state of the dry WRF-ARW dynamics on the C-grid as a time-split model, mounted by reference (with the `model` selector) by couplings/eqweather_dry_ideal_split.esm (periodic) and couplings/eqweather_dry_ideal_split_open.esm (open), which inject the lateral rule family on the mount edge; the wiring is couplings/lib/eqweather_dry_ideal_split_coupling.esm beside the large step's couplings/lib/eqweather_dry_ideal_coupling.esm. Neither model imports a discretization (esm-spec 9.7.10).\n\nThe host EqWeatherDryIdealSplit advances what WRF's RK3 and acoustic steps advance, the coupled momenta U, V, W (mass times velocity over map factor), the coupled perturbation potential temperature Theta = (c1h mu + c2h) theta', the perturbation geopotential phi' and the perturbation dry column mass mu', and diagnoses from them the u, v, w, theta', mu_t, mu_u, mu_v and mass fluxes that the large-step components read. Each state's tendency is the sum of a large-step, an acoustic and a frozen part:\n\n  dU/dt     = ru_tend + F_U(p'' + smdiv (p'' - p''_m1), alpha'', phi'', mu'') + E_U(mudf) + Ray_U + Diff_U   (rk_tendency; advance_uv)\n  dV/dt     = rv_tend + F_V(...) + E_V(mudf) + Ray_V + Diff_V\n  dmu/dt    = -integral of the divergence of (U, V) over the column   (advance_mu_t)\n  dTheta/dt = m_y t_tend - div(U'' theta*, V'' theta*, Omega'' theta*) + Ray_Th + Diff_Th  (advance_mu_t)\n  dW/dt     = rw_tend + vertical pressure gradient and buoyancy of the perturbations + Ray_W + Diff_W   (advance_w)\n  dphi/dt   = m_y ph_tend / (c1f mu* + c2f) + m_y (g W'' - Omega'' dphi*/deta) / (c1f mu* + c2f)\n\neach written as a sum of named host observeds, one per process (ru_tend_dyn + ac_pg_u_in + ac_em_u_in + ray_u_in + diff_u_in, ...), because a run config that lists the host in `inline` splits a tendency into operators by its summands outside any faq.\n\nThe acoustic parts are written in WRF's small-step variables, the perturbations x'' = x - x* from the RK stage's predictor y* (AcState): F_U and F_V are the horizontal pressure gradient (AcPg, the same component as the large step's Pg) evaluated on the perturbation pressure, inverse density, geopotential and column mass with the predictor's coefficients; p'' and alpha'' come from the linearised equation of state (AcP, acoustic_pressure.esm); the column-mass tendency and Omega of the current mass fluxes from the continuity diagnosis (AcVmf, vertical_mass_flux.esm); Theta's and W/phi's terms from acoustic_theta.esm (AcTh) and acoustic_vertical.esm (AcW); E_U and E_V from the external-mode filter (Em, external_mode_filter.esm). At y = y* every perturbation is 0 and every acoustic part vanishes, so integrated continuously (esm test, diffsol) this is the full compressible system with every term at the current state; the split appears only when EarthSciIntegrator's split_explicit node (D173) evaluates the large-step operator once per RK stage at y* and holds AcState's predictor copies (U_s, ..., c2a_s, alt_s, mut_s, ww_s) over the stage's substeps (hold, D174). Operator partition of a run config: slow Eos, Pg, Vmf, Adv, Geo, Pgb, Rot; fast, in forward-backward order, AcPg and Em, then AcVmf, AcTh and AcW; frozen Ray and Diff.\n\nDIFFUSION AND DAMPING. Ray (the damp_opt 2 Rayleigh damping, rayleigh_damping.esm, reading the host's sounding u_base, v_base, t_base, z_base and dampcoef, zdamp) and Diff (the diff_opt 1 constant-K diffusion on eta surfaces with km_opt 1 and no PBL scheme, constant_k_diffusion.esm, reading t_init, xkmhd = khdif, xkhh = khdif/prandtl, kvdif and the full inverse density of Eos) are frozen operators of split_explicit: evaluated once per big step at its start and added unchanged to every RK stage, as WRF's rk_tendency forward step fills the *_tendf arrays at RK stage 1 and rk_addtend_dry adds them to each stage; integrated continuously they are ordinary tendencies at the current state. dampcoef = 0 and xkmhd = xkhh = kvdif = 0 (the defaults) switch them off.\n\nWRF's divergence damping (smdiv) reads the previous substep's pressure and its external-mode filter (emdiv) the previous substep's column-mass tendency; neither is a function of the state. The damping is written with AcState.p_m1 = p'' (acoustic_pressure.esm), so that integrated continuously it is 0, and a run config whose split_explicit node lags that observed (EarthSciIntegrator D175, lag: [AcState.p_m1]) hands the fast operator its value at the start of the previous substep, which is WRF's damping exactly. The filter is written with AcState.mudf = AcVmf.dmu_dt, and the run config carries it (carry: [AcState.mudf]): the fast operator reads its value at the end of the step's previous substep, across RK stages, and 0 in the step's first substep, which is WRF's mudf (small_step_prep zeroes it only at rk_step 1). Integrated continuously, or under a run config that does not carry it, the filter reads the current tendency, -emdiv dx^2 d(dmu/dt)/dx / dts, the continuous limit of WRF's filter rather than 0; so a run with emdiv != 0 needs the carry, and one with smdiv != 0 the lag (tools/split_run_case.py checks both). The filter's tendency divides by the substep dts, a parameter that must equal the run config's step over its substeps (see dts).\n\nWHAT IS NOT WRF HERE, AND WHY. (1) WRF's advance_w divides by the column mass at two time levels (FORTRAN_BUGS N130): the buoyancy by mu_ts after this substep's advance_mu_t, phi's old-w half and the implicit coefficients by the predictor's mu_t, phi's new-w half by mu_ts. A theta-step of a state function cannot do that; here dphi uses mu_t* and the buoyancy the current mu_t (AcW.muts), the closest single choice, and mapping AcW.muts from AcState.mut_s instead gives WRF-with-one-time-level to round-off. (2) EarthSciIntegrator's theta-step weights the TENDENCY at the old and new substep states, while WRF weights the perturbation STATE (t_2ave, muave) and divides by the new column mass; the two agree where the tendency is linear in the substep's states, and differ in the buoyancy by a term of second order in the perturbations. (3) w damping, damp_opt 3, top_lid, sixth-order filtering, deformation-based K (km_opt 2/4), specified (relaxation) lateral boundaries, terrain (the kinematic lower boundary is 0 here) and moisture are not in the model yet.",
+  "description": "The host and the stage-predictor state of the dry WRF-ARW dynamics on the C-grid as a time-split model, mounted by reference (with the `model` selector) by couplings/eqweather_dry_ideal_split.esm (periodic) and couplings/eqweather_dry_ideal_split_open.esm (open), which inject the lateral rule family on the mount edge; the wiring is couplings/lib/eqweather_dry_ideal_split_coupling.esm beside the large step's couplings/lib/eqweather_dry_ideal_coupling.esm. Neither model imports a discretization (esm-spec 9.7.10).\n\nThe host EqWeatherDryIdealSplit advances what WRF's RK3 and acoustic steps advance, the coupled momenta U, V, W (mass times velocity over map factor), the coupled perturbation potential temperature Theta = (c1h mu + c2h) theta', the perturbation geopotential phi' and the perturbation dry column mass mu', and diagnoses from them the u, v, w, theta', mu_t, mu_u, mu_v and mass fluxes that the large-step components read. Each state's tendency is the sum of a large-step, an acoustic and a frozen part:\n\n  dU/dt     = ru_tend + F_U(p'' + smdiv (p'' - p''_m1), alpha'', phi'', mu'') + E_U(mudf) + Ray_U + Diff_U   (rk_tendency; advance_uv)\n  dV/dt     = rv_tend + F_V(...) + E_V(mudf) + Ray_V + Diff_V\n  dmu/dt    = -integral of the divergence of (U, V) over the column   (advance_mu_t)\n  dTheta/dt = m_y t_tend - div(U'' theta*, V'' theta*, Omega'' theta*) + Ray_Th + Diff_Th  (advance_mu_t)\n  dW/dt     = rw_tend + vertical pressure gradient and buoyancy of the perturbations + Ray_W + Diff_W   (advance_w)\n  dphi/dt   = m_y ph_tend / (c1f mu* + c2f) + m_y (g W'' - Omega'' dphi*/deta) / (c1f mu* + c2f)\n\neach written as a sum of named host observeds, one per process (ru_tend_dyn + ac_pg_u_in + ac_em_u_in + ray_u_in + diff_u_in, ...), because a run config that lists the host in `inline` splits a tendency into operators by its summands outside any faq.\n\nThe acoustic parts are written in WRF's small-step variables, the perturbations x'' = x - x* from the RK stage's predictor y* (AcState): F_U and F_V are the horizontal pressure gradient (AcPg, the same component as the large step's Pg) evaluated on the perturbation pressure, inverse density, geopotential and column mass with the predictor's coefficients; p'' and alpha'' come from the linearised equation of state (AcP, acoustic_pressure.esm); the column-mass tendency and Omega of the current mass fluxes from the continuity diagnosis (AcVmf, vertical_mass_flux.esm); Theta's and W/phi's terms from acoustic_theta.esm (AcTh) and acoustic_vertical.esm (AcW); E_U and E_V from the external-mode filter (Em, external_mode_filter.esm). At y = y* every perturbation is 0 and every acoustic part vanishes, so integrated continuously (esm test, diffsol) this is the full compressible system with every term at the current state; the split appears only when EarthSciIntegrator's split_explicit node (D175) evaluates the large-step operator once per RK stage at y* and holds AcState's predictor copies (U_s, ..., c2a_s, alt_s, mut_s, ww_s) over the stage's substeps (hold, D176). Operator partition of a run config: slow Eos, Pg, Vmf, Adv, Geo, Pgb, Rot; fast, in forward-backward order, AcPg and Em, then AcVmf, AcTh and AcW; frozen Ray and Diff.\n\nDIFFUSION AND DAMPING. Ray (the damp_opt 2 Rayleigh damping, rayleigh_damping.esm, reading the host's sounding u_base, v_base, t_base, z_base and dampcoef, zdamp) and Diff (the diff_opt 1 constant-K diffusion on eta surfaces with km_opt 1 and no PBL scheme, constant_k_diffusion.esm, reading t_init, xkmhd = khdif, xkhh = khdif/prandtl, kvdif and the full inverse density of Eos) are frozen operators of split_explicit: evaluated once per big step at its start and added unchanged to every RK stage, as WRF's rk_tendency forward step fills the *_tendf arrays at RK stage 1 and rk_addtend_dry adds them to each stage; integrated continuously they are ordinary tendencies at the current state. dampcoef = 0 and xkmhd = xkhh = kvdif = 0 (the defaults) switch them off.\n\nWRF's divergence damping (smdiv) reads the previous substep's pressure and its external-mode filter (emdiv) the previous substep's column-mass tendency; neither is a function of the state. The damping is written with AcState.p_m1 = p'' (acoustic_pressure.esm), so that integrated continuously it is 0, and a run config whose split_explicit node lags that observed (EarthSciIntegrator D177, lag: [AcState.p_m1]) hands the fast operator its value at the start of the previous substep, which is WRF's damping exactly. The filter is written with AcState.mudf = AcVmf.dmu_dt, and the run config carries it (carry: [AcState.mudf]): the fast operator reads its value at the end of the step's previous substep, across RK stages, and 0 in the step's first substep, which is WRF's mudf (small_step_prep zeroes it only at rk_step 1). Integrated continuously, or under a run config that does not carry it, the filter reads the current tendency, -emdiv dx^2 d(dmu/dt)/dx / dts, the continuous limit of WRF's filter rather than 0; so a run with emdiv != 0 needs the carry, and one with smdiv != 0 the lag (tools/split_run_case.py checks both). The filter's tendency divides by the substep dts, a parameter that must equal the run config's step over its substeps (see dts).\n\nWHAT IS NOT WRF HERE, AND WHY. (1) WRF's advance_w divides by the column mass at two time levels (FORTRAN_BUGS N130): the buoyancy by mu_ts after this substep's advance_mu_t, phi's old-w half and the implicit coefficients by the predictor's mu_t, phi's new-w half by mu_ts. A theta-step of a state function cannot do that; here dphi uses mu_t* and the buoyancy the current mu_t (AcW.muts), the closest single choice, and mapping AcW.muts from AcState.mut_s instead gives WRF-with-one-time-level to round-off. (2) EarthSciIntegrator's theta-step weights the TENDENCY at the old and new substep states, while WRF weights the perturbation STATE (t_2ave, muave) and divides by the new column mass; the two agree where the tendency is linear in the substep's states, and differ in the buoyancy by a term of second order in the perturbations. (3) w damping, damp_opt 3, top_lid, sixth-order filtering, deformation-based K (km_opt 2/4), specified (relaxation) lateral boundaries and moisture are not in the model yet (terrain is, below).\n\nTERRAIN: THE GROUND W. Over terrain the ground interface carries the kinematic condition w = u.grad(h), which WRF imposes diagnostically and in two forms (components/atmospheric_dynamics/wrf_arw_3d/terrain_lower_boundary.esm, mounted as Lbc): in each acoustic substep advance_w sets the small-step perturbation of the coupled ground W to the slope times the perturbation of the coupled momenta, W''(1) = W_sfc(U'', V''), and after each time step set_w_surface resets the uncoupled ground w to the slope times the uncoupled wind, w(1) = w_sfc(u, v). Nothing inside a substep reads W''(1) (calc_coef_w's a(2) = 0), so what the rest of the model sees is its value at the end of each RK stage, W(1) = W*(1) + W_sfc(U - U*, V - V*); W_sfc is linear, so W(1) - W_sfc(U, V) is the same at the end of every stage of a step as at its start. The host therefore carries that offset as a state wsd held constant over the step (set at the step's start from wsd_reset = W(1) - W_sfc(U, V), an EarthSciIntegrator map in the run config) and reads the ground W everywhere through W_eff = W_sfc(U, V) + wsd: at each stage predictor that is exactly WRF's ground W, and the large-step operators (the vertical advection of w, the curvature terms, the diffusion and damping of w) read w and rw from W_eff. The prognostic W's ground value is not read; a second map sets it at the end of every step to set_w_surface's value (W_reset), so that the next step's wsd and the written output are WRF's. The two masses differ (W_sfc couples U and V with the column mass at the u and v points, set_w_surface the uncoupled wind with the mass at the cell), which is why the offset is not 0 and is not a constant of the run. On flat ground W_sfc = w_sfc = 0, wsd = 0 and W_eff's ground value is 0, as before.",
   "license": "MIT",
   "tags": [
    "wrf",
@@ -107,7 +107,7 @@
       "y",
       "lev_nodes"
      ],
-     "description": "vertical wind (WRF w). Diagnosed from the prognostic state."
+     "description": "vertical wind (WRF w), from W_eff. Diagnosed from the prognostic state."
     },
     "theta_p": {
      "type": "unknown",
@@ -501,7 +501,7 @@
       "y",
       "lev_nodes"
      ],
-     "description": "Coupled vertical mass flux mu_f w / m_y (WRF rw). Diagnosed from the prognostic state."
+     "description": "Coupled vertical mass flux mu_f w / m_y (WRF rw): W_eff. Diagnosed from the prognostic state."
     },
     "mub": {
      "type": "parameter",
@@ -795,6 +795,84 @@
      "default": 0.0,
      "description": "Coupled vertical momentum W = (c1f mu_t + c2f) w / m_y, prognostic."
     },
+    "ht": {
+     "type": "parameter",
+     "units": "m",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "Terrain height at the mass points (WRF ht); 0 on flat ground, where every terrain term vanishes."
+    },
+    "w_sfc_in": {
+     "type": "parameter",
+     "units": "m/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the uncoupled kinematic ground w of the current uncoupled wind (Lbc.w_sfc, WRF set_w_surface)."
+    },
+    "W_sfc_in": {
+     "type": "parameter",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the kinematic ground value of the coupled W from the current coupled momenta U, V (Lbc.W_sfc, advance_w's lower boundary)."
+    },
+    "wsd": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "The ground W's offset from the kinematic value of the current momenta, W(1) - W_sfc(U, V), which WRF keeps fixed over a time step (see W_eff). Constant in time here; the run config sets it at the start of every step from wsd_reset (an EarthSciIntegrator map), and a test of a state inside a step supplies it as an initial condition."
+    },
+    "W_eff": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "W as WRF has it at the current state: the prognostic W above the ground, and at the ground W_sfc(U, V) + wsd (see the model description). Everything that reads the coupled or uncoupled w reads this."
+    },
+    "W_ground_set": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The coupled ground W that set_w_surface leaves at the end of a time step: (c1f mu_t + c2f) w_sfc / m_y at the ground interface, w_sfc from the uncoupled wind."
+    },
+    "wsd_reset": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "W(1) - W_sfc(U, V) at the current state: the run config's map sets wsd to this at the start of every step."
+    },
+    "W_reset": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "W with its ground interface replaced by W_ground_set: the run config's map sets W to this at the end of every step (WRF's set_w_surface after the RK step)."
+    },
     "Th": {
      "type": "unknown",
      "units": "Pa*K",
@@ -1015,13 +1093,13 @@
      "type": "parameter",
      "units": "1",
      "default": 0.1,
-     "description": "Divergence damping of the acoustic pressure (WRF smdiv, namelist; 0.1 by default). It damps against AcState.p_m1, the pressure of the previous substep when the run config's split_explicit node lags it (EarthSciIntegrator D175); without the lag p_m1 = p'' and the damping is off."
+     "description": "Divergence damping of the acoustic pressure (WRF smdiv, namelist; 0.1 by default). It damps against AcState.p_m1, the pressure of the previous substep when the run config's split_explicit node lags it (EarthSciIntegrator D177); without the lag p_m1 = p'' and the damping is off."
     },
     "emdiv": {
      "type": "parameter",
      "units": "1",
      "default": 0.01,
-     "description": "External-mode filter coefficient (WRF emdiv, namelist; 0.01 by default), external_mode_filter.esm. It filters with AcState.mudf, the column-mass tendency, which a run config that names it in its split_explicit carry (D175) takes from the end of the step's previous substep, as WRF's advance_uv does."
+     "description": "External-mode filter coefficient (WRF emdiv, namelist; 0.01 by default), external_mode_filter.esm. It filters with AcState.mudf, the column-mass tendency, which a run config that names it in its split_explicit carry (D177) takes from the end of the step's previous substep, as WRF's advance_uv does."
     },
     "dts": {
      "type": "parameter",
@@ -1477,7 +1555,7 @@
           {
            "op": "index",
            "args": [
-            "W",
+            "W_eff",
             "i",
             "j",
             "k"
@@ -1600,7 +1678,384 @@
     },
     {
      "lhs": "rw",
-     "rhs": "W"
+     "rhs": "W_eff"
+    },
+    {
+     "lhs": "W_eff",
+     "rhs": {
+      "op": "makearray",
+      "args": [],
+      "regions": [
+       [
+        [
+         1,
+         "NX"
+        ],
+        [
+         1,
+         "NY"
+        ],
+        [
+         1,
+         1
+        ]
+       ],
+       [
+        [
+         1,
+         "NX"
+        ],
+        [
+         1,
+         "NY"
+        ],
+        [
+         2,
+         {
+          "op": "+",
+          "args": [
+           "NLEV",
+           1
+          ]
+         }
+        ]
+       ]
+      ],
+      "values": [
+       {
+        "op": "faq",
+        "output_idx": [
+         "i",
+         "j",
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "i": {
+          "from": "x"
+         },
+         "j": {
+          "from": "y"
+         },
+         "k": [
+          1,
+          1
+         ]
+        },
+        "expr": {
+         "op": "+",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "W_sfc_in",
+            "i",
+            "j"
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "wsd",
+            "i",
+            "j"
+           ]
+          }
+         ]
+        }
+       },
+       {
+        "op": "faq",
+        "output_idx": [
+         "i",
+         "j",
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "i": {
+          "from": "x"
+         },
+         "j": {
+          "from": "y"
+         },
+         "k": [
+          2,
+          {
+           "op": "+",
+           "args": [
+            "NLEV",
+            1
+           ]
+          }
+         ]
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          "W",
+          "i",
+          "j",
+          "k"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "W_ground_set",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "/",
+       "args": [
+        {
+         "op": "*",
+         "args": [
+          {
+           "op": "+",
+           "args": [
+            {
+             "op": "*",
+             "args": [
+              {
+               "op": "index",
+               "args": [
+                "c1f",
+                1
+               ]
+              },
+              {
+               "op": "index",
+               "args": [
+                "mut",
+                "i",
+                "j"
+               ]
+              }
+             ]
+            },
+            {
+             "op": "index",
+             "args": [
+              "c2f",
+              1
+             ]
+            }
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "w_sfc_in",
+            "i",
+            "j"
+           ]
+          }
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "msfty",
+          "i",
+          "j"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "wsd_reset",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "-",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "W",
+          "i",
+          "j",
+          1
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "W_sfc_in",
+          "i",
+          "j"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "W_reset",
+     "rhs": {
+      "op": "makearray",
+      "args": [],
+      "regions": [
+       [
+        [
+         1,
+         "NX"
+        ],
+        [
+         1,
+         "NY"
+        ],
+        [
+         1,
+         1
+        ]
+       ],
+       [
+        [
+         1,
+         "NX"
+        ],
+        [
+         1,
+         "NY"
+        ],
+        [
+         2,
+         {
+          "op": "+",
+          "args": [
+           "NLEV",
+           1
+          ]
+         }
+        ]
+       ]
+      ],
+      "values": [
+       {
+        "op": "faq",
+        "output_idx": [
+         "i",
+         "j",
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "i": {
+          "from": "x"
+         },
+         "j": {
+          "from": "y"
+         },
+         "k": [
+          1,
+          1
+         ]
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          "W_ground_set",
+          "i",
+          "j"
+         ]
+        }
+       },
+       {
+        "op": "faq",
+        "output_idx": [
+         "i",
+         "j",
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "i": {
+          "from": "x"
+         },
+         "j": {
+          "from": "y"
+         },
+         "k": [
+          2,
+          {
+           "op": "+",
+           "args": [
+            "NLEV",
+            1
+           ]
+          }
+         ]
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          "W",
+          "i",
+          "j",
+          "k"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "wsd"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": 0.0
+     }
     },
     {
      "lhs": {
@@ -2035,7 +2490,7 @@
       "y",
       "lev"
      ],
-     "description": "U at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+     "description": "U at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D176)."
     },
     "V_s": {
      "type": "unknown",
@@ -2045,7 +2500,7 @@
       "y_stag",
       "lev"
      ],
-     "description": "V at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+     "description": "V at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D176)."
     },
     "W_s": {
      "type": "unknown",
@@ -2055,7 +2510,7 @@
       "y",
       "lev_nodes"
      ],
-     "description": "W at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+     "description": "W at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D176)."
     },
     "Th_s": {
      "type": "unknown",
@@ -2065,7 +2520,7 @@
       "y",
       "lev"
      ],
-     "description": "Th at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+     "description": "Th at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D176)."
     },
     "ph_s": {
      "type": "unknown",
@@ -2075,7 +2530,7 @@
       "y",
       "lev_nodes"
      ],
-     "description": "ph at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+     "description": "ph at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D176)."
     },
     "mu_s": {
      "type": "unknown",
@@ -2084,7 +2539,7 @@
       "x",
       "y"
      ],
-     "description": "mu at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+     "description": "mu at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D176)."
     },
     "theta_s": {
      "type": "unknown",
@@ -2094,7 +2549,7 @@
       "y",
       "lev"
      ],
-     "description": "theta at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+     "description": "theta at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D176)."
     },
     "mut_s": {
      "type": "unknown",
@@ -2103,7 +2558,7 @@
       "x",
       "y"
      ],
-     "description": "mut at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+     "description": "mut at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D176)."
     },
     "muu_s": {
      "type": "unknown",
@@ -2112,7 +2567,7 @@
       "x_stag",
       "y"
      ],
-     "description": "muu at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+     "description": "muu at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D176)."
     },
     "muv_s": {
      "type": "unknown",
@@ -2121,7 +2576,7 @@
       "x",
       "y_stag"
      ],
-     "description": "muv at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+     "description": "muv at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D176)."
     },
     "php_s": {
      "type": "unknown",
@@ -2131,7 +2586,7 @@
       "y",
       "lev"
      ],
-     "description": "php at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+     "description": "php at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D176)."
     },
     "alt_s": {
      "type": "unknown",
@@ -2141,7 +2596,7 @@
       "y",
       "lev"
      ],
-     "description": "alt at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+     "description": "alt at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D176)."
     },
     "ww_s": {
      "type": "unknown",
@@ -2151,7 +2606,7 @@
       "y",
       "lev_nodes"
      ],
-     "description": "ww at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D174)."
+     "description": "ww at the stage predictor y*: held over the RK stage by the run config (split_explicit hold, D176)."
     },
     "c2a_s": {
      "type": "unknown",
@@ -2251,7 +2706,7 @@
       "y",
       "lev"
      ],
-     "description": "p'' as the divergence damping reads it: p'' itself, which the run config's split_explicit lag (D175) turns into its value at the start of the previous substep (WRF pm1)."
+     "description": "p'' as the divergence damping reads it: p'' itself, which the run config's split_explicit lag (D177) turns into its value at the start of the previous substep (WRF pm1)."
     },
     "mudf_in": {
      "type": "parameter",
@@ -2270,7 +2725,7 @@
       "x",
       "y"
      ],
-     "description": "The column-mass tendency as the external-mode filter reads it: the current one, which the run config's split_explicit carry (D175) turns into its value at the end of the step's previous substep, carried across RK stages and 0 in the step's first substep (WRF mudf)."
+     "description": "The column-mass tendency as the external-mode filter reads it: the current one, which the run config's split_explicit carry (D177) turns into its value at the end of the step's previous substep, carried across RK stages and 0 in the step's first substep (WRF mudf)."
     }
    },
    "equations": [
