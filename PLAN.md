@@ -2356,15 +2356,38 @@ SW → RRTM LW → Noah → Tiedtke → GWDO):
       coordinate metric — becomes EarthSciDiscretizations grid + rule files
       (`grids/wrf_arw_c/`), imported by EqWeather at the coupling edge.
     - The *time integration* (RK3 with acoustic sub-stepping) is the solver's
-      job and is not written in `.esm`; the runner picks the integrator. This
-      is why 3-D agreement is statistical (domain-mean profiles, precipitation
-      totals, front position), not bitwise. The SCM comparison has no
-      dynamics and is where tight agreement is required.
+      job and is not written in `.esm`; the runner picks the integrator.
+      (Revised 2026-12-04: EarthSciIntegrator's `split_explicit` node now
+      reproduces WRF's RK3 acoustic sub-stepping, so idealized dry and
+      moist 3-D runs agree with WRF to round-off over ten steps once WRF's
+      FORTRAN_BUGS N130 column-mass inconsistency is patched, and to within
+      4e-5 without it. Long 3-D runs will still diverge chaotically,
+      so for those the comparison stays statistical: domain-mean profiles,
+      precipitation totals, front position.)
     `../simpleclimate.esm` (Held-Suarez, hydrostatic primitive equations on
     latlon3d with PPM rules) is the working precedent for "PDEs in
     EarthSciModels, numerics in EarthSciDiscretizations", but its equations
     are not WRF's, so it is reused only as a pattern, not as EqWeather's
     dynamics.
+
+    **Dry 3-D ARW run cost (2026-12-02, updated 2026-12-04).** On the
+    open-boundary `split_qss_open_full_stage1` case (10 × 9 columns, 8
+    levels, ten 12 s steps), the baseline spent 96.4% of its sampled CPU
+    time in matrix factorization. Horizontal wind is fixed during the
+    implicit acoustic update, so its 2,430 unknowns form 90 independent
+    27 × 27 systems. A local EarthSciIntegrator branch (`88f164b`,
+    `perf/split-column-blocks`) detected the blocks from the planned
+    Jacobian entries and used its pivoted block LU. Running a saved plan
+    went from 332 s (`29b846a`, esm 0.17.0) to 9.25 s, of which 8.6 s was
+    loading the plan and 0.4 s integrating, with all six state fields at
+    all eleven output times byte-identical. Timings, profile and patch are
+    in `../../data/eqwefic/arw_split_perf_20261202/`. The block
+    factorization reached EarthSciIntegrator `main` through #134 (which absorbed #119), and
+    `./esm` built from mains on 2026-12-04 (esm 0.18.0, EarthSciAST
+    `b90106273`, EarthSciIntegrator `ae7e40cf3`) plans this case in 6.7 s
+    and runs it in 0.98 s, again byte-identical
+    (`../../data/eqwefic/esm_binary_cmp_20261204/`). Scaling toward
+    realistic grids (20³, 40³) is being measured separately.
 3.2 **EqAtmChem.esm**: EqWeather + emissions + RADM2 + deposition +
     photolysis, compared with a WRF-Chem `chem_opt=1` SCM-like run.
     - **2026-11-14, first step on the chem_opt = 170 column**: `couplings/eqatmchem_scm.esm`
