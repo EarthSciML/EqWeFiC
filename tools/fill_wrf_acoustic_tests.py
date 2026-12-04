@@ -419,8 +419,11 @@ def load_tendf(run, call):
     return load(run, 'tendf3d', call)
 
 
-def split_test(case, stage, moist=False):
-    """moist: the moist documents (couplings/eqweather_moist_ideal_split_open.esm), whose host takes cqu, cqv and
+def split_test(case, stage, moist=False, t_forcing=None):
+    """stage: the ss_prep dump call, 3 per step (1-3 are the RK stages of step 1).
+    t_forcing: a part of WRF's t_tend the document does not carry (the WSM6 document's h_diabatic feedback), taken out
+    of the expected sum.
+    moist: the moist documents (couplings/eqweather_moist_ideal_split_open.esm), whose host takes cqu, cqv and
     cqw from the moisture coefficients of the predictor's qv: no cq overrides, and the coupled qv as a state."""
     run, opn, cdesc = SPLIT_CASES[case]
     Q = load(run, 'ss_prep', stage)
@@ -462,18 +465,18 @@ def split_test(case, stage, moist=False):
     if case.endswith(RAY_ON):
         # rk_addtend_dry added the stage-1 Rayleigh terms (tendf3d call 1) to every stage's tendency: take them out of
         # WRF's sums, and at stage 1, where the frozen terms were evaluated at this very state, check them too
-        T = load_tendf(run, 1)
+        T = load_tendf(run, (stage - 1) // 3 + 1)  # the frozen terms of the stage's own step
         msfuy, msfvx, msfty = Q('msfuy'), Q('msfvx'), Q('msfty')
         dU, dV, dW = T('ray_u') / msfuy[:, None, :], T('ray_v') / msfvx[:, None, :], T('ray_w') / msfty[:, None, :]
         ru, rv, rw, tt = ru - dU, rv - dV, rw - dW, tt - T('ray_t') / msfty[:, None, :]
-        if stage == 1:
+        if (stage - 1) % 3 == 0:
             ray = [check('Ray', 'dU_ray', 'xs,y,l', dU, 0.0), check('Ray', 'dV_ray', 'x,ys,l', dV, 0.0),
                    check('Ray', 'dW_ray', 'x,y,ln', dW, 0.0), check('Ray', 'dTh_ray', 'x,y,l', T('ray_t'), 0.0)]
     dif = []
     if case.endswith(DIFF_ON):
         # the same for the diff_opt 1 diffusion: hdiff_* + vdiff_* of step 1, divided by the map factor as
         # rk_addtend_dry adds them; the component reads t_init, the K fields and kvdif, which the host carries
-        T = load_tendf(run, 1)
+        T = load_tendf(run, (stage - 1) // 3 + 1)  # the frozen terms of the stage's own step
         msfuy, msfvx, msfty = Q('msfuy'), Q('msfvx'), Q('msfty')
         sz = {k: float(np.abs(a).max()) for k, a in (('u', ru), ('v', rv), ('w', rw), ('t', tt))}
         dU = (T('hdiff_u') + T('vdiff_u')) / msfuy[:, None, :]
@@ -483,9 +486,11 @@ def split_test(case, stage, moist=False):
         ru, rv, rw, tt = ru - dU, rv - dV, rw - dW, tt - dT / msfty[:, None, :]
         ov.update({f'{H}.{k}': jl(T(k)) for k in ['t_init', 'xkmhd', 'xkhh']})
         ov[f'{H}.kvdif'] = float(T('kvdif'))
-        if stage == 1:
+        if (stage - 1) % 3 == 0:
             dif = [check('Diff', 'dU_diff', 'xs,y,l', dU, sz['u']), check('Diff', 'dV_diff', 'x,ys,l', dV, sz['v']),
                    check('Diff', 'dW_diff', 'x,y,ln', dW, sz['w']), check('Diff', 'dTh_diff', 'x,y,l', dT, sz['t'])]
+    if t_forcing is not None:
+        tt = tt - t_forcing
     # em_hill2d_x is uniform in y, and v stays 0 unless the diffusion's open-y edge rows (which diff_opt 1 leaves
     # undiffused) make the rows differ: then rv_tend is a small difference of y pressure-gradient terms of the size of
     # ru_tend's, and is resolved only to round-off of those (bound 1e-9 max|ru_tend|)
@@ -504,7 +509,7 @@ def split_test(case, stage, moist=False):
     alone = '' if case.endswith(RAY_ON + DIFF_ON) else ' (no diffusion in this run, so they are rk_tendency\'s alone)'
     return {'id': tid,
             'description': (f'Reference: WRF 4.8 r8 build ({build}), {cdesc}; the \'ss_prep\' dump of RK '
-                            f'stage {stage} of step 1. Initial state: the stage predictor y* (u_save, v_save, w_save, '
+                            f'stage {(stage - 1) % 3 + 1} of step {(stage - 1) // 3 + 1}. Initial state: the stage predictor y* (u_save, v_save, w_save, '
                             f't_save, ph_save, mu_save) coupled with the predictor\'s column masses (muu, muv, mut) into '
                             f'U, V, W, Theta, phi\', mu\'; expected: the stage\'s large-step tendencies ru_tend, rv_tend, '
                             f'rw_tend, t_tend and ph_tend, which WRF adds in every acoustic substep{alone}. This tests the diagnosis of u, v, w, theta\', the '
