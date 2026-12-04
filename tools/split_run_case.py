@@ -18,7 +18,8 @@ The tool also enforces the two things a run config must agree with in the model 
     in its `carry` (EarthSciIntegrator D175); without them the damping is silently 0 and the filter its continuous
     limit, so the tool refuses such a case.
 
---set overrides a scalar host parameter after the test (e.g. --set smdiv=0); --end sets the run config's end time.
+--set overrides a scalar host parameter after the test (e.g. --set smdiv=0); --end sets the run config's end time and
+--dt its step (the WRF run's time_step).
 """
 import argparse, json, os, shutil, sys
 
@@ -34,6 +35,7 @@ def main():
     ap.add_argument('case')
     ap.add_argument('--set', action='append', default=[], metavar='NAME=VALUE')
     ap.add_argument('--end', type=float)
+    ap.add_argument('--dt', type=float, help='the run config\'s step (the WRF run\'s time_step), before the dts check')
     a = ap.parse_args()
 
     repo = os.path.dirname(os.path.dirname(os.path.abspath(a.coupling)))
@@ -72,7 +74,10 @@ def main():
         host[name]['default'] = float(v)
 
     rc = json.load(open(a.run_config))
-    node = rc['schedule']['split_explicit']
+    if a.dt is not None:
+        rc['step']['dt'] = a.dt
+    sched = rc['schedule']  # the split_explicit node, alone or inside a sequence (between the terrain maps)
+    node = [n for n in sched.get('sequence', [sched]) if 'split_explicit' in n][0]['split_explicit']
     dts = float(rc['step']['dt']) / int(node['substeps'])
     if abs(host['dts']['default'] - dts) > 1e-12 * dts:
         sys.exit(f'the test\'s dts {host["dts"]["default"]} s is not the run config\'s step over its substeps '

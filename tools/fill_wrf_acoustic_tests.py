@@ -44,7 +44,17 @@ CASES = {
                         'acoustic damping smdiv 0.1 and emdiv 0.01 (and diff_opt 2, damp_opt 2, which enter only the slow '
                         'tendencies)'),
     'qss_open_em': ('qss_open', 'open', 'open', 'em_quarter_ss dry as qss_periodic_em but with open x and y'),
+    'hill2d': ('hill2d_nd', 'open', 'open',
+               'em_hill2d_x (ideal_case 1: 10 m/s over a bell-shaped ridge, ht = 100 m/(1 + ((i - icm)/5)^2), 50 to 100 m '
+               'over the domain; the 2-D case run with NY 9 identical rows) with open x AND y, hybrid_opt 2 (c1h up to '
+               '1.49 near the ground), NX 10, NY 9, NLEV 8, dx 2 km, dt 20 s, diff_opt 0, damp_opt 0, WRF\'s default '
+               'acoustic damping smdiv 0.1, emdiv 0.01'),
+    'hill3d': ('hill3d_nd', 'open', 'open',
+               'em_quarter_ss made dry over an isolated 3-D bell-shaped hill (ideal.exe with ESM_IDEAL_HILL=500: ht = '
+               '500 m/(1 + r^2/(2 dx)^2)^1.5, 10 to 500 m), hybrid_opt 2 (c1h up to 1.6 near the ground), open x and y, '
+               'NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 0, damp_opt 0, smdiv 0.1, emdiv 0.01'),
 }
+TERRAIN = ('hill2d', 'hill3d')  # runs of code/.build-cache/wrf-r8-terrain (ctessum-claude/WRF cf092a53)
 # substep -> (step, stage, iteration) for time_step_sound 6: 1 + 3 + 6 substeps a step
 SUB = {}
 n = 0
@@ -146,14 +156,26 @@ def momentum(run, call):
     S, Q = dumps(run, call)
     m = 'WRFHorizontalPressureGradient'
     dts = float(S('dts_rk'))
-    assert float(Q('emdiv')) == 0.0, run
+    emdiv = float(Q('emdiv'))
+    em_u = em_v = 0.0
+    if emdiv:  # the terrain runs: take advance_uv's external-mode filter line out (see filter_em)
+        mudf = S('in_mudf')
+        em_u = (Q('c1h')[None, :, None] * (-emdiv / float(Q('rdx')) * face_diff(mudf, False) / Q('msfuy'))[:, None, :]
+                / dts)
+        em_v = (Q('c1h')[None, :, None] * (-emdiv / float(Q('rdy')) * face_diff(mudf.T, False).T
+                                          * Q('msfvx_inv'))[:, None, :] / dts)
+        assert [c for c in CASES.values() if c[0] == run][0][1] == 'open', run
     ov = {f'{m}.ph': jl(S('in_ph')), f'{m}.p': jl(S('in_p')), f'{m}.al': jl(S('in_al')), f'{m}.mu': jl(S('in_mu'))}
     ov.update({f'{m}.{k}': jl(Q(k)) for k in ['php', 'alt', 'pb', 'muu', 'muv', 'cqu', 'cqv', 'c1h', 'c2h', 'fnm',
                                               'fnp', 'rdnw', 'msfux', 'msfuy', 'msfvx', 'msfvy']})
     ov.update({f'{m}.{k}': float(Q(k)) for k in ['rdx', 'rdy', 'cf1', 'cf2', 'cf3']})
-    asserts = [check(m, 'pg_u', 'xs,y,l', (S('uv_u') - S('in_u')) / dts - Q('ru_tend'), float(np.abs(Q('ru_tend')).max())),
-               check(m, 'pg_v', 'x,ys,l', (S('uv_v') - S('in_v')) / dts - Q('rv_tend'), float(np.abs(Q('rv_tend')).max()))]
-    what = ('advance_uv with emdiv 0: the small-step ph, p (damped), al and mu it reads (in_*) and the stage\'s php, '
+    asserts = [check(m, 'pg_u', 'xs,y,l', (S('uv_u') - S('in_u')) / dts - Q('ru_tend') - em_u,
+                     float(np.abs(Q('ru_tend')).max())),
+               check(m, 'pg_v', 'x,ys,l', (S('uv_v') - S('in_v')) / dts - Q('rv_tend') - em_v,
+                     float(np.abs(Q('rv_tend')).max()))]
+    what = ('advance_uv' + (' with emdiv 0' if not emdiv else
+                            ' with its external-mode filter increment c1h mudf_xy/dts (emdiv %g) taken out of the '
+                            'expected force (the line filter_em checks against WRF\'s own increment)' % emdiv) + ': the small-step ph, p (damped), al and mu it reads (in_*) and the stage\'s php, '
             'alt, pb and muu/muv; expected (uv_u - in_u)/dts - ru_tend, and the same for v. advance_uv\'s force is '
             'exactly this component evaluated on the small-step perturbations with the predictor\'s coefficients')
     return ov, asserts, what
@@ -188,8 +210,9 @@ def filter_em(run, call):
     periodic = [c for c in CASES.values() if c[0] == run][0][1] == 'periodic'
     c1h = np.asarray(Q('c1h'))
     mudf = S('in_mudf')
-    off = [v for k, v in EM_OFF.items() if CASES[k][0] == run][0]
+    off = [v for k, v in EM_OFF.items() if CASES[k][0] == run]
     if call == 2:
+        off = off[0]
         # WRF's own increment: u (and v) after advance_uv, less the same from the emdiv = 0 run
         O = load(off, 'small_step', call)
         assert np.array_equal(O('in_mudf'), mudf) and np.array_equal(O('in_u'), S('in_u')), (run, off)
@@ -242,13 +265,14 @@ def mass(run, call):
 
 
 COMPONENTS = {
-    'acoustic_pressure.esm': ('WRFAcousticPressure', pressure, 'ac_prho', ['grav2d_nodamp', 'grav2d', 'qss_periodic', 'qss_open']),
-    'acoustic_theta.esm': ('WRFAcousticTheta', theta, 'ac_theta', ['grav2d_nodamp', 'qss_periodic', 'qss_open']),
-    'acoustic_vertical.esm': ('WRFAcousticVertical', vertical, 'ac_w', ['grav2d_nodamp', 'qss_periodic', 'qss_open']),
-    'horizontal_pressure_gradient.esm': ('WRFHorizontalPressureGradient', momentum, 'ac_uv', ['grav2d_nodamp', 'qss_periodic', 'qss_open']),
-    'vertical_mass_flux.esm': ('WRFVerticalMassFlux', mass, 'ac_mu', ['grav2d_nodamp', 'qss_periodic', 'qss_open']),
-    'external_mode_filter.esm': ('WRFExternalModeFilter', filter_em, 'ac_em', ['grav2d', 'qss_periodic_em', 'qss_open_em'], EM_CALLS),
+    'acoustic_pressure.esm': ('WRFAcousticPressure', pressure, 'ac_prho', ['grav2d_nodamp', 'grav2d', 'qss_periodic', 'qss_open'] + list(TERRAIN)),
+    'acoustic_theta.esm': ('WRFAcousticTheta', theta, 'ac_theta', ['grav2d_nodamp', 'qss_periodic', 'qss_open'] + list(TERRAIN)),
+    'acoustic_vertical.esm': ('WRFAcousticVertical', vertical, 'ac_w', ['grav2d_nodamp', 'qss_periodic', 'qss_open'] + list(TERRAIN)),
+    'horizontal_pressure_gradient.esm': ('WRFHorizontalPressureGradient', momentum, 'ac_uv', ['grav2d_nodamp', 'qss_periodic', 'qss_open'] + list(TERRAIN)),
+    'vertical_mass_flux.esm': ('WRFVerticalMassFlux', mass, 'ac_mu', ['grav2d_nodamp', 'qss_periodic', 'qss_open'] + list(TERRAIN)),
+    'external_mode_filter.esm': ('WRFExternalModeFilter', filter_em, 'ac_em', ['grav2d', 'qss_periodic_em', 'qss_open_em'] + list(TERRAIN), EM_CALLS),
 }
+ONLY_CASES = os.environ.get('FILL_CASES', '').split(',') if os.environ.get('FILL_CASES') else None
 
 
 def main(only=None):
@@ -259,14 +283,20 @@ def main(only=None):
         doc = json.load(open(path))
         tests = {t['id']: t for t in doc['models'][model].get('tests', [])}
         for case in cases:
+            if ONLY_CASES and case not in ONLY_CASES:
+                continue
             run, bx, by, cdesc = CASES[case]
             for call in (calls[0] if calls else CALLS):
+                if case in TERRAIN and calls and call == 2:
+                    continue  # filter_em's call-2 check needs an emdiv = 0 twin run, which the terrain set lacks
                 ov, asserts, what = fn(run, call)
                 tid = f'{prefix}_{case}_ss{call}'
                 tests[tid] = {
                     'id': tid,
-                    'description': (f'Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-smallstep, '
-                                    f'ctessum-claude/WRF earthsciml-instrumented 67de9ffb), {cdesc}; {where(call)}; '
+                    'description': (f'Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; '
+                                    + ('code/.build-cache/wrf-r8-terrain, ctessum-claude/WRF cf092a53' if case in TERRAIN else
+                                       'code/.build-cache/wrf-r8-smallstep, ctessum-claude/WRF earthsciml-instrumented 67de9ffb')
+                                    + f'), {cdesc}; {where(call)}; '
                                     f'{what}. Lateral rules injected: grids/wrf_arw_c {bx} along x, {by} along y. Every '
                                     f'map factor is 1. Each assertion is the Linf error over the whole field, bounded by '
                                     f'{REL:g} times the largest |WRF value| of that field. Filled by '
@@ -305,7 +335,21 @@ SPLIT_CASES = {  # test-id stem: (run, open flag, case description)
     'qss_open_ray': ('qss_open_ray', 1.0, 'em_quarter_ss made dry with open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 0, damp_opt 2 (dampcoef 0.003 1/s, zdamp 5 km), smdiv 0, emdiv 0'),
     'qss_open_diff1': ('qss_open_diff1', 1.0, 'em_quarter_ss made dry with open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 1, km_opt 1 (khdif = kvdif = 500 m2/s), bl_pbl_physics 0, damp_opt 0, smdiv 0, emdiv 0'),
     'qss_open_full': ('qss_open_full', 1.0, 'em_quarter_ss made dry with open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 1, km_opt 1 (khdif = kvdif = 500 m2/s), bl_pbl_physics 0, damp_opt 2 (dampcoef 0.003 1/s, zdamp 5 km), smdiv 0.1, emdiv 0.01 (WRF\'s defaults)'),
+    'hill2d_nd': ('hill2d_nd', 1.0, CASES['hill2d'][3].replace(', WRF\'s default acoustic damping', ', with WRF\'s default acoustic damping')),
+    'hill3d_nd': ('hill3d_nd', 1.0, CASES['hill3d'][3]),
+    'hill2d_full': ('hill2d_full', 1.0, CASES['hill2d'][3].replace('diff_opt 0, damp_opt 0', 'ztop 30 km, diff_opt 1, km_opt 1 (khdif = kvdif = 500 m2/s), bl_pbl_physics 0, damp_opt 2 (dampcoef 0.003 1/s, zdamp 10 km)')),
+    'hill3d_full': ('hill3d_full', 1.0, CASES['hill3d'][3].replace('diff_opt 0, damp_opt 0', 'diff_opt 1, km_opt 1 (khdif = kvdif = 500 m2/s), bl_pbl_physics 0, damp_opt 2 (dampcoef 0.003 1/s, zdamp 5 km)')),
 }
+SPLIT_TERRAIN = ('hill2d_nd', 'hill3d_nd', 'hill2d_full', 'hill3d_full')
+HILL2DDESC = (' em_hill2d_x is uniform in y, and v moves only where the diffusion\'s open-y edge rows (left undiffused by '
+              'diff_opt 1) make the rows differ, so rv_tend is a small difference of y pressure-gradient terms of the '
+              'size of ru_tend\'s; its bound is 1e-9 max|ru_tend|.')
+TERRAINDESC = (' TERRAIN: the host\'s ht is WRF\'s, and the initial condition of the ground offset wsd is W*(1) - W_sfc(U*, '
+               'V*) at the predictor (terrain_lower_boundary.esm\'s formula applied in the filler to the predictor\'s '
+               'coupled momenta, checked bit-exact against WRF\'s set_w_surface and advance_w in that component\'s own '
+               'tests), so the host\'s W_eff reproduces WRF\'s ground W at y*. The Rayleigh sounding u_base, v_base, '
+               't_base, z_base is the run\'s own (the \'tendf3d\' dump), since over terrain the first column of the '
+               'state is not the sounding.')
 DIFFDESC = (' WRF\'s tendencies here also hold the diff_opt 1 diffusion, evaluated once per step at RK stage 1 '
             '(rk_tendency\'s forward step) and added to every stage by rk_addtend_dry; it is taken out of the expected '
             'sums using the run\'s \'tendf3d\' dump of step 1 (hdiff_* + vdiff_*; ctessum-claude/WRF 380e4cf8, '
@@ -319,15 +363,21 @@ RAYDESC = (' WRF\'s tendencies here also hold the damp_opt 2 Rayleigh terms, eva
            'component\'s tendencies of U, V, W and Theta are asserted against them.')
 SPLIT_FILE = {'grav2d_nodamp': 'eqweather_dry_ideal_split.esm', 'qss_open': 'eqweather_dry_ideal_split_open.esm',
               'qss_open_ray': 'eqweather_dry_ideal_split_open.esm', 'qss_open_diff1': 'eqweather_dry_ideal_split_open.esm',
-              'qss_open_full': 'eqweather_dry_ideal_split_open.esm'}
+              'qss_open_full': 'eqweather_dry_ideal_split_open.esm',
+              **{c: 'eqweather_dry_ideal_split_open.esm' for c in SPLIT_TERRAIN}}
 RAY_ON = ('_ray', '_full')  # cases whose run has damp_opt 2
 DIFF_ON = ('_diff1', '_full')  # cases whose run has diff_opt 1
 
 
 def base_sounding(run):
     """WRF's u_base, v_base, t_base, z_base (module_initialize_ideal.F: the first column of the initial state, z the
-    layer-mean height), from the stage-1 'ss_prep' dump's time-n state; and dampcoef, zdamp from the namelist."""
+    layer-mean height), from the stage-1 'ss_prep' dump's time-n state; and dampcoef, zdamp from the namelist. Over
+    terrain the first column is not the sounding: there they are read from the run's 'tendf3d' dump."""
     Q = load(run, 'ss_prep', 1)
+    if run in SPLIT_TERRAIN:
+        T = load_tendf(run, 1)
+        return {'u_base': T('u_base'), 'v_base': T('v_base'), 't_base': T('t_base'), 'z_base': T('z_base'),
+                'dampcoef': float(T('dampcoef')) if run.endswith('_full') else 0.0, 'zdamp': float(T('zdamp'))}
     phi = Q('phb')[0, :, 0] + Q('ph_1')[0, :, 0]
     nml = open(f'{DATA}/runs/{run}/namelist.input').read()
     import re
@@ -346,6 +396,23 @@ def acoustic_namelist(run):
     nml = open(f'{DATA}/runs/{run}/namelist.input').read()
     num = lambda k: float(re.search(rf'^\s*{k}\s*=\s*([-0-9.eE]+)', nml, re.M).group(1))
     return {'smdiv': num('smdiv'), 'emdiv': num('emdiv'), 'dts': num('time_step') / num('time_step_sound')}
+
+
+def w_sfc_kinematic(Q, U, V):
+    """WRF's kinematic ground value of the momenta U (NX+1, k, NY), V (NX, k, NY+1) on OPEN x and y: msftx/2 rdx sum
+    over the two u faces of (ht(i) - ht(i-1)) times the cf1..cf3 extrapolation of U to the ground, 0 at an edge face,
+    and the same along y (set_w_surface; advance_w's W''(1)). Only for the terrain split tests' wsd."""
+    cf = (Q('cf1'), Q('cf2'), Q('cf3'))
+    ht = Q('ht')
+    ug = cf[0] * U[:, 0, :] + cf[1] * U[:, 1, :] + cf[2] * U[:, 2, :]
+    vg = cf[0] * V[:, 0, :] + cf[1] * V[:, 1, :] + cf[2] * V[:, 2, :]
+    nx, ny = ht.shape
+    dx = np.zeros((nx + 1, ny))
+    dx[1:nx] = ht[1:] - ht[:-1]
+    dy = np.zeros((nx, ny + 1))
+    dy[:, 1:ny] = ht[:, 1:] - ht[:, :-1]
+    return (Q('msftx') * 0.5 * float(Q('rdx')) * (dx[1:] * ug[1:] + dx[:-1] * ug[:-1])
+            + Q('msfty') * 0.5 * float(Q('rdy')) * (dy[:, 1:] * vg[:, 1:] + dy[:, :-1] * vg[:, :-1]))
 
 
 def load_tendf(run, call):
@@ -377,6 +444,10 @@ def split_test(case, stage):
     ov.update({f'{H}.{k}': v for k, v in acoustic_namelist(run).items()})
     if opn:  # the open cases set the Rayleigh sounding; the periodic em_grav2d_x tests leave Ray at its defaults (off)
         ov.update({f'{H}.{k}': (v.tolist() if hasattr(v, 'tolist') else v) for k, v in base_sounding(run).items()})
+    if case in SPLIT_TERRAIN:
+        st = split_state(Q)
+        ov[f'{H}.ht'] = jl(Q('ht'))
+        ic[f'{H}.wsd'] = jl(st['W'][:, 0, :] - w_sfc_kinematic(Q, st['U'], st['V']))
     hyd = float(Q('g')) * float(np.abs(Q('mut')).max())  # size of the hydrostatic terms that cancel in rw_tend
     c1f, c2f, msfty, mut = Q('c1f'), Q('c2f'), Q('msfty'), Q('mut')
     ru, rv, rw, tt = Q('ru_tend'), Q('rv_tend'), Q('rw_tend'), Q('t_tend')
@@ -408,14 +479,22 @@ def split_test(case, stage):
         if stage == 1:
             dif = [check('Diff', 'dU_diff', 'xs,y,l', dU, sz['u']), check('Diff', 'dV_diff', 'x,ys,l', dV, sz['v']),
                    check('Diff', 'dW_diff', 'x,y,ln', dW, sz['w']), check('Diff', 'dTh_diff', 'x,y,l', dT, sz['t'])]
-    asserts = [check(H, 'ru_tend_dyn', 'xs,y,l', ru, 0.0), check(H, 'rv_tend_dyn', 'x,ys,l', rv, 0.0),
+    # em_hill2d_x is uniform in y, and v stays 0 unless the diffusion's open-y edge rows (which diff_opt 1 leaves
+    # undiffused) make the rows differ: then rv_tend is a small difference of y pressure-gradient terms of the size of
+    # ru_tend's, and is resolved only to round-off of those (bound 1e-9 max|ru_tend|)
+    rv_floor = float(np.abs(ru).max()) if case.startswith('hill2d') else 0.0
+    asserts = [check(H, 'ru_tend_dyn', 'xs,y,l', ru, 0.0), check(H, 'rv_tend_dyn', 'x,ys,l', rv, rv_floor),
                check(H, 'rw_tend_dyn', 'x,y,ln', rw, hyd), check(H, 't_tend_dyn', 'x,y,l', tt, 0.0),
                check(H, 'ph_tend_dyn', 'x,y,ln', Q('ph_tend'), 0.0)] + ray + dif
     tid = f'split_{case}_stage{stage}'
     tendf_run = case.endswith(RAY_ON + DIFF_ON)
-    build = ('code/.build-cache/wrf-r8-tendf, ctessum-claude/WRF earthsciml-instrumented 380e4cf8' if tendf_run else
+    if case in SPLIT_TERRAIN:
+        tendf_run = True  # the terrain runs are of the tendf build (alone is then decided by the diffusion below)
+    build = ('code/.build-cache/wrf-r8-terrain, ctessum-claude/WRF earthsciml-instrumented cf092a53 (380e4cf8 plus '
+             'the ESM_IDEAL_HILL initialisation)' if case in SPLIT_TERRAIN else
+             'code/.build-cache/wrf-r8-tendf, ctessum-claude/WRF earthsciml-instrumented 380e4cf8' if tendf_run else
              'code/.build-cache/wrf-r8-smallstep, ctessum-claude/WRF earthsciml-instrumented 67de9ffb')
-    alone = '' if tendf_run else ' (no diffusion in this run, so they are rk_tendency\'s alone)'
+    alone = '' if case.endswith(RAY_ON + DIFF_ON) else ' (no diffusion in this run, so they are rk_tendency\'s alone)'
     return {'id': tid,
             'description': (f'Reference: WRF 4.8 r8 build ({build}), {cdesc}; the \'ss_prep\' dump of RK '
                             f'stage {stage} of step 1. Initial state: the stage predictor y* (u_save, v_save, w_save, '
@@ -424,7 +503,7 @@ def split_test(case, stage):
                             f'rw_tend, t_tend and ph_tend, which WRF adds in every acoustic substep{alone}. This tests the diagnosis of u, v, w, theta\', the '
                             f'column masses and the mass fluxes from the prognostic state against the arrays WRF itself '
                             f'computed.{RAYDESC if case.endswith(RAY_ON) else ""}{DIFFDESC if case.endswith(DIFF_ON) else ""} rw_tend is hydrostatically balanced to ~1e-9 of terms of size g mu_t, so its bound '
-                            f'is 1e-9 g max|mu_t| ({1e-9 * hyd:.3g}). The acoustic parts are 0 at y = y*. Filled by '
+                            f'is 1e-9 g max|mu_t| ({1e-9 * hyd:.3g}). The acoustic parts are 0 at y = y*.{TERRAINDESC if case in SPLIT_TERRAIN else ""}{HILL2DDESC if case.startswith("hill2d") else ""} Filled by '
                             f'tools/fill_wrf_acoustic_tests.py.'),
             'time_span': {'start': 0.0, 'end': 0.0},
             'initial_conditions': ic, 'parameter_overrides': ov, 'assertions': asserts}
@@ -452,5 +531,7 @@ if __name__ == '__main__':
         main_split()
     elif sys.argv[2:] == ['split_open']:
         main_split(('qss_open', 'qss_open_ray', 'qss_open_diff1', 'qss_open_full'))
+    elif sys.argv[2:] == ['split_terrain']:
+        main_split(SPLIT_TERRAIN)
     else:
         main(sys.argv[2:] or None)

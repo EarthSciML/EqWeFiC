@@ -40,7 +40,19 @@ CASES = {  # id stem: (run, x family, y family, description)
     'qss_xper_diff1': ('qss_xper_diff1', 'periodic', 'open',
                        'em_quarter_ss made dry with periodic x and open y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 1, '
                        'km_opt 1 (khdif = kvdif = 500 m2/s), bl_pbl_physics 0, damp_opt 0'),
+    'hill2d_full': ('hill2d_full', 'open', 'open',
+                    'em_hill2d_x (10 m/s over a bell-shaped ridge, ht = 100 m/(1 + ((i - icm)/5)^2), 50 to 100 m; the 2-D '
+                    'case run with NY 9 identical rows) with open x AND y, hybrid_opt 2, NX 10, NY 9, NLEV 8, dx 2 km, '
+                    'dt 20 s, ztop 30 km, damp_opt 2 (dampcoef 0.003 1/s, zdamp 10 km), diff_opt 1, km_opt 1 (khdif = '
+                    'kvdif = 500 m2/s)'),
+    'hill3d_full': ('hill3d_full', 'open', 'open',
+                    'em_quarter_ss made dry over an isolated 3-D bell-shaped hill (ESM_IDEAL_HILL=500: ht = 500 m/(1 + '
+                    'r^2/(2 dx)^2)^1.5, 10 to 500 m), hybrid_opt 2, open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, '
+                    'damp_opt 2 (dampcoef 0.003 1/s, zdamp 5 km), diff_opt 1, km_opt 1 (khdif = kvdif = 500 m2/s)'),
 }
+TERRAIN_BUILD = ('WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-terrain, ctessum-claude/WRF '
+                 'earthsciml-instrumented 380e4cf8 plus the ESM_IDEAL_HILL initialisation, cf092a53)')
+ONLY_CASES = os.environ.get('FILL_CASES', '').split(',') if os.environ.get('FILL_CASES') else None
 CALLS = [1, 5, 10]  # big steps 1, 5 and 10 (the tendf3d dump is written once per big step)
 
 
@@ -116,13 +128,22 @@ def diffusion_rules(bx, by):
     return [r + f'wrf_diff_y_u_{by}', r + f'wrf_diff_x_v_{bx}', r + f'wrf_diff_x_w_{bx}', r + f'wrf_diff_y_w_{by}',
             r + 'wrf_div_y_u', r + 'wrf_div_x_v', r + 'wrf_div_x_w', r + 'wrf_div_y_w', r + 'wrf_diff_lev_u',
             r + 'wrf_diff_lev_v', r + 'wrf_diff_lev_nodes_u', r + 'wrf_diff_lev_nodes_v', s + 'wrf_mid_lev_mass',
-            s + f'wrf_avg_y_u_2d_{by}', s + f'wrf_avg_x_v_2d_{bx}', s + f'wrf_interior_x_{bx}',
-            s + f'wrf_interior_y_{by}']
+            s + f'wrf_avg_y_u_2d_{by}', s + f'wrf_avg_x_v_2d_{bx}'] + interior('x', bx) + interior('y', by)
 
 
-COMPONENTS = {'rayleigh_damping.esm': ('WRFRayleighDamping', rayleigh, 'ray', ['qss_open_ray', 'qss_periodic_ray']),
+def interior(ax, bc):
+    """wrf_interior_{x,y}: the periodic twin is one file; the open one is four overloads scoped by operand shape
+    (mass, u, v, w; ESD PR #80 review), all of which an open-boundary consumer imports."""
+    s = 'stencils/'
+    if bc == 'periodic':
+        return [s + f'wrf_interior_{ax}_periodic']
+    return [s + f'wrf_interior_{ax}{t}_open' for t in ('', '_u', '_v', '_w')]
+
+
+COMPONENTS = {'rayleigh_damping.esm': ('WRFRayleighDamping', rayleigh, 'ray', ['qss_open_ray', 'qss_periodic_ray', 'hill2d_full', 'hill3d_full']),
               'constant_k_diffusion.esm': ('WRFConstantKDiffusion', diffusion, 'diff1',
-                                           ['qss_open_diff1', 'qss_periodic_diff1', 'qss_xper_diff1'])}
+                                           ['qss_open_diff1', 'qss_periodic_diff1', 'qss_xper_diff1', 'hill2d_full',
+                                            'hill3d_full'])}
 EXTRA_RULES = {'constant_k_diffusion.esm': diffusion_rules}
 
 
@@ -135,13 +156,15 @@ def main(only=None):
         m = doc['models'][model]
         tests = {t['id']: t for t in m.get('tests', [])}
         for case in cases:
+            if ONLY_CASES and case not in ONLY_CASES:
+                continue
             run, bx, by, cdesc = CASES[case]
             for call in CALLS:
                 ov, asserts, what = fn(run, call)
                 tid = f'{prefix}_{case}_step{call}'
                 tests[tid] = {
                     'id': tid,
-                    'description': (f'Reference: {BUILD}, {cdesc}; the \'tendf3d\' dump of big step {call} (rk_tendency\'s '
+                    'description': (f'Reference: {TERRAIN_BUILD if case.startswith("hill") else BUILD}, {cdesc}; the \'tendf3d\' dump of big step {call} (rk_tendency\'s '
                                     f'forward step, RK stage 1): {what}. Inputs: the time-n state and coefficients '
                                     f'the routine read. Lateral rules injected: grids/wrf_arw_c {bx} along x, {by} '
                                     f'along y. Every map factor is 1. Each assertion is the Linf error over the whole '
