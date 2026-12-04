@@ -2,7 +2,7 @@
  "esm": "2.4.0",
  "metadata": {
   "name": "WRFMicrophysicsUpdate",
-  "description": "The once-per-step part of WRF's microphysics in the 3-D split run (solve_em after the RK loop: moist_physics_prep_em, microphysics_driver, moist_physics_finish_em; and the h_diabatic bookkeeping of rk_addtend_dry and small_step_finish). It holds the quantities the run config's maps assign at the end of each step, all of the form x + dt (rate):\n\n  Q_x_sed = Q_x + dt (c1h mu_t + c2h) dq_x/dt|fallout     x = r, i, s, g   (WSM6's sedimentation, applied before its processes),\n  Q_x_mp  = Q_x + dt dQ_x,mp,   Th_mp = Theta + dt dTh_mp  (the call's increments, WRFMicrophysicsInterface),\n\nand the carried heating h_diabatic with its forcing dTh_hd = (c1h mu_t + c2h) h_diabatic.\n\nWhy the removal. WRF keeps the previous step's heating h_diabatic as a forcing of the next step's dynamics: rk_addtend_dry adds (c1h mu_t + c2h) h_diabatic / m_y to t_tend in every RK stage, with mu_t that stage's column mass. In the last stage small_step_finish then subtracts dts ns (c1h mu_t + c2h) h_diabatic from t_2, which takes the forcing's direct effect on theta back out of the step (the microphysics applies the step's actual heating afterwards), while its effect on the pressure, the vertical momentum and the geopotential during the step stays. The forcing here is an ordinary slow tendency (the run config's dyn_slow operator). The removal is the second model of this file, WRFHeatingRemoval: dTh_rm = -dTh_hd, a tendency of Theta that the run config's split_explicit node lists as finish_last (EarthSciIntegrator D183). That operator is evaluated once at the last RK stage's predictor and its increment, -dt (c1h mu_t + c2h) h_diabatic with that stage's mu_t, is added after the stage's acoustic substeps: small_step_finish's placement and column mass exactly. (Before D183 the removal was a map after the node with the end-of-step mu_t, off by dt c1h (mu_t,end - mu_t,rk3) h_diabatic: 2e-4 to 5e-4 of the removal, up to 3e-6 of Theta per step in em_quarter_ss mp6, data/eqwefic/arw_mp6/e2e/removal_mut.py.)\n\nWhy the fallout is separate. WSM6 moves the falling species first and then evaluates every process on the fallen state, so the processes must see the state after the fallout. The run config applies Q_x_sed in a map of its own, and the processes then run from that state in the next map. The fallout rate is WSM6Sedimentation's dq/dt, the dt -> 0 limit of WSM6's semi-Lagrangian remap (FORTRAN_BUGS N77), stepped once over dt; it is not the remap at a 12 s step, and the difference is what keeps this from WRF's one call (measured in the note).",
+  "description": "The once-per-step part of WRF's microphysics in the 3-D split run (solve_em after the RK loop: moist_physics_prep_em, microphysics_driver, moist_physics_finish_em; and the h_diabatic bookkeeping of rk_addtend_dry and small_step_finish). It holds the quantities the run config's maps assign at the end of each step, all of the form x + dt (rate):\n\n  Q_x_sed = Q_x + dt (c1h mu_t + c2h) (dq_x/dt|clip + dq_x/dt|fallout)     x = r, i, s, g   (WSM6's opening clip and sedimentation, applied before its processes),\n  Q_x_mp  = Q_x + dt dQ_x,mp,   Th_mp = Theta + dt dTh_mp  (the call's increments, WRFMicrophysicsInterface),\n\nand the carried heating h_diabatic with its forcing dTh_hd = (c1h mu_t + c2h) h_diabatic.\n\nWhy the removal. WRF keeps the previous step's heating h_diabatic as a forcing of the next step's dynamics: rk_addtend_dry adds (c1h mu_t + c2h) h_diabatic / m_y to t_tend in every RK stage, with mu_t that stage's column mass. In the last stage small_step_finish then subtracts dts ns (c1h mu_t + c2h) h_diabatic from t_2, which takes the forcing's direct effect on theta back out of the step (the microphysics applies the step's actual heating afterwards), while its effect on the pressure, the vertical momentum and the geopotential during the step stays. The forcing here is an ordinary slow tendency (the run config's dyn_slow operator). The removal is the second model of this file, WRFHeatingRemoval: dTh_rm = -dTh_hd, a tendency of Theta that the run config's split_explicit node lists as finish_last (EarthSciIntegrator D183). That operator is evaluated once at the last RK stage's predictor and its increment, -dt (c1h mu_t + c2h) h_diabatic with that stage's mu_t, is added after the stage's acoustic substeps: small_step_finish's placement and column mass exactly. (Before D183 the removal was a map after the node with the end-of-step mu_t, off by dt c1h (mu_t,end - mu_t,rk3) h_diabatic: 2e-4 to 5e-4 of the removal, up to 3e-6 of Theta per step in em_quarter_ss mp6, data/eqwefic/arw_mp6/e2e/removal_mut.py.)\n\nWhy the fallout is separate. WSM6 moves the falling species first and then evaluates every process on the fallen state, so the processes must see the state after the fallout. The run config applies Q_x_sed in a map of its own, and the processes then run from that state in the next map. The fallout rate is WSM6Sedimentation's dq/dt: with the finite-step rules of EarthSciDiscretizations (sedimentation_jh2010_step_*) injected at the Sed mount it is WSM6's semi-Lagrangian remap over the step divided by the step, so this map is the remap itself; with the limit rule it is the dt -> 0 limit (FORTRAN_BUGS N77). The fallout moves the CLIPPED state, as in WSM6 (the clip is the scheme's first step), so the driver's clip increment rides in the same map (WRFWSM6Driver.clip_dq_x/dt); the next map's clip is then a no-op on these species.",
   "license": "MIT",
   "tags": [
    "wrf",
@@ -262,6 +262,17 @@
      "default": 0.0,
      "description": "coupling target: WSM6's fallout tendency of qr (WSM6Sedimentation.dqr_dt)."
     },
+    "clip_dqr_dt": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: WSM6's opening clip of qr over dt (WRFWSM6Driver.clip_dqr_dt), moved with the fallout."
+    },
     "sed_dqi_dt": {
      "type": "parameter",
      "units": "1/s",
@@ -272,6 +283,17 @@
      ],
      "default": 0.0,
      "description": "coupling target: WSM6's fallout tendency of qi (WSM6Sedimentation.dqi_dt)."
+    },
+    "clip_dqi_dt": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: WSM6's opening clip of qi over dt (WRFWSM6Driver.clip_dqi_dt), moved with the fallout."
     },
     "sed_dqs_dt": {
      "type": "parameter",
@@ -284,6 +306,17 @@
      "default": 0.0,
      "description": "coupling target: WSM6's fallout tendency of qs (WSM6Sedimentation.dqs_dt)."
     },
+    "clip_dqs_dt": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: WSM6's opening clip of qs over dt (WRFWSM6Driver.clip_dqs_dt), moved with the fallout."
+    },
     "sed_dqg_dt": {
      "type": "parameter",
      "units": "1/s",
@@ -294,6 +327,17 @@
      ],
      "default": 0.0,
      "description": "coupling target: WSM6's fallout tendency of qg (WSM6Sedimentation.dqg_dt)."
+    },
+    "clip_dqg_dt": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: WSM6's opening clip of qg over dt (WRFWSM6Driver.clip_dqg_dt), moved with the fallout."
     },
     "mass": {
      "type": "unknown",
@@ -393,7 +437,7 @@
       "y",
       "lev"
      ],
-     "description": "Coupled qr after the fallout, Q + dt (c1h mu_t + c2h) dq/dt_sed."
+     "description": "Coupled qr after the opening clip and the fallout, Q + dt (c1h mu_t + c2h) (dq/dt_clip + dq/dt_sed)."
     },
     "Q_qi_sed": {
      "type": "unknown",
@@ -403,7 +447,7 @@
       "y",
       "lev"
      ],
-     "description": "Coupled qi after the fallout, Q + dt (c1h mu_t + c2h) dq/dt_sed."
+     "description": "Coupled qi after the opening clip and the fallout, Q + dt (c1h mu_t + c2h) (dq/dt_clip + dq/dt_sed)."
     },
     "Q_qs_sed": {
      "type": "unknown",
@@ -413,7 +457,7 @@
       "y",
       "lev"
      ],
-     "description": "Coupled qs after the fallout, Q + dt (c1h mu_t + c2h) dq/dt_sed."
+     "description": "Coupled qs after the opening clip and the fallout, Q + dt (c1h mu_t + c2h) (dq/dt_clip + dq/dt_sed)."
     },
     "Q_qg_sed": {
      "type": "unknown",
@@ -423,7 +467,7 @@
       "y",
       "lev"
      ],
-     "description": "Coupled qg after the fallout, Q + dt (c1h mu_t + c2h) dq/dt_sed."
+     "description": "Coupled qg after the opening clip and the fallout, Q + dt (c1h mu_t + c2h) (dq/dt_clip + dq/dt_sed)."
     }
    },
    "equations": [
@@ -648,7 +692,13 @@
           "op": "*",
           "args": [
            "mass",
-           "sed_dqr_dt"
+           {
+            "op": "+",
+            "args": [
+             "clip_dqr_dt",
+             "sed_dqr_dt"
+            ]
+           }
           ]
          }
         ]
@@ -670,7 +720,13 @@
           "op": "*",
           "args": [
            "mass",
-           "sed_dqi_dt"
+           {
+            "op": "+",
+            "args": [
+             "clip_dqi_dt",
+             "sed_dqi_dt"
+            ]
+           }
           ]
          }
         ]
@@ -692,7 +748,13 @@
           "op": "*",
           "args": [
            "mass",
-           "sed_dqs_dt"
+           {
+            "op": "+",
+            "args": [
+             "clip_dqs_dt",
+             "sed_dqs_dt"
+            ]
+           }
           ]
          }
         ]
@@ -714,7 +776,13 @@
           "op": "*",
           "args": [
            "mass",
-           "sed_dqg_dt"
+           {
+            "op": "+",
+            "args": [
+             "clip_dqg_dt",
+             "sed_dqg_dt"
+            ]
+           }
           ]
          }
         ]
