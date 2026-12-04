@@ -1,6 +1,6 @@
 {
   "esm_integrator": "0.1.0",
-  "description": "em_quarter_ss moist with every WSM6 species (qv, qc, qr, qi, qs, qg) advected, open x and y: the moist run config (eqweather_moist_ideal_split_open.run.json) with the five condensates' advections in the same `moist` operator. WSM6 itself is not in this schedule yet (it needs the column lift, EarthSciAST #865; it will be a leaf over the whole step inside the sequence). As there, the coupled water vapour as a split_explicit scalar operator (D178): evaluated once per RK stage after the acoustic substeps at the stage predictor, reading the host's mass fluxes ru, rv and Vmf.ww at their mean over the stage's substep ends (WRF sumflux ru_m, rv_m, ww_m, then rk_scalar_tend and rk_update_scalar); and the moisture coefficients Mc.cqu, Mc.cqv, Mc.cqw held at each stage's predictor for the acoustic substeps (calc_cq before rk_tendency). Write a case with tools/split_run_case.py.",
+  "description": "em_quarter_ss moist with WSM6 (mp_physics 6): the moist run config (eqweather_moist_ideal_split_open.run.json) with every WSM6 species advected in the `moist` operator, followed after the split_explicit node by WRF's microphysics step (solve_em after the RK loop), as two maps over the whole step: mp_fallout moves the falling species by WSM6's sedimentation, and mp_call applies the rest of the WSM6 call (moist_physics_prep_em, the lifted stages, moist_physics_finish_em) and sets h_diabatic for the next step. The previous step's heating forcing is taken back out of Theta inside the node, by the finish_last operator mp_rm (EarthSciIntegrator D183): evaluated at the last RK stage's predictor and added after that stage's acoustic substeps, which is small_step_finish's removal with that stage's column mass. h_diabatic is a slow forcing of Theta through Upd in dyn_slow (rk_addtend_dry, at each stage's column mass) (its own zero tendency rides in the same operator, so it is constant over the step). Every map binds the interface's dt to the step. As in the moist config: the coupled water vapour as a split_explicit scalar operator (D178), the moisture coefficients held at each stage's predictor. Write a case with tools/split_run_case.py.",
   "model": "eqweather_wsm6_ideal_split_open.esm",
   "time": {
     "start": 0,
@@ -28,7 +28,8 @@
           "Adv",
           "Geo",
           "Pgb",
-          "Rot"
+          "Rot",
+          "Upd"
         ]
       }
     },
@@ -92,6 +93,39 @@
       "map": {
         "EqWeatherDryIdealSplit.W": "EqWeatherDryIdealSplit.W_reset"
       }
+    },
+    "mp_rm": {
+      "select": {
+        "components": [
+          "Rm"
+        ]
+      }
+    },
+    "mp_fallout": {
+      "map": {
+        "EqWeatherMoistScalars.Q_qr": "Upd.Q_qr_sed",
+        "EqWeatherMoistScalars.Q_qi": "Upd.Q_qi_sed",
+        "EqWeatherMoistScalars.Q_qs": "Upd.Q_qs_sed",
+        "EqWeatherMoistScalars.Q_qg": "Upd.Q_qg_sed"
+      },
+      "bind_dt": {
+        "Mpi.dt": "node"
+      }
+    },
+    "mp_call": {
+      "map": {
+        "EqWeatherDryIdealSplit.Th": "Upd.Th_mp",
+        "EqWeatherMoistScalars.Q_qv": "Upd.Q_qv_mp",
+        "EqWeatherMoistScalars.Q_qc": "Upd.Q_qc_mp",
+        "EqWeatherMoistScalars.Q_qr": "Upd.Q_qr_mp",
+        "EqWeatherMoistScalars.Q_qi": "Upd.Q_qi_mp",
+        "EqWeatherMoistScalars.Q_qs": "Upd.Q_qs_mp",
+        "EqWeatherMoistScalars.Q_qg": "Upd.Q_qg_mp",
+        "Upd.h_diabatic": "Mpi.h_diabatic"
+      },
+      "bind_dt": {
+        "Mpi.dt": "node"
+      }
     }
   },
   "step": {
@@ -148,6 +182,9 @@
             "sfc_hold"
           ],
           "scalar": "moist",
+          "finish_last": [
+            "mp_rm"
+          ],
           "average": [
             "EqWeatherDryIdealSplit.ru",
             "EqWeatherDryIdealSplit.rv",
@@ -157,6 +194,12 @@
       },
       {
         "map": "sfc_w"
+      },
+      {
+        "map": "mp_fallout"
+      },
+      {
+        "map": "mp_call"
       }
     ]
   },

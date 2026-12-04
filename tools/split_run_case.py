@@ -41,13 +41,16 @@ def main():
     ap.add_argument('--set', action='append', default=[], metavar='NAME=VALUE')
     ap.add_argument('--end', type=float)
     ap.add_argument('--dt', type=float, help='the run config\'s step (the WRF run\'s time_step), before the dts check')
+    ap.add_argument('--tests', help='a JSON file of further SplitTests tests (a list) to choose the test from, e.g. the '
+                    'first RK stage of an end-to-end run that the document does not carry')
     a = ap.parse_args()
 
     repo = os.path.dirname(os.path.dirname(os.path.abspath(a.coupling)))
     if os.path.exists(a.case):
         shutil.rmtree(a.case)
     doc = json.load(open(a.coupling))
-    dirs = {'couplings/lib', 'components/atmospheric_dynamics/wrf_arw_3d', 'lib'}
+    dirs = {'couplings/lib', 'couplings/tests', 'components/atmospheric_dynamics/wrf_arw_3d',
+            'components/atmospheric_dynamics/wsm6', 'lib'}
     for mnt in doc['models'].values():  # the directories of every other mounted component (the column physics) and
         r = mnt.get('ref', '')          # of the mount-edge libraries they import
         refs = [r] + [i['ref'] for i in mnt.get('expression_template_imports', []) + mnt.get('operator_imports', [])]
@@ -66,7 +69,7 @@ def main():
             json.dump(c, open(q, 'w'))
 
     tm = next(k for k, m in doc['models'].items() if 'ref' not in m and 'tests' in m)  # SplitTests, SlabTests, ...
-    tests = {t['id']: t for t in doc['models'][tm]['tests']}
+    tests = {t['id']: t for t in doc['models'][tm]['tests'] + (json.load(open(a.tests)) if a.tests else [])}
     if a.test not in tests:
         sys.exit(f'no test {a.test!r}; the tests are {sorted(tests)}')
     t = tests[a.test]
