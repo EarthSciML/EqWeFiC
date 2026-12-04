@@ -38,23 +38,26 @@ def main():
     ap.add_argument('--set', action='append', default=[], metavar='NAME=VALUE')
     ap.add_argument('--end', type=float)
     ap.add_argument('--dt', type=float, help='the run config\'s step (the WRF run\'s time_step), before the dts check')
+    ap.add_argument('--tests', help='a JSON file of further SplitTests tests (a list) to choose the test from, e.g. the '
+                    'first RK stage of an end-to-end run that the document does not carry')
     a = ap.parse_args()
 
     repo = os.path.dirname(os.path.dirname(os.path.abspath(a.coupling)))
     if os.path.exists(a.case):
         shutil.rmtree(a.case)
-    for d in ['couplings/lib', 'components/atmospheric_dynamics/wrf_arw_3d', 'lib']:
+    for d in ['couplings/lib', 'couplings/tests', 'components/atmospheric_dynamics/wrf_arw_3d',
+              'components/atmospheric_dynamics/wsm6', 'lib']:
         shutil.copytree(os.path.join(repo, d), os.path.join(a.case, d))
     for root, _, files in os.walk(os.path.join(a.case, 'components')):  # leaf tests are not run and are large
         for f in files:
             q = os.path.join(root, f)
             c = json.load(open(q))
-            for m in c['models'].values():
+            for m in c.get('models', {}).values():
                 m.pop('tests', None)
             json.dump(c, open(q, 'w'))
 
     doc = json.load(open(a.coupling))
-    tests = {t['id']: t for t in doc['models']['SplitTests']['tests']}
+    tests = {t['id']: t for t in doc['models']['SplitTests']['tests'] + (json.load(open(a.tests)) if a.tests else [])}
     if a.test not in tests:
         sys.exit(f'no test {a.test!r}; the tests are {sorted(tests)}')
     t = tests[a.test]

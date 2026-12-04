@@ -1,0 +1,735 @@
+{
+ "esm": "2.4.0",
+ "metadata": {
+  "name": "WRFWSM6Driver",
+  "description": "The 3-D side of WSM6's driver (module_mp_wsm6 wsm6 and mp_wsm6_run, phys/physics_mmm/mp_wsm6.F90): it turns the state WRF hands the scheme after moist_physics_prep_em (th_phy, pi_phy, p_phy, rho, z_at_w and the moist species, WRFMicrophysicsInterface's observeds) into the column inputs of the WSM6 stages in components/atmospheric_dynamics/wsm6, and the stages' summed tendencies back into the call's increments over the step. It binds both the Host and the Geo role of couplings/lib/wsm6_column_coupling.esm, whose stages are mounted over (x, y) with lift_over (EarthSciAST #866).\n\nWhat it does beyond renaming:\n\n  t = th pii                         the scheme's temperature,\n  q_x = max(q_x, 0),  x = c, r, i, s, g    WSM6's opening clip (mp_wsm6.F90, the first loop of mp_wsm6_run),\n  dq_x/dt = (sum of the stages' tendencies) + (max(q_x, 0) - q_x)/dt,\n\nthe last because the stages' tendencies telescope from the CLIPPED state to the scheme's output, while the call's increment that WRF applies is from the state the dynamics left (with moist_adv_opt = 0 advection leaves negative condensate; in em_quarter_ss mp6 the most negative is -4.6e-4 kg/kg of graupel over 150 steps). Water vapour is not clipped (WSM6 floors it only inside its formulas, max(q, qmin)).\n\nThe sub-step mp_dtcld and the adjustment time scale mp_tau are written per column because the lifted stages' scalar parameters become (x, y) fields and a coupling into one needs a source of that shape. WRF takes loops = max(nint(dt/dtcldcr), 1) sub-steps, dtcldcr = 120 s; at dt = 12 s that is one, so the sub-step is dt and this component does not implement a sub-step loop (a run config with dt > 180 s would need one, which belongs to the integrator, not here: CLAUDE.md).",
+  "license": "MIT",
+  "tags": [
+   "wrf",
+   "wrf-arw",
+   "microphysics",
+   "wsm6",
+   "3d"
+  ],
+  "references": [
+   {
+    "citation": "Hong, S.-Y., and J.-O. J. Lim (2006). The WRF single-moment 6-class microphysics scheme (WSM6). J. Korean Meteor. Soc., 42, 129-151."
+   }
+  ]
+ },
+ "metaparameters": {
+  "NX": {
+   "type": "integer",
+   "default": 10,
+   "description": "Mass cells along x (WRF ide - 1)."
+  },
+  "NY": {
+   "type": "integer",
+   "default": 9,
+   "description": "Mass cells along y (WRF jde - 1)."
+  },
+  "NLEV": {
+   "type": "integer",
+   "default": 8,
+   "description": "Eta layers (WRF kde - 1)."
+  }
+ },
+ "index_sets": {
+  "x": {
+   "kind": "interval",
+   "size": "NX"
+  },
+  "y": {
+   "kind": "interval",
+   "size": "NY"
+  },
+  "lev": {
+   "kind": "interval",
+   "size": "NLEV"
+  },
+  "lev_nodes": {
+   "kind": "interval",
+   "size": {
+    "op": "+",
+    "args": [
+     "NLEV",
+     1
+    ]
+   }
+  }
+ },
+ "models": {
+  "WRFWSM6Driver": {
+   "variables": {
+    "th_in": {
+     "type": "parameter",
+     "units": "K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Dry potential temperature handed to the scheme (WRF th_phy, WRFMicrophysicsInterface.th_phy)."
+    },
+    "pii_in": {
+     "type": "parameter",
+     "units": "1",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 1.0,
+     "description": "Exner function (WRF pi_phy)."
+    },
+    "p_in": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Full pressure (WRF p_phy)."
+    },
+    "rho_in": {
+     "type": "parameter",
+     "units": "kg/m^3",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 1.0,
+     "description": "Dry air density (WRF rho)."
+    },
+    "z_w_in": {
+     "type": "parameter",
+     "units": "m",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "Interface heights (WRF z_at_w = (ph + phb)/g)."
+    },
+    "qv_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Mixing ratio of water vapour as the dynamics left it (WRF moist, before the call); may be negative after advection with moist_adv_opt = 0."
+    },
+    "qc_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Mixing ratio of cloud water as the dynamics left it (WRF moist, before the call); may be negative after advection with moist_adv_opt = 0."
+    },
+    "qr_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Mixing ratio of rain as the dynamics left it (WRF moist, before the call); may be negative after advection with moist_adv_opt = 0."
+    },
+    "qi_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Mixing ratio of cloud ice as the dynamics left it (WRF moist, before the call); may be negative after advection with moist_adv_opt = 0."
+    },
+    "qs_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Mixing ratio of snow as the dynamics left it (WRF moist, before the call); may be negative after advection with moist_adv_opt = 0."
+    },
+    "qg_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Mixing ratio of graupel as the dynamics left it (WRF moist, before the call); may be negative after advection with moist_adv_opt = 0."
+    },
+    "dt": {
+     "type": "parameter",
+     "units": "s",
+     "default": 12.0,
+     "description": "The model step, which is WSM6's sub-step here: WRF takes loops = max(nint(dt/dtcldcr), 1) sub-steps of dt/loops with dtcldcr = 120 s, i.e. one for every dt <= 180 s."
+    },
+    "mp_dqv_dt_in": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the stages' summed water vapour tendency (WSM6Tendency.mp_dqv_dt), from the clipped state."
+    },
+    "mp_dqc_dt_in": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the stages' summed cloud water tendency (WSM6Tendency.mp_dqc_dt), from the clipped state."
+    },
+    "mp_dqr_dt_in": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the stages' summed rain tendency (WSM6Tendency.mp_dqr_dt), from the clipped state."
+    },
+    "mp_dqi_dt_in": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the stages' summed cloud ice tendency (WSM6Tendency.mp_dqi_dt), from the clipped state."
+    },
+    "mp_dqs_dt_in": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the stages' summed snow tendency (WSM6Tendency.mp_dqs_dt), from the clipped state."
+    },
+    "mp_dqg_dt_in": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the stages' summed graupel tendency (WSM6Tendency.mp_dqg_dt), from the clipped state."
+    },
+    "mp_dtheta_dt_in": {
+     "type": "parameter",
+     "units": "K/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the stages' summed potential-temperature tendency (WSM6Tendency.mp_dtheta_dt)."
+    },
+    "T": {
+     "type": "unknown",
+     "units": "K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Temperature, t = th pii (mp_wsm6's t). The Geo role of couplings/lib/wsm6_column_coupling.esm."
+    },
+    "p": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Full pressure. Geo role."
+    },
+    "rho": {
+     "type": "unknown",
+     "units": "kg/m^3",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Dry air density (WSM6's den). Geo role."
+    },
+    "exner": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Exner function (WSM6's pii). Geo role."
+    },
+    "z_w_agl": {
+     "type": "unknown",
+     "units": "m",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "Interface heights above the column's lowest interface. Geo role."
+    },
+    "qv": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Water vapour as WSM6 receives it (not clipped). Host role."
+    },
+    "qc": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Cloud water after WSM6's opening clip, max(q, 0). Host role."
+    },
+    "qr": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Rain after WSM6's opening clip, max(q, 0). Host role."
+    },
+    "qi": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Cloud ice after WSM6's opening clip, max(q, 0). Host role."
+    },
+    "qs": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Snow after WSM6's opening clip, max(q, 0). Host role."
+    },
+    "qg": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Graupel after WSM6's opening clip, max(q, 0). Host role."
+    },
+    "mp_dtcld": {
+     "type": "unknown",
+     "units": "s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "WSM6's sub-step on every column. Host role."
+    },
+    "mp_tau": {
+     "type": "unknown",
+     "units": "s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The saturation adjustment's time scale, the sub-step: WSM6 applies the whole adjustment in each sub-step. Host role."
+    },
+    "dqv_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "The call's water-vapour increment over dt."
+    },
+    "dqc_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "The call's cloud water increment over dt, the opening clip included."
+    },
+    "dqr_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "The call's rain increment over dt, the opening clip included."
+    },
+    "dqi_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "The call's cloud ice increment over dt, the opening clip included."
+    },
+    "dqs_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "The call's snow increment over dt, the opening clip included."
+    },
+    "dqg_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "The call's graupel increment over dt, the opening clip included."
+    },
+    "dth_dt": {
+     "type": "unknown",
+     "units": "K/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "The call's potential-temperature increment over dt."
+    }
+   },
+   "equations": [
+    {
+     "lhs": "T",
+     "rhs": {
+      "op": "*",
+      "args": [
+       "th_in",
+       "pii_in"
+      ]
+     }
+    },
+    {
+     "lhs": "p",
+     "rhs": "p_in"
+    },
+    {
+     "lhs": "rho",
+     "rhs": "rho_in"
+    },
+    {
+     "lhs": "exner",
+     "rhs": "pii_in"
+    },
+    {
+     "lhs": "z_w_agl",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev_nodes"
+       }
+      },
+      "expr": {
+       "op": "-",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "z_w_in",
+          "i",
+          "j",
+          "k"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "z_w_in",
+          "i",
+          "j",
+          1
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "qv",
+     "rhs": "qv_in"
+    },
+    {
+     "lhs": "qc",
+     "rhs": {
+      "op": "max",
+      "args": [
+       "qc_in",
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "qr",
+     "rhs": {
+      "op": "max",
+      "args": [
+       "qr_in",
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "qi",
+     "rhs": {
+      "op": "max",
+      "args": [
+       "qi_in",
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "qs",
+     "rhs": {
+      "op": "max",
+      "args": [
+       "qs_in",
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "qg",
+     "rhs": {
+      "op": "max",
+      "args": [
+       "qg_in",
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "mp_dtcld",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": "dt"
+     }
+    },
+    {
+     "lhs": "mp_tau",
+     "rhs": "mp_dtcld"
+    },
+    {
+     "lhs": "dqv_dt",
+     "rhs": "mp_dqv_dt_in"
+    },
+    {
+     "lhs": "dqc_dt",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "mp_dqc_dt_in",
+       {
+        "op": "/",
+        "args": [
+         {
+          "op": "-",
+          "args": [
+           "qc",
+           "qc_in"
+          ]
+         },
+         "dt"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "dqr_dt",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "mp_dqr_dt_in",
+       {
+        "op": "/",
+        "args": [
+         {
+          "op": "-",
+          "args": [
+           "qr",
+           "qr_in"
+          ]
+         },
+         "dt"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "dqi_dt",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "mp_dqi_dt_in",
+       {
+        "op": "/",
+        "args": [
+         {
+          "op": "-",
+          "args": [
+           "qi",
+           "qi_in"
+          ]
+         },
+         "dt"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "dqs_dt",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "mp_dqs_dt_in",
+       {
+        "op": "/",
+        "args": [
+         {
+          "op": "-",
+          "args": [
+           "qs",
+           "qs_in"
+          ]
+         },
+         "dt"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "dqg_dt",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "mp_dqg_dt_in",
+       {
+        "op": "/",
+        "args": [
+         {
+          "op": "-",
+          "args": [
+           "qg",
+           "qg_in"
+          ]
+         },
+         "dt"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "dth_dt",
+     "rhs": "mp_dtheta_dt_in"
+    }
+   ]
+  }
+ }
+}

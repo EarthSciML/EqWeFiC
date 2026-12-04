@@ -1,0 +1,754 @@
+{
+ "esm": "2.4.0",
+ "metadata": {
+  "name": "WRFMicrophysicsUpdate",
+  "description": "The once-per-step part of WRF's microphysics in the 3-D split run (solve_em after the RK loop: moist_physics_prep_em, microphysics_driver, moist_physics_finish_em; and the h_diabatic bookkeeping of rk_addtend_dry and small_step_finish). It holds the quantities the run config's maps assign at the end of each step, all of the form x + dt (rate):\n\n  Th_rm   = Theta - dt (c1h mu_t + c2h) h_diabatic        (the last RK stage's removal of the heating forcing),\n  Q_x_sed = Q_x + dt (c1h mu_t + c2h) dq_x/dt|fallout     x = r, i, s, g   (WSM6's sedimentation, applied before its processes),\n  Q_x_mp  = Q_x + dt dQ_x,mp,   Th_mp = Theta + dt dTh_mp  (the call's increments, WRFMicrophysicsInterface),\n\nand the carried heating h_diabatic with its forcing dTh_hd = (c1h mu_t + c2h) h_diabatic.\n\nWhy the removal. WRF keeps the previous step's heating h_diabatic as a forcing of the next step's dynamics: rk_addtend_dry adds (c1h mu_t + c2h) h_diabatic / m_y to t_tend in every RK stage, with mu_t that stage's column mass. In the last stage small_step_finish then subtracts dts ns (c1h mu_t + c2h) h_diabatic from t_2, which takes the forcing's direct effect on theta back out of the step (the microphysics applies the step's actual heating afterwards), while its effect on the pressure, the vertical momentum and the geopotential during the step stays. The forcing here is an ordinary slow tendency (the run config's dyn_slow operator), and the removal is the map Th := Th_rm after the split_explicit node. WRF removes it with the mu_t of the last stage's start (grid%mut in small_step_finish, the column mass that stage's t_tend used). That value is not a state of the split run: the split node's predictor copy AcState.mut_s is an observed held only inside the node, and after it reads the end-of-step mass. Th_rm therefore uses the column mass at the end of the step, and is off by dt c1h (mu_t,end - mu_t,rk3) h_diabatic: 2e-4 to 5e-4 of the removal, up to 3e-6 of Theta per step in em_quarter_ss mp6 (data/eqwefic/arw_mp6/e2e/removal_mut.py). Removing it exactly needs the integrator to expose a stage value after the node.\n\nWhy the fallout is separate. WSM6 moves the falling species first and then evaluates every process on the fallen state, so the processes must see the state after the fallout. The run config applies Q_x_sed in a map of its own, and the processes then run from that state in the next map. The fallout rate is WSM6Sedimentation's dq/dt, the dt -> 0 limit of WSM6's semi-Lagrangian remap (FORTRAN_BUGS N77), stepped once over dt; it is not the remap at a 12 s step, and the difference is what keeps this from WRF's one call (measured in the note).",
+  "license": "MIT",
+  "tags": [
+   "wrf",
+   "wrf-arw",
+   "microphysics",
+   "h-diabatic",
+   "3d"
+  ],
+  "references": [
+   {
+    "citation": "Skamarock, W. C., et al. (2021). A Description of the Advanced Research WRF Model Version 4.3. NCAR Technical Note NCAR/TN-556+STR. Chapter 3 (time integration) and chapter 6 (physics interface).",
+    "doi": "10.5065/1dfh-6p97"
+   }
+  ]
+ },
+ "metaparameters": {
+  "NX": {
+   "type": "integer",
+   "default": 10,
+   "description": "Mass cells along x (WRF ide - 1)."
+  },
+  "NY": {
+   "type": "integer",
+   "default": 9,
+   "description": "Mass cells along y (WRF jde - 1)."
+  },
+  "NLEV": {
+   "type": "integer",
+   "default": 8,
+   "description": "Eta layers (WRF kde - 1)."
+  }
+ },
+ "index_sets": {
+  "x": {
+   "kind": "interval",
+   "size": "NX"
+  },
+  "y": {
+   "kind": "interval",
+   "size": "NY"
+  },
+  "lev": {
+   "kind": "interval",
+   "size": "NLEV"
+  }
+ },
+ "models": {
+  "WRFMicrophysicsUpdate": {
+   "variables": {
+    "h_diabatic": {
+     "type": "unknown",
+     "units": "K/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "The previous step's microphysics heating rate of theta_m (WRF h_diabatic, set by moist_physics_finish_em). Constant over a step: the run config freezes it in the split_explicit node and sets it from WRFMicrophysicsInterface.h_diabatic in the microphysics map at the end of each step. Zero before the first step, as in WRF."
+    },
+    "Th": {
+     "type": "parameter",
+     "units": "Pa*K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the coupled perturbation theta_m, Theta = (c1h mu_t + c2h) t (the host's state)."
+    },
+    "Q_qv": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the coupled water vapour, (c1h mu_t + c2h) q (EqWeatherMoistScalars.Q_qv)."
+    },
+    "Q_qc": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the coupled cloud water, (c1h mu_t + c2h) q (EqWeatherMoistScalars.Q_qc)."
+    },
+    "Q_qr": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the coupled rain, (c1h mu_t + c2h) q (EqWeatherMoistScalars.Q_qr)."
+    },
+    "Q_qi": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the coupled cloud ice, (c1h mu_t + c2h) q (EqWeatherMoistScalars.Q_qi)."
+    },
+    "Q_qs": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the coupled snow, (c1h mu_t + c2h) q (EqWeatherMoistScalars.Q_qs)."
+    },
+    "Q_qg": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the coupled graupel, (c1h mu_t + c2h) q (EqWeatherMoistScalars.Q_qg)."
+    },
+    "mut": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "coupling target: full dry column mass mu_t = mu_b + mu'."
+    },
+    "c1h": {
+     "type": "parameter",
+     "units": "1",
+     "shape": [
+      "lev"
+     ],
+     "default": 1.0,
+     "description": "Hybrid coordinate coefficient c1 on the layers."
+    },
+    "c2h": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Hybrid coordinate coefficient c2 on the layers."
+    },
+    "dt": {
+     "type": "parameter",
+     "units": "s",
+     "default": 12.0,
+     "description": "The model step (coupled from WRFMicrophysicsInterface.dt, which the run config binds to the step)."
+    },
+    "dTh_mp": {
+     "type": "parameter",
+     "units": "Pa*K/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the call's coupled theta_m tendency, WRFMicrophysicsInterface.dTh_mp."
+    },
+    "dQqv_mp": {
+     "type": "parameter",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the call's coupled water vapour tendency, WRFMicrophysicsInterface.dQqv_mp."
+    },
+    "dQqc_mp": {
+     "type": "parameter",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the call's coupled cloud water tendency, WRFMicrophysicsInterface.dQqc_mp."
+    },
+    "dQqr_mp": {
+     "type": "parameter",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the call's coupled rain tendency, WRFMicrophysicsInterface.dQqr_mp."
+    },
+    "dQqi_mp": {
+     "type": "parameter",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the call's coupled cloud ice tendency, WRFMicrophysicsInterface.dQqi_mp."
+    },
+    "dQqs_mp": {
+     "type": "parameter",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the call's coupled snow tendency, WRFMicrophysicsInterface.dQqs_mp."
+    },
+    "dQqg_mp": {
+     "type": "parameter",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the call's coupled graupel tendency, WRFMicrophysicsInterface.dQqg_mp."
+    },
+    "sed_dqr_dt": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: WSM6's fallout tendency of qr (WSM6Sedimentation.dqr_dt)."
+    },
+    "sed_dqi_dt": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: WSM6's fallout tendency of qi (WSM6Sedimentation.dqi_dt)."
+    },
+    "sed_dqs_dt": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: WSM6's fallout tendency of qs (WSM6Sedimentation.dqs_dt)."
+    },
+    "sed_dqg_dt": {
+     "type": "parameter",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: WSM6's fallout tendency of qg (WSM6Sedimentation.dqg_dt)."
+    },
+    "mass": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Dry column mass of a layer per unit eta, c1h mu_t + c2h."
+    },
+    "dTh_hd": {
+     "type": "unknown",
+     "units": "Pa*K/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "The dynamics' forcing by the previous step's microphysics heating, (c1h mu_t + c2h) h_diabatic (WRF rk_addtend_dry; with map factors (c1h mu_t + c2h) h_diabatic / m_y in t_tend, which the host's msfty t_tend coupling makes this). Coupled into the host's mp_th_in and evaluated at every RK stage's own mu_t."
+    },
+    "Th_rm": {
+     "type": "unknown",
+     "units": "Pa*K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Theta with the step's heating forcing taken back out, Theta - dt (c1h mu_t + c2h) h_diabatic, at the end-of-step mu_t (small_step_finish; see the description)."
+    },
+    "Th_mp": {
+     "type": "unknown",
+     "units": "Pa*K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Theta after the microphysics call, Theta + dt dTh_mp."
+    },
+    "Q_qv_mp": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Coupled water vapour after the microphysics call, Q + dt dQ_mp."
+    },
+    "Q_qc_mp": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Coupled cloud water after the microphysics call, Q + dt dQ_mp."
+    },
+    "Q_qr_mp": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Coupled rain after the microphysics call, Q + dt dQ_mp."
+    },
+    "Q_qi_mp": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Coupled cloud ice after the microphysics call, Q + dt dQ_mp."
+    },
+    "Q_qs_mp": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Coupled snow after the microphysics call, Q + dt dQ_mp."
+    },
+    "Q_qg_mp": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Coupled graupel after the microphysics call, Q + dt dQ_mp."
+    },
+    "Q_qr_sed": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Coupled qr after the fallout, Q + dt (c1h mu_t + c2h) dq/dt_sed."
+    },
+    "Q_qi_sed": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Coupled qi after the fallout, Q + dt (c1h mu_t + c2h) dq/dt_sed."
+    },
+    "Q_qs_sed": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Coupled qs after the fallout, Q + dt (c1h mu_t + c2h) dq/dt_sed."
+    },
+    "Q_qg_sed": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Coupled qg after the fallout, Q + dt (c1h mu_t + c2h) dq/dt_sed."
+    }
+   },
+   "equations": [
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "h_diabatic"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": 0.0
+     }
+    },
+    {
+     "lhs": "mass",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "+",
+       "args": [
+        {
+         "op": "*",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "c1h",
+            "k"
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "mut",
+            "i",
+            "j"
+           ]
+          }
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "c2h",
+          "k"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "dTh_hd",
+     "rhs": {
+      "op": "*",
+      "args": [
+       "mass",
+       "h_diabatic"
+      ]
+     }
+    },
+    {
+     "lhs": "Th_rm",
+     "rhs": {
+      "op": "-",
+      "args": [
+       "Th",
+       {
+        "op": "*",
+        "args": [
+         "dt",
+         "dTh_hd"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "Th_mp",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "Th",
+       {
+        "op": "*",
+        "args": [
+         "dt",
+         "dTh_mp"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "Q_qv_mp",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "Q_qv",
+       {
+        "op": "*",
+        "args": [
+         "dt",
+         "dQqv_mp"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "Q_qc_mp",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "Q_qc",
+       {
+        "op": "*",
+        "args": [
+         "dt",
+         "dQqc_mp"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "Q_qr_mp",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "Q_qr",
+       {
+        "op": "*",
+        "args": [
+         "dt",
+         "dQqr_mp"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "Q_qi_mp",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "Q_qi",
+       {
+        "op": "*",
+        "args": [
+         "dt",
+         "dQqi_mp"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "Q_qs_mp",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "Q_qs",
+       {
+        "op": "*",
+        "args": [
+         "dt",
+         "dQqs_mp"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "Q_qg_mp",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "Q_qg",
+       {
+        "op": "*",
+        "args": [
+         "dt",
+         "dQqg_mp"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "Q_qr_sed",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "Q_qr",
+       {
+        "op": "*",
+        "args": [
+         "dt",
+         {
+          "op": "*",
+          "args": [
+           "mass",
+           "sed_dqr_dt"
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "Q_qi_sed",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "Q_qi",
+       {
+        "op": "*",
+        "args": [
+         "dt",
+         {
+          "op": "*",
+          "args": [
+           "mass",
+           "sed_dqi_dt"
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "Q_qs_sed",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "Q_qs",
+       {
+        "op": "*",
+        "args": [
+         "dt",
+         {
+          "op": "*",
+          "args": [
+           "mass",
+           "sed_dqs_dt"
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "Q_qg_sed",
+     "rhs": {
+      "op": "+",
+      "args": [
+       "Q_qg",
+       {
+        "op": "*",
+        "args": [
+         "dt",
+         {
+          "op": "*",
+          "args": [
+           "mass",
+           "sed_dqg_dt"
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}
