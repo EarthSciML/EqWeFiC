@@ -2547,6 +2547,17 @@ SW → RRTM LW → Noah → Tiedtke → GWDO):
     - qv per level is −16 % at the PBL-top level.
     - Cirrus qi decays 4–10× slower than WRF's (sedimentation, donor cell vs PLM).
 
+    **Resolved 2026-12-04: both were FORTRAN_BUGS B16.** WRF's fallout deletes the
+    top two layers' hydrometeors every call, and on em_scm_xy that is 43 % of the
+    column ice at step 2. Keeping that ice cost ~48 W/m² of surface SW. The cause
+    is not the schedule or the slab sub-step. With `wsm6/sedimentation.esm`'s
+    `wrf_top_loss` on in the trajectory coupling, on `./esm` 0.18.0:
+    - day-maximum θm error 0.85 → 0.06 K; T_sk 0.90 → 0.03 K;
+    - HFX over hours 1–3 within 2.1 W/m²;
+    - 24 h θm 0.38 → 0.02 K, qv relL2 1.95 → 0.41 %, u/v 0.05/0.08 m/s.
+    Open: u* is still 2–4 % low at every hour. Tables are in the note's
+    2026-12-04 section.
+
     The tendency criterion is the instantaneous assertions' business and is not
     re-measured here. Note and numbers: `data/eqwefic/notes/scm24h_gate.md`; case,
     scripts and outputs in `data/eqwefic/scm24h_gate_20261202/`.
