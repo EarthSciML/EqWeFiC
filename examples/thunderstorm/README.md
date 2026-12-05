@@ -1,6 +1,6 @@
 # Serial 2 km thunderstorm
 
-Run the two-hour WSM6 quarter-circle shear supercell with the EqWeFiC split-explicit coupling. The grid has 40 × 40 horizontal mass cells and 40 layers, with open lateral boundaries and a 20 km lid. Both models take 600 steps of 12 seconds with six acoustic substeps and write history every five minutes.
+Run the two-hour WSM6 quarter-circle shear supercell with the EqWeFiC split-explicit coupling. The grid has 40 × 40 horizontal mass cells and 40 layers, with open lateral boundaries and a 20 km lid. Both models take 600 steps of 12 seconds and write history every five minutes. The three Runge–Kutta stages take one, three and six acoustic substeps.
 
 ## Build and run
 
@@ -11,10 +11,11 @@ sudo apt-get install build-essential git cmake gfortran m4 flex bison tcsh perl 
     libnetcdf-dev libnetcdff-dev libhdf5-dev libtirpc-dev python3.12-venv
 ```
 
-From an EqWeFiC checkout, run the following commands. The first build needs internet access. Allow about 16 GiB of RAM for planning and running this case.
+Clone EqWeFiC and enter the example directory. For an existing checkout, start in its `examples/thunderstorm` directory. The first build needs internet access. Allow about 16 GiB of RAM for planning and running this case.
 
 ```sh
-cd examples/thunderstorm
+git clone https://github.com/EarthSciML/EqWeFiC.git
+cd EqWeFiC/examples/thunderstorm
 rustup toolchain install 1.100.1 --profile minimal
 make run
 ```
@@ -34,6 +35,8 @@ WRF's `ideal` executable reads the upstream `em_quarter_ss/input_sounding` and t
 | `make reference` | Runs serial WRF from the same initial file and writes its history in `.build/wrf-run` |
 | `make compare` | Creates `.build/esm.nc` and `.build/wrf.nc` on the same staggered grid and prints field errors at common times |
 | `make clean` | Removes this example's `.build`, including its source checkouts, binaries, plan, logs and results |
+
+With the pinned WRF reference and five-minute output, the peak updraft is 53.46 m/s at 85 minutes and the peak graupel mixing ratio is 15.93 g/kg at 55 minutes.
 
 The comparison reports the maximum absolute difference divided by the reference field's maximum absolute value at each output time. For moist potential temperature it uses the perturbation relative to 300 K. A dash marks two identically zero fields.
 
