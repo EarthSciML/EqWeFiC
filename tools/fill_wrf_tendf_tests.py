@@ -49,7 +49,13 @@ CASES = {  # id stem: (run, x family, y family, description)
                     'em_quarter_ss made dry over an isolated 3-D bell-shaped hill (ESM_IDEAL_HILL=500: ht = 500 m/(1 + '
                     'r^2/(2 dx)^2)^1.5, 10 to 500 m), hybrid_opt 2, open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, '
                     'damp_opt 2 (dampcoef 0.003 1/s, zdamp 5 km), diff_opt 1, km_opt 1 (khdif = kvdif = 500 m2/s)'),
+    'qss_rot_diff1': ('qss_rot_open_diff1', 'open', 'open',
+                      'em_quarter_ss made dry with open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 1, km_opt 1 '
+                      '(khdif = kvdif = 500 m2/s), bl_pbl_physics 0, damp_opt 0, initialised by ideal.exe with ESM_IDEAL_ROT '
+                      'set (data/eqwefic/wrf_small_step/run_rot.sh): smooth NON-UNIFORM conformal map factors (msftx = msfty '
+                      'from 0.95 to 1.047, each at its own staggered point), a varying Coriolis pair and a grid rotation'),
 }
+ROT = ('qss_rot_diff1',)
 TERRAIN_BUILD = ('WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-terrain, ctessum-claude/WRF '
                  'earthsciml-instrumented 380e4cf8 plus the ESM_IDEAL_HILL initialisation, cf092a53)')
 ONLY_CASES = os.environ.get('FILL_CASES', '').split(',') if os.environ.get('FILL_CASES') else None
@@ -143,7 +149,7 @@ def interior(ax, bc):
 COMPONENTS = {'rayleigh_damping.esm': ('WRFRayleighDamping', rayleigh, 'ray', ['qss_open_ray', 'qss_periodic_ray', 'hill2d_full', 'hill3d_full']),
               'constant_k_diffusion.esm': ('WRFConstantKDiffusion', diffusion, 'diff1',
                                            ['qss_open_diff1', 'qss_periodic_diff1', 'qss_xper_diff1', 'hill2d_full',
-                                            'hill3d_full'])}
+                                            'hill3d_full', 'qss_rot_diff1'])}
 EXTRA_RULES = {'constant_k_diffusion.esm': diffusion_rules}
 
 
@@ -167,7 +173,9 @@ def main(only=None):
                     'description': (f'Reference: {TERRAIN_BUILD if case.startswith("hill") else BUILD}, {cdesc}; the \'tendf3d\' dump of big step {call} (rk_tendency\'s '
                                     f'forward step, RK stage 1): {what}. Inputs: the time-n state and coefficients '
                                     f'the routine read. Lateral rules injected: grids/wrf_arw_c {bx} along x, {by} '
-                                    f'along y. Every map factor is 1. Each assertion is the Linf error over the whole '
+                                    f'along y. ' + ('The map factors are non-uniform (0.95 to 1.05, conformal), the size of the 36 km '
+                                                    'CONUS Lambert grid\'s, so every map-factor term is exercised.' if case in ROT
+                                                    else 'Every map factor is 1.') + ' Each assertion is the Linf error over the whole '
                                     f'field, bounded by 1e-09 times the largest |WRF value| of that field. Filled by '
                                     f'tools/fill_wrf_tendf_tests.py.'),
                     'time_span': {'start': 0.0, 'end': 0.0},
