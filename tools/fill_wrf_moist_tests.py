@@ -33,6 +33,9 @@ RUNS = {
                  'positive-definite advect_scalar_pd in stage 3)',
     'qss_mp6': 'mp_physics 6 (WSM6: qv, qc, qr, qi, qs, qg), moist_adv_opt 0, 120 s',
     'qss_mp6_long': 'mp_physics 6 (WSM6), moist_adv_opt 0, run for 30 minutes so that the storm has every hydrometeor',
+    'qss_rot_moist': 'moist_adv_opt 1 as qss_moist, initialised by ideal.exe with ESM_IDEAL_ROT set (data/eqwefic/wrf_small_step/'
+                     'run_rot.sh): smooth NON-UNIFORM conformal map factors (msftx = msfty from 0.95 to 1.047, each at its '
+                     'own staggered point), a varying Coriolis pair and a grid rotation',
 }
 BUILD_MP6 = ('WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-mp6, ctessum-claude/WRF '
              'earthsciml-instrumented 735351d8, the build with the mp3d and mp3d_out dumps of the microphysics step), em_quarter_ss moist (the qss '
@@ -46,10 +49,11 @@ BUILD = ('WRF 4.8 r8 build (gfortran -fdefault-real-8; code/.build-cache/wrf-r8-
          'earthsciml-instrumented fb302e65), em_quarter_ss moist (the qss input_sounding with its qv, 14 g/kg at the '
          'ground; mp_physics 0, so qv is the only moist species), open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, '
          'time_step_sound 6, diff_opt 0, damp_opt 2, smdiv 0.1, emdiv 0.01')
+FILL_RUNS = os.environ.get('FILL_RUNS', '').split(',') if os.environ.get('FILL_RUNS') else None
 SPECIES = ('qv', 'qc', 'qr', 'qi', 'qs', 'qg')
 # (run, call[, species]): calls are RK stages, 3 per step
 ADV = [('qss_moist_adv0', 1), ('qss_moist_adv0', 3), ('qss_moist_adv0', 17), ('qss_moist_adv0', 30),
-       ('qss_moist', 2), ('qss_moist', 29)] + \
+       ('qss_moist', 2), ('qss_moist', 29), ('qss_rot_moist', 2), ('qss_rot_moist', 29)] + \
     [('qss_mp6_long', 178, sp) for sp in SPECIES[1:]] + [('qss_mp6_long', 450, sp) for sp in ('qv', 'qr', 'qg')]
 CQ = [('qss_moist', 1), ('qss_moist', 17), ('qss_moist', 30), ('qss_mp6_long', 178), ('qss_mp6_long', 450)]
 TOL = ('Each Linf assertion is the error over the whole field, bounded by %g times the largest |WRF value| of that '
@@ -80,7 +84,7 @@ def imports(names):
 def advection(run, call, sp='qv'):
     M = load(run, 'moist_upd', call)
     assert int(M('rk_step')) == call - 3 * ((call - 1) // 3)
-    if run == 'qss_moist':
+    if run in ('qss_moist', 'qss_rot_moist'):
         assert int(M('rk_step')) < 3, 'advect_scalar_pd is not this component'
     m = 'WRFScalarAdvection'
     ov = {f'{m}.q': jl(M(f'q_star_{sp}')), f'{m}.ru': jl(M('ru_m')), f'{m}.rv': jl(M('rv_m')), f'{m}.ww': jl(M('ww_m'))}
@@ -175,14 +179,17 @@ def main():
         tests = {t['id']: t for t in doc['models'][model].get('tests', [])}
         for case in cases:
             run, call = case[:2]
+            if FILL_RUNS and run not in FILL_RUNS:
+                continue
             ov, asserts, what, rules = fn(*case)
             tid = f'{prefix}_{run}_call{call}' + (f'_{case[2]}' if len(case) > 2 else '')
             tests[tid] = {
                 'id': tid,
                 'description': (f'Reference: {build(run)}, {RUNS[run]}; dump call {call} = {(mp_stage if fn is mp_interface else stage)(call)}; {what}. '
                                 + ('' if fn is mp_interface else 'Lateral rules injected: grids/wrf_arw_c open along x and y. ')
-                                + f'Every map factor is 1. '
-                                f'{TOL} Filled by tools/fill_wrf_moist_tests.py.'),
+                                + ('The map factors are non-uniform (0.95 to 1.05, conformal), the size of the 36 km CONUS Lambert grid\'s, so every '
+                                   'map-factor term is exercised. ' if 'rot' in run else 'Every map factor is 1. ')
+                                + f'{TOL} Filled by tools/fill_wrf_moist_tests.py.'),
                 'time_span': {'start': 0.0, 'end': 0.0},
                 **({'operator_imports': imports(rules)} if rules else {}),
                 'parameter_overrides': ov,
