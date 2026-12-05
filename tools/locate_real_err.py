@@ -22,7 +22,7 @@ E = {'U': get('u', 'EqWeatherDryIdealSplit.U') * msfuy[None] / H(muu),
      'PH': get('w', 'EqWeatherDryIdealSplit.ph'), 'THM': get('mass', 'EqWeatherDryIdealSplit.Th') / H(mut),
      'MU': mu, 'QVAPOR': get('mass', 'EqWeatherMoistScalars.Q_qv') / H(mut)}
 nc = netCDF4.Dataset(wo); times = [b''.join(x).decode() for x in nc.variables['Times'][:]]
-k = [i for i, s in enumerate(times) if int(s[11:13]) * 3600 + int(s[14:16]) * 60 + int(s[17:19]) == round(t)][0]
+k = [i for i, s in enumerate(times) if (int(s[8:10]) - 25) * 86400 + int(s[11:13]) * 3600 + int(s[14:16]) * 60 + int(s[17:19]) == round(t)][0]
 print(f't = {t:.0f} s (wrfout record {k})')
 for f, e in E.items():
     w = np.asarray(nc.variables[f][k], float); d = np.abs(e - w); ny, nx = d.shape[-2:]
