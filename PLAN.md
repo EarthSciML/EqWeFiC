@@ -2562,6 +2562,28 @@ SW → RRTM LW → Noah → Tiedtke → GWDO):
     re-measured here. Note and numbers: `data/eqwefic/notes/scm24h_gate.md`; case,
     scripts and outputs in `data/eqwefic/scm24h_gate_20261202/`.
 
+3.4 **Real-data CONUS EqWeather (scoping only, 2026-12-04).** Target: 12 km Lambert,
+    425 × 300 × 50, dt 72 s, 24 h, the §1 suite with Noah, New Tiedtke and GWDO on,
+    `diff_opt 2 km_opt 4`, specified/relaxation boundaries from `wrfbdy`, compared with
+    WRF 4.8 `em_real` on the same `real.exe` output. Full gap table, cost extrapolation,
+    testing strategy and open decisions: `data/eqwefic/notes/conus_scoping.md`.
+    - **Milestones:** M0 measure full-physics cost at 40³–80³, fix the `every`-map clock,
+      zarr from `esm run`. M1: a small flat 12 km real-data domain for 6 h, which needs
+      wrfinput/wrfbdy ingestion, map-factor tests at non-unity values,
+      `hypsometric_opt 2`, specified/relax boundaries, `damp_opt 3` + `w_damping` and
+      water/SST. M2: the same domain for 24 h with the full suite, adding Noah,
+      New Tiedtke and GWDO in 3-D and km_opt 4. M3: Last Chance d01 (real terrain),
+      with threads, memory and planner scaling. M4: CONUS on one `ctessum` node, then
+      MPI only if that fails.
+    - **Critical path:** ingestion → specified/relax boundaries → the M1 deterministic
+      gate → EarthSciIntegrator threading, memory (#142) and planner size-independence.
+      The integrator half can start now.
+    - **Extrapolated cost** (from the 40³ dry measurement, physics factor assumed):
+      14–28 h per simulated day on 40 threads and ~500 GB before memory work. Neither
+      fits one node yet.
+    - **Acceptance:** past the first threshold flip, the gate is statistical: within
+      WRF's own spread under a 1e-14 perturbation.
+
 ## 6. Test and authoring conventions (normative; summarized in CLAUDE.md)
 
 - Tendencies are observeds; assert at `time: 0.0`. Trajectory assertions only
