@@ -2590,6 +2590,15 @@ SW → RRTM LW → Noah → Tiedtke → GWDO):
       that diffusion must take K as an input field; and our §1 physics suite, not
       WRF's `CONUS` suite. Still open: parallelism route, acceptance gate, compute
       allocation.
+    - **First target re-ordered by the user (2026-12-04): a coarse CONUS run, not a
+      small flat domain.** 36 km Lambert over CONUS (~125 × 85 × 40, ~0.4 M cells,
+      dt 180 s, 24 h on 2012-06-25) fits one `ctessum` node single-threaded: an
+      extrapolated ~6–13 h and ~15–20 GB (from the 40³ dry measurement, physics
+      factor 5–10 assumed). It needs the M1/M2 content (ingestion, map factors,
+      specified/relax boundaries, `hypsometric_opt 2`, `damp_opt 3` + `w_damping`,
+      water/SST, real terrain, the full suite in 3-D) but not the M3/M4 integrator
+      scaling, which moves off the critical path until resolution is raised (24 km
+      is ~1 M cells and ~20–45 h; 12 km needs the scaling work).
 
 ## 6. Test and authoring conventions (normative; summarized in CLAUDE.md)
 
