@@ -53,8 +53,16 @@ CASES = {
                'em_quarter_ss made dry over an isolated 3-D bell-shaped hill (ideal.exe with ESM_IDEAL_HILL=500: ht = '
                '500 m/(1 + r^2/(2 dx)^2)^1.5, 10 to 500 m), hybrid_opt 2 (c1h up to 1.6 near the ground), open x and y, '
                'NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, diff_opt 0, damp_opt 0, smdiv 0.1, emdiv 0.01'),
+    'qss_rot': ('qss_rot_open_noemdiv', 'open', 'open',
+                'em_quarter_ss dry with open x and y, NX 10, NY 9, NLEV 8, dx 2 km, dt 12 s, smdiv 0.1, emdiv 0, initialised '
+                'by ideal.exe with ESM_IDEAL_ROT set: smooth NON-UNIFORM conformal map factors (msftx = msfty from 0.95 to '
+                '1.047, each evaluated at its own staggered point), a varying Coriolis pair and a grid rotation'),
+    'qss_rot_em': ('qss_rot_open', 'open', 'open',
+                   'em_quarter_ss dry as qss_rot (ESM_IDEAL_ROT map factors) with WRF\'s default acoustic damping smdiv '
+                   '0.1 and emdiv 0.01 (and diff_opt 2, damp_opt 2, which enter only the slow tendencies)'),
 }
 TERRAIN = ('hill2d', 'hill3d')  # runs of code/.build-cache/wrf-r8-terrain (ctessum-claude/WRF cf092a53)
+ROT = ('qss_rot', 'qss_rot_em')  # runs of code/.build-cache/wrf-r8-tendf (ctessum-claude/WRF 380e4cf8), data/eqwefic/wrf_small_step/run_rot.sh
 # substep -> (step, stage, iteration) for time_step_sound 6: 1 + 3 + 6 substeps a step
 SUB = {}
 n = 0
@@ -195,7 +203,8 @@ def face_diff(m, periodic):
 # the run that differs from a case's run only in emdiv = 0: at call 2 (the first substep of step 1's stage 2) both read
 # identical inputs, since stage 1's single substep has mudf = 0 and no smdiv history, so their u and v after advance_uv
 # differ by exactly WRF's filter increment
-EM_OFF = {'grav2d': 'grav2d_nodiff_smdivonly', 'qss_periodic_em': 'qss_periodic_noemdiv', 'qss_open_em': 'qss_open_noemdiv'}
+EM_OFF = {'grav2d': 'grav2d_nodiff_smdivonly', 'qss_periodic_em': 'qss_periodic_noemdiv', 'qss_open_em': 'qss_open_noemdiv',
+          'qss_rot_em': 'qss_rot_open_noemdiv'}
 EM_CALLS = [1, 2, 8, 12]
 
 
@@ -247,32 +256,38 @@ def mass(run, call):
     """advance_mu_t's dmdt and ww are calc_ww_cp of the CURRENT full mass fluxes U* + U''."""
     S, Q = dumps(run, call)
     m = 'WRFVerticalMassFlux'
-    assert np.all(Q('mu_tend') == 0.0) and np.all(Q('msftx') == 1.0) and np.all(Q('msfty') == 1.0), run
+    assert np.all(Q('mu_tend') == 0.0), run
+    assert run in [CASES[c][0] for c in ROT] or (np.all(Q('msftx') == 1.0) and np.all(Q('msfty') == 1.0)), run
     c1h, c2h = Q('c1h'), Q('c2h')
     ru = S('uv_u') + (c1h[None, :, None] * Q('muu')[:, None, :] + c2h[None, :, None]) * Q('u_save') / Q('msfuy')[:, None, :]
     rv = S('uv_v') + (c1h[None, :, None] * Q('muv')[:, None, :] + c2h[None, :, None]) * Q('v_save') * Q('msfvx_inv')[:, None, :]
     dnw = np.asarray(Q('dnw'))
     ov = {f'{m}.ru': jl(ru), f'{m}.rv': jl(rv), f'{m}.c1h': jl(c1h), f'{m}.dnw': jl(dnw), f'{m}.msftx': jl(Q('msftx')),
+          f'{m}.msfty': jl(Q('msfty')),
           f'{m}.znw': np.concatenate([[1.0], 1.0 + np.cumsum(dnw)]).tolist()}
     ov.update({f'{m}.{k}': float(Q(k)) for k in ['rdx', 'rdy']})
     term = float(Q('rdx')) * float(np.abs(ru).max()) * float(np.abs(dnw).max())
-    asserts = [check(m, 'dmu_dt', 'x,y', S('mut_mudf'), term), check(m, 'ww', 'x,y,ln', S('mut_ww') + Q('ww1'), term)]
+    # advance_mu_t's dmdt is m_y times calc_ww_cp's (vertical_mass_flux.esm): dmu_dt_mass, which is dmu_dt at m_y = 1
+    asserts = [check(m, 'dmu_dt_mass', 'x,y', S('mut_mudf'), term), check(m, 'ww', 'x,y,ln', S('mut_ww') + Q('ww1'), term)]
     what = ('advance_mu_t: the full mass fluxes it differences, u_2 + (c1h muu + c2h) u_save/msfuy after advance_uv (and '
-            'the same for v), and its outputs mudf = dmdt + mu_tend (mu_tend 0) and ww + ww_save; both bounds are 1e-9 '
+            'the same for v), and its outputs mudf = dmdt + mu_tend (mu_tend 0; against dmu_dt_mass, advance_mu_t\'s '
+            'msftx msfty placement) and ww + ww_save; both bounds are 1e-9 '
             'times the larger of the field\'s max and one summed divergence term, rdx max|ru| max|dnw| (%.3g Pa/s), '
             'since the sums nearly cancel' % term)
     return ov, asserts, what
 
 
 COMPONENTS = {
-    'acoustic_pressure.esm': ('WRFAcousticPressure', pressure, 'ac_prho', ['grav2d_nodamp', 'grav2d', 'qss_periodic', 'qss_open'] + list(TERRAIN)),
-    'acoustic_theta.esm': ('WRFAcousticTheta', theta, 'ac_theta', ['grav2d_nodamp', 'qss_periodic', 'qss_open'] + list(TERRAIN)),
-    'acoustic_vertical.esm': ('WRFAcousticVertical', vertical, 'ac_w', ['grav2d_nodamp', 'qss_periodic', 'qss_open'] + list(TERRAIN)),
-    'horizontal_pressure_gradient.esm': ('WRFHorizontalPressureGradient', momentum, 'ac_uv', ['grav2d_nodamp', 'qss_periodic', 'qss_open'] + list(TERRAIN)),
-    'vertical_mass_flux.esm': ('WRFVerticalMassFlux', mass, 'ac_mu', ['grav2d_nodamp', 'qss_periodic', 'qss_open'] + list(TERRAIN)),
-    'external_mode_filter.esm': ('WRFExternalModeFilter', filter_em, 'ac_em', ['grav2d', 'qss_periodic_em', 'qss_open_em'] + list(TERRAIN), EM_CALLS),
+    'acoustic_pressure.esm': ('WRFAcousticPressure', pressure, 'ac_prho', ['grav2d_nodamp', 'grav2d', 'qss_periodic', 'qss_open'] + list(TERRAIN) + ['qss_rot']),
+    'acoustic_theta.esm': ('WRFAcousticTheta', theta, 'ac_theta', ['grav2d_nodamp', 'qss_periodic', 'qss_open'] + list(TERRAIN) + ['qss_rot']),
+    'acoustic_vertical.esm': ('WRFAcousticVertical', vertical, 'ac_w', ['grav2d_nodamp', 'qss_periodic', 'qss_open'] + list(TERRAIN) + ['qss_rot']),
+    'horizontal_pressure_gradient.esm': ('WRFHorizontalPressureGradient', momentum, 'ac_uv', ['grav2d_nodamp', 'qss_periodic', 'qss_open'] + list(TERRAIN) + ['qss_rot']),
+    'vertical_mass_flux.esm': ('WRFVerticalMassFlux', mass, 'ac_mu', ['grav2d_nodamp', 'qss_periodic', 'qss_open'] + list(TERRAIN) + ['qss_rot']),
+    'external_mode_filter.esm': ('WRFExternalModeFilter', filter_em, 'ac_em', ['grav2d', 'qss_periodic_em', 'qss_open_em'] + list(TERRAIN) + ['qss_rot_em'], EM_CALLS),
 }
 ONLY_CASES = os.environ.get('FILL_CASES', '').split(',') if os.environ.get('FILL_CASES') else None
+MSF_ROT = ('The map factors are non-uniform (0.95 to 1.05, conformal), the size of the 36 km CONUS Lambert grid\'s '
+           '(data/eqwefic/conus36), so every map-factor term of the routine is exercised.')
 
 
 def main(only=None):
@@ -295,10 +310,12 @@ def main(only=None):
                     'id': tid,
                     'description': (f'Reference: WRF 4.8 r8 build (gfortran -fdefault-real-8; '
                                     + ('code/.build-cache/wrf-r8-terrain, ctessum-claude/WRF cf092a53' if case in TERRAIN else
+                                       'code/.build-cache/wrf-r8-tendf, ctessum-claude/WRF earthsciml-instrumented 380e4cf8' if case in ROT else
                                        'code/.build-cache/wrf-r8-smallstep, ctessum-claude/WRF earthsciml-instrumented 67de9ffb')
                                     + f'), {cdesc}; {where(call)}; '
-                                    f'{what}. Lateral rules injected: grids/wrf_arw_c {bx} along x, {by} along y. Every '
-                                    f'map factor is 1. Each assertion is the Linf error over the whole field, bounded by '
+                                    f'{what}. Lateral rules injected: grids/wrf_arw_c {bx} along x, {by} along y. '
+                                    + (MSF_ROT if case in ROT else 'Every map factor is 1.') +
+                                    f' Each assertion is the Linf error over the whole field, bounded by '
                                     f'{REL:g} times the largest |WRF value| of that field. Filled by '
                                     f'tools/fill_wrf_acoustic_tests.py.'),
                     'time_span': {'start': 0.0, 'end': 0.0},

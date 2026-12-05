@@ -31,8 +31,12 @@ RUNS = {
     'qss_moist_pdlim': 'moist_adv_opt 1, the qss sounding with qv set to 0 above 3 km (runs/qss_moist_pdlim/input_sounding), '
                        'so the third-order vertical flux undershoots at the moisture top and the limiter acts on 219-341 '
                        'cells of every stage-3 call (data/eqwefic/arw_moist/pd_check.py)',
+    'qss_rot_moist': 'moist_adv_opt 1 as qss_moist (the limiter never acts), initialised by ideal.exe with ESM_IDEAL_ROT set (data/eqwefic/wrf_small_step/'
+                     'run_rot.sh): smooth NON-UNIFORM conformal map factors (msftx = msfty from 0.95 to 1.047, each at its '
+                     'own staggered point), a varying Coriolis pair and a grid rotation'
 }
-CASES = [('qss_moist', 3), ('qss_moist', 30), ('qss_moist_pdlim', 3), ('qss_moist_pdlim', 15), ('qss_moist_pdlim', 30)]
+CASES = [('qss_moist', 3), ('qss_moist', 30), ('qss_moist_pdlim', 3), ('qss_moist_pdlim', 15), ('qss_moist_pdlim', 30),
+         ('qss_rot_moist', 3), ('qss_rot_moist', 30)]
 OPS = ['stencils/wrf_flux_x_open', 'stencils/wrf_flux_y_open', 'stencils/wrf_flux_lev',
        'stencils/wrf_upwind_x_open', 'stencils/wrf_upwind_y_open', 'stencils/wrf_upwind_lev',
        'stencils/wrf_avg_x_open', 'stencils/wrf_avg_y_open', 'stencils/wrf_avg_x_2d_open', 'stencils/wrf_avg_y_2d_open',
@@ -65,13 +69,16 @@ def main():
     doc = json.load(open(path))
     tests = {t['id']: t for t in doc['models'][model].get('tests', [])}
     for run, call in CASES:
+        if fm.FILL_RUNS and run not in fm.FILL_RUNS:
+            continue
         ov, asserts, what = advection_pd(run, call)
         tid = f'adv_pd_{run}_call{call}'
         tests[tid] = {
             'id': tid,
             'description': (f'Reference: {BUILD}, {RUNS[run]}; dump call {call} = {stage(call)}; {what}. '
-                            f'Operators injected: grids/wrf_arw_c open along x and y. Every map factor is 1. '
-                            f'{TOL} Filled by tools/fill_wrf_pd_tests.py.'),
+                            f'Operators injected: grids/wrf_arw_c open along x and y. ' + ('The map factors are non-uniform (0.95 to 1.05, conformal), the size of the 36 km CONUS Lambert grid\'s, so every '
+                            'map-factor term is exercised. ' if 'rot' in run else 'Every map factor is 1. ')
+                            + f'{TOL} Filled by tools/fill_wrf_pd_tests.py.'),
             'time_span': {'start': 0.0, 'end': 0.0},
             'operator_imports': imports(OPS),
             'parameter_overrides': ov,
