@@ -2583,6 +2583,13 @@ SW → RRTM LW → Noah → Tiedtke → GWDO):
       fits one node yet.
     - **Acceptance:** past the first threshold flip, the gate is statistical: within
       WRF's own spread under a 1e-14 perturbation.
+    - **Decided by the user (2026-12-04):** ingest WRF's own `real.exe` output
+      (`wrfinput`/`wrfbdy`) rather than transcribing `real.exe`; case date
+      2012-06-25 (shares the ERA5 data and the Last Chance case); `diff_opt 2,
+      km_opt 4`, reusing the stress-tensor diffusion of the `km_opt 2` TKE work, so
+      that diffusion must take K as an input field; and our §1 physics suite, not
+      WRF's `CONUS` suite. Still open: parallelism route, acceptance gate, compute
+      allocation.
 
 ## 6. Test and authoring conventions (normative; summarized in CLAUDE.md)
 
