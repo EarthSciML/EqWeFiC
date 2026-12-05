@@ -2,7 +2,7 @@
  "esm": "2.4.0",
  "metadata": {
   "name": "eqweather_dry_ideal_split_state",
-  "description": "The host and the stage-predictor state of the dry WRF-ARW dynamics on the C-grid as a time-split model, mounted by reference (with the `model` selector) by couplings/eqweather_dry_ideal_split.esm (periodic) and couplings/eqweather_dry_ideal_split_open.esm (open), which inject the lateral rule family on the mount edge; the wiring is couplings/lib/eqweather_dry_ideal_split_coupling.esm beside the large step's couplings/lib/eqweather_dry_ideal_coupling.esm. Neither model imports a discretization (esm-spec 9.7.10).\n\nThe host EqWeatherDryIdealSplit advances what WRF's RK3 and acoustic steps advance, the coupled momenta U, V, W (mass times velocity over map factor), the coupled perturbation potential temperature Theta = (c1h mu + c2h) theta', the perturbation geopotential phi' and the perturbation dry column mass mu', and diagnoses from them the u, v, w, theta', mu_t, mu_u, mu_v and mass fluxes that the large-step components read. Each state's tendency is the sum of a large-step, an acoustic and a frozen part:\n\n  dU/dt     = ru_tend + F_U(p'' + smdiv (p'' - p''_m1), alpha'', phi'', mu'') + E_U(mudf) + Ray_U + Diff_U   (rk_tendency; advance_uv)\n  dV/dt     = rv_tend + F_V(...) + E_V(mudf) + Ray_V + Diff_V\n  dmu/dt    = -integral of the divergence of (U, V) over the column   (advance_mu_t)\n  dTheta/dt = m_y t_tend - div(U'' theta*, V'' theta*, Omega'' theta*) + Ray_Th + Diff_Th  (advance_mu_t)\n  dW/dt     = rw_tend + vertical pressure gradient and buoyancy of the perturbations + Ray_W + Diff_W   (advance_w)\n  dphi/dt   = m_y ph_tend / (c1f mu* + c2f) + m_y (g W'' - Omega'' dphi*/deta) / (c1f mu* + c2f)\n\neach written as a sum of named host observeds, one per process (ru_tend_dyn + ac_pg_u_in + ac_em_u_in + ray_u_in + diff_u_in, ...), because a run config that lists the host in `inline` splits a tendency into operators by its summands outside any faq.\n\nThe acoustic parts are written in WRF's small-step variables, the perturbations x'' = x - x* from the RK stage's predictor y* (AcState): F_U and F_V are the horizontal pressure gradient (AcPg, the same component as the large step's Pg) evaluated on the perturbation pressure, inverse density, geopotential and column mass with the predictor's coefficients; p'' and alpha'' come from the linearised equation of state (AcP, acoustic_pressure.esm); the column-mass tendency and Omega of the current mass fluxes from the continuity diagnosis (AcVmf, vertical_mass_flux.esm); Theta's and W/phi's terms from acoustic_theta.esm (AcTh) and acoustic_vertical.esm (AcW); E_U and E_V from the external-mode filter (Em, external_mode_filter.esm). At y = y* every perturbation is 0 and every acoustic part vanishes, so integrated continuously (esm test, diffsol) this is the full compressible system with every term at the current state; the split appears only when EarthSciIntegrator's split_explicit node (D175) evaluates the large-step operator once per RK stage at y* and holds AcState's predictor copies (U_s, ..., c2a_s, alt_s, mut_s, ww_s) over the stage's substeps (hold, D176). Operator partition of a run config: slow Eos, Pg, Vmf, Adv, Geo, Pgb, Rot; fast, in forward-backward order, AcPg and Em, then AcVmf, AcTh and AcW; frozen Ray and Diff.\n\nDIFFUSION AND DAMPING. Ray (the damp_opt 2 Rayleigh damping, rayleigh_damping.esm, reading the host's sounding u_base, v_base, t_base, z_base and dampcoef, zdamp) and Diff (the diff_opt 1 constant-K diffusion on eta surfaces with km_opt 1 and no PBL scheme, constant_k_diffusion.esm, reading t_init, xkmhd = khdif, xkhh = khdif/prandtl, kvdif and the full inverse density of Eos) are frozen operators of split_explicit: evaluated once per big step at its start and added unchanged to every RK stage, as WRF's rk_tendency forward step fills the *_tendf arrays at RK stage 1 and rk_addtend_dry adds them to each stage; integrated continuously they are ordinary tendencies at the current state. dampcoef = 0 and xkmhd = xkhh = kvdif = 0 (the defaults) switch them off.\n\nWRF's divergence damping (smdiv) reads the previous substep's pressure and its external-mode filter (emdiv) the previous substep's column-mass tendency; neither is a function of the state. The damping is written with AcState.p_m1 = p'' (acoustic_pressure.esm), so that integrated continuously it is 0, and a run config whose split_explicit node lags that observed (EarthSciIntegrator D177, lag: [AcState.p_m1]) hands the fast operator its value at the start of the previous substep, which is WRF's damping exactly. The filter is written with AcState.mudf = AcVmf.dmu_dt, and the run config carries it (carry: [AcState.mudf]): the fast operator reads its value at the end of the step's previous substep, across RK stages, and 0 in the step's first substep, which is WRF's mudf (small_step_prep zeroes it only at rk_step 1). Integrated continuously, or under a run config that does not carry it, the filter reads the current tendency, -emdiv dx^2 d(dmu/dt)/dx / dts, the continuous limit of WRF's filter rather than 0; so a run with emdiv != 0 needs the carry, and one with smdiv != 0 the lag (tools/split_run_case.py checks both). The filter's tendency divides by the substep dts, a parameter that must equal the run config's step over its substeps (see dts).\n\nWHAT IS NOT WRF HERE, AND WHY. (1) WRF's advance_w divides by the column mass at two time levels (FORTRAN_BUGS N130): the buoyancy by mu_ts after this substep's advance_mu_t, phi's old-w half and the implicit coefficients by the predictor's mu_t, phi's new-w half by mu_ts. A theta-step of a state function cannot do that; here dphi uses mu_t* and the buoyancy the current mu_t (AcW.muts), the closest single choice, and mapping AcW.muts from AcState.mut_s instead gives WRF-with-one-time-level to round-off. (2) EarthSciIntegrator's theta-step weights the TENDENCY at the old and new substep states, while WRF weights the perturbation STATE (t_2ave, muave) and divides by the new column mass; the two agree where the tendency is linear in the substep's states, and differ in the buoyancy by a term of second order in the perturbations. (3) w damping, damp_opt 3, top_lid, sixth-order filtering, deformation-based K (km_opt 2/4), specified (relaxation) lateral boundaries and moisture are not in the model yet (terrain is, below).\n\nTERRAIN: THE GROUND W. Over terrain the ground interface carries the kinematic condition w = u.grad(h), which WRF imposes diagnostically and in two forms (components/atmospheric_dynamics/wrf_arw_3d/terrain_lower_boundary.esm, mounted as Lbc): in each acoustic substep advance_w sets the small-step perturbation of the coupled ground W to the slope times the perturbation of the coupled momenta, W''(1) = W_sfc(U'', V''), and after each time step set_w_surface resets the uncoupled ground w to the slope times the uncoupled wind, w(1) = w_sfc(u, v). Nothing inside a substep reads W''(1) (calc_coef_w's a(2) = 0), so what the rest of the model sees is its value at the end of each RK stage, W(1) = W*(1) + W_sfc(U - U*, V - V*); W_sfc is linear, so W(1) - W_sfc(U, V) is the same at the end of every stage of a step as at its start. The host therefore carries that offset as a state wsd held constant over the step (set at the step's start from wsd_reset = W(1) - W_sfc(U, V), an EarthSciIntegrator map in the run config) and reads the ground W everywhere through W_eff = W_sfc(U, V) + wsd: at each stage predictor that is exactly WRF's ground W, and the large-step operators (the vertical advection of w, the curvature terms, the diffusion and damping of w) read w and rw from W_eff. The prognostic W's ground value is not read; a second map sets it at the end of every step to set_w_surface's value (W_reset), so that the next step's wsd and the written output are WRF's. The two masses differ (W_sfc couples U and V with the column mass at the u and v points, set_w_surface the uncoupled wind with the mass at the cell), which is why the offset is not 0 and is not a constant of the run. On flat ground W_sfc = w_sfc = 0, wsd = 0 and W_eff's ground value is 0, as before.",
+  "description": "The host and the stage-predictor state of the dry WRF-ARW dynamics on the C-grid as a time-split model, mounted by reference (with the `model` selector) by couplings/eqweather_dry_ideal_split.esm (periodic) and couplings/eqweather_dry_ideal_split_open.esm (open), which inject the lateral rule family on the mount edge; the wiring is couplings/lib/eqweather_dry_ideal_split_coupling.esm beside the large step's couplings/lib/eqweather_dry_ideal_coupling.esm. Neither model imports a discretization (esm-spec 9.7.10).\n\nThe host EqWeatherDryIdealSplit advances what WRF's RK3 and acoustic steps advance, the coupled momenta U, V, W (mass times velocity over map factor), the coupled perturbation potential temperature Theta = (c1h mu + c2h) theta', the perturbation geopotential phi' and the perturbation dry column mass mu', and diagnoses from them the u, v, w, theta', mu_t, mu_u, mu_v and mass fluxes that the large-step components read. Each state's tendency is the sum of a large-step, an acoustic and a frozen part:\n\n  dU/dt     = ru_tend + F_U(p'' + smdiv (p'' - p''_m1), alpha'', phi'', mu'') + E_U(mudf) + Ray_U + Diff_U   (rk_tendency; advance_uv)\n  dV/dt     = rv_tend + F_V(...) + E_V(mudf) + Ray_V + Diff_V\n  dmu/dt    = -integral of the divergence of (U, V) over the column   (advance_mu_t)\n  dTheta/dt = m_y t_tend - div(U'' theta*, V'' theta*, Omega'' theta*) + Ray_Th + Diff_Th  (advance_mu_t)\n  dW/dt     = rw_tend + vertical pressure gradient and buoyancy of the perturbations + Ray_W + Diff_W   (advance_w)\n  dphi/dt   = m_y ph_tend / (c1f mu* + c2f) + m_y (g W'' - Omega'' dphi*/deta) / (c1f mu* + c2f)\n\neach written as a sum of named host observeds, one per process (ru_tend_dyn + ac_pg_u_in + ac_em_u_in + ray_u_in + diff_u_in, ...), because a run config that lists the host in `inline` splits a tendency into operators by its summands outside any faq.\n\nThe acoustic parts are written in WRF's small-step variables, the perturbations x'' = x - x* from the RK stage's predictor y* (AcState): F_U and F_V are the horizontal pressure gradient (AcPg, the same component as the large step's Pg) evaluated on the perturbation pressure, inverse density, geopotential and column mass with the predictor's coefficients; p'' and alpha'' come from the linearised equation of state (AcP, acoustic_pressure.esm); the column-mass tendency and Omega of the current mass fluxes from the continuity diagnosis (AcVmf, vertical_mass_flux.esm); Theta's and W/phi's terms from acoustic_theta.esm (AcTh) and acoustic_vertical.esm (AcW); E_U and E_V from the external-mode filter (Em, external_mode_filter.esm). At y = y* every perturbation is 0 and every acoustic part vanishes, so integrated continuously (esm test, diffsol) this is the full compressible system with every term at the current state; the split appears only when EarthSciIntegrator's split_explicit node (D175) evaluates the large-step operator once per RK stage at y* and holds AcState's predictor copies (U_s, ..., c2a_s, alt_s, mut_s, ww_s) over the stage's substeps (hold, D176). Operator partition of a run config: slow Eos, Pg, Vmf, Adv, Geo, Pgb, Rot; fast, in forward-backward order, AcPg and Em, then AcVmf, AcTh and AcW; frozen Ray and Diff.\n\nDIFFUSION AND DAMPING. Ray (the damp_opt 2 Rayleigh damping, rayleigh_damping.esm, reading the host's sounding u_base, v_base, t_base, z_base and dampcoef, zdamp) and Diff (the diff_opt 1 constant-K diffusion on eta surfaces with km_opt 1 and no PBL scheme, constant_k_diffusion.esm, reading t_init, xkmhd = khdif, xkhh = khdif/prandtl, kvdif and the full inverse density of Eos) are frozen operators of split_explicit: evaluated once per big step at its start and added unchanged to every RK stage, as WRF's rk_tendency forward step fills the *_tendf arrays at RK stage 1 and rk_addtend_dry adds them to each stage; integrated continuously they are ordinary tendencies at the current state. dampcoef = 0 and xkmhd = xkhh = kvdif = 0 (the defaults) switch them off.\n\nWRF's divergence damping (smdiv) reads the previous substep's pressure and its external-mode filter (emdiv) the previous substep's column-mass tendency; neither is a function of the state. The damping is written with AcState.p_m1 = p'' (acoustic_pressure.esm), so that integrated continuously it is 0, and a run config whose split_explicit node lags that observed (EarthSciIntegrator D177, lag: [AcState.p_m1]) hands the fast operator its value at the start of the previous substep, which is WRF's damping exactly. The filter is written with AcState.mudf = AcVmf.dmu_dt, and the run config carries it (carry: [AcState.mudf]): the fast operator reads its value at the end of the step's previous substep, across RK stages, and 0 in the step's first substep, which is WRF's mudf (small_step_prep zeroes it only at rk_step 1). Integrated continuously, or under a run config that does not carry it, the filter reads the current tendency, -emdiv dx^2 d(dmu/dt)/dx / dts, the continuous limit of WRF's filter rather than 0; so a run with emdiv != 0 needs the carry, and one with smdiv != 0 the lag (tools/split_run_case.py checks both). The filter's tendency divides by the substep dts, a parameter that must equal the run config's step over its substeps (see dts).\n\nWHAT IS NOT WRF HERE, AND WHY. (1) WRF's advance_w divides by the column mass at two time levels (FORTRAN_BUGS N130): the buoyancy by mu_ts after this substep's advance_mu_t, phi's old-w half and the implicit coefficients by the predictor's mu_t, phi's new-w half by mu_ts. A theta-step of a state function cannot do that; here dphi uses mu_t* and the buoyancy the current mu_t (AcW.muts), the closest single choice, and mapping AcW.muts from AcState.mut_s instead gives WRF-with-one-time-level to round-off. (2) EarthSciIntegrator's theta-step weights the TENDENCY at the old and new substep states, while WRF weights the perturbation STATE (t_2ave, muave) and divides by the new column mass; the two agree where the tendency is linear in the substep's states, and differ in the buoyancy by a term of second order in the perturbations. (3) w damping, damp_opt 3, top_lid, sixth-order filtering, deformation-based K (km_opt 2/4), specified (relaxation) lateral boundaries and moisture are not in the model yet (terrain is, below).\n\nTERRAIN: THE GROUND W. Over terrain the ground interface carries the kinematic condition w = u.grad(h), which WRF imposes diagnostically and in two forms (components/atmospheric_dynamics/wrf_arw_3d/terrain_lower_boundary.esm, mounted as Lbc): in each acoustic substep advance_w sets the small-step perturbation of the coupled ground W to the slope times the perturbation of the coupled momenta, W''(1) = W_sfc(U'', V''), and after each time step set_w_surface resets the uncoupled ground w to the slope times the uncoupled wind, w(1) = w_sfc(u, v). Nothing inside a substep reads W''(1) (calc_coef_w's a(2) = 0), so what the rest of the model sees is its value at the end of each RK stage, W(1) = W*(1) + W_sfc(U - U*, V - V*); W_sfc is linear, so W(1) - W_sfc(U, V) is the same at the end of every stage of a step as at its start. The host therefore carries that offset as a state wsd held constant over the step (set at the step's start from wsd_reset = W(1) - W_sfc(U, V), an EarthSciIntegrator map in the run config) and reads the ground W everywhere through W_eff = W_sfc(U, V) + wsd: at each stage predictor that is exactly WRF's ground W, and the large-step operators (the vertical advection of w, the curvature terms, the diffusion and damping of w) read w and rw from W_eff. The prognostic W's ground value is not read; a second map sets it at the end of every step to set_w_surface's value (W_reset), so that the next step's wsd and the written output are WRF's. The two masses differ (W_sfc couples U and V with the column mass at the u and v points, set_w_surface the uncoupled wind with the mass at the cell), which is why the offset is not 0 and is not a constant of the run. On flat ground W_sfc = w_sfc = 0, wsd = 0 and W_eff's ground value is 0, as before.\n\nSPECIFIED LATERAL BOUNDARIES (real-data runs; inert at the default spec_zone = 0, where every mask is 1 and every boundary term 0, so the ideal documents are unchanged: their counts and their split runs, the latter bitwise). With spec_zone = 1 every summand of the six tendencies is multiplied by an interior mask (int_u3, int_v3, int_n3, int_m3, int_m2: 0 on the outermost ring, as advance_uv, advance_mu_t and advance_w skip it); Theta's and phi's large-step terms take the mask inside their faq (th_tend_slow, ph_tend_slow) and mu's at its source (mu_tend = int_m2 ac_mu_in), because the planner splits a product into operators only over summands outside any faq. Each tendency then gains the boundary's two frozen terms, spec_*_in (the boundary tendency on the ring, WRFLateralBoundaryFrame) and relax_*_in (the Davies-Turner relaxation on rings 2 to 4, WRFLateralRelaxation); W has neither. At the end of each step the run config's maps apply WRF's step-end projections: U_final, V_final, Th_final, ph_final and mu_final put the post-step boundary value (bnd_*_in, from the frame evaluated with the post-step time since its record; phi uncoupled with the post-step mu_t) on the ring (spec_bdy_final), and W_reset gives the ring W its own step-start value plus the change of the adjacent interior column over the step (zero_grad_bdy, which copies the adjacent column's acoustic perturbation W'' at every small step; W_start holds the step-start W, set by a map at each step's start). Two departures from WRF, measured in the real-data run: inside a step the ring W stays at its step-start value (WRF updates it every small step), and the mu' relaxation, which WRF applies in RK stage 1 only (FORTRAN_BUGS B48), is its own operator that the real-data run config lists in split_explicit's frozen_first (EarthSciIntegrator D186: evaluated at the step's start and added to RK stage 1 only), which is WRF's placement exactly; integrated continuously it is an ordinary tendency.",
   "license": "MIT",
   "tags": [
    "wrf",
@@ -30,6 +30,11 @@
    "type": "integer",
    "default": 8,
    "description": "Eta layers."
+  },
+  "SPEC_ZONE": {
+   "type": "integer",
+   "default": 0,
+   "description": "spec_zone: width of the specified lateral-boundary ring (0 for the idealized documents, 1 for WRF's real-data default). An integer count of the grid, so a metaparameter bound at the mount edge, not a parameter: it shapes the interior masks and step-end projections, not the physics."
   }
  },
  "index_sets": {
@@ -78,6 +83,11 @@
  },
  "models": {
   "EqWeatherDryIdealSplit": {
+   "subsystems": {
+    "wrf": {
+     "ref": "../../lib/wrf_constants.esm"
+    }
+   },
    "variables": {
     "u": {
      "type": "unknown",
@@ -1310,6 +1320,351 @@
      ],
      "default": 0.0,
      "description": "coupling target: the last RK stage's removal of the previous step's microphysics heating forcing, -(c1h mu_t + c2h) h_diabatic (WRF small_step_finish), WRFHeatingRemoval.dTh_rm in couplings/eqweather_wsm6_ideal_split_open.esm, which its run config lists as split_explicit finish_last (EarthSciIntegrator D183). Zero, and owned by no component, in the documents without microphysics (their default_pointwise operator, frozen)."
+    },
+    "int_m3": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "1 at the mass points outside the specified zone, 0 inside it (advance_uv, advance_mu_t and advance_w start at ids+spec_zone and end at ide-1-spec_zone on a specified boundary). All 1 when spec_zone = 0."
+    },
+    "int_n3": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "int_m3 on the interfaces."
+    },
+    "int_m2": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "int_m3 for the 2-D column mass."
+    },
+    "int_u3": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "description": "int_m3 at the u points (the outermost x faces and the outermost rows are the u ring)."
+    },
+    "int_v3": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "description": "int_m3 at the v points."
+    },
+    "spec_u_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the tendency of U on the specified ring, its boundary tendency (WRFLateralBoundaryFrame, spec_bdytend; a frozen term). 0 elsewhere and on a domain without a specified boundary."
+    },
+    "relax_u_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the Davies-Turner relaxation of U toward the boundary value on the relaxation rings (WRFLateralRelaxation, relax_bdytend; a frozen term). 0 elsewhere and on a domain without a specified boundary."
+    },
+    "spec_v_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the tendency of V on the specified ring, its boundary tendency (WRFLateralBoundaryFrame, spec_bdytend; a frozen term). 0 elsewhere and on a domain without a specified boundary."
+    },
+    "relax_v_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the Davies-Turner relaxation of V toward the boundary value on the relaxation rings (WRFLateralRelaxation, relax_bdytend; a frozen term). 0 elsewhere and on a domain without a specified boundary."
+    },
+    "spec_th_in": {
+     "type": "parameter",
+     "units": "Pa*K/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the tendency of Theta on the specified ring, its boundary tendency (WRFLateralBoundaryFrame, spec_bdytend; a frozen term). 0 elsewhere and on a domain without a specified boundary."
+    },
+    "relax_th_in": {
+     "type": "parameter",
+     "units": "Pa*K/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the Davies-Turner relaxation of Theta toward the boundary value on the relaxation rings (WRFLateralRelaxation, relax_bdytend; a frozen term). 0 elsewhere and on a domain without a specified boundary."
+    },
+    "spec_ph_in": {
+     "type": "parameter",
+     "units": "m^2/s^3",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the tendency of phi' on the specified ring, its boundary tendency (WRFLateralBoundaryFrame, spec_bdytend; a frozen term). 0 elsewhere and on a domain without a specified boundary."
+    },
+    "relax_ph_in": {
+     "type": "parameter",
+     "units": "m^2/s^3",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the Davies-Turner relaxation of phi' toward the boundary value on the relaxation rings (WRFLateralRelaxation, relax_bdytend; a frozen term). 0 elsewhere and on a domain without a specified boundary."
+    },
+    "spec_mu_in": {
+     "type": "parameter",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the tendency of mu' on the specified ring, its boundary tendency (WRFLateralBoundaryFrame, spec_bdytend; a frozen term). 0 elsewhere and on a domain without a specified boundary."
+    },
+    "relax_mu_in": {
+     "type": "parameter",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the Davies-Turner relaxation of mu' toward the boundary value on the relaxation rings (WRFLateralRelaxation, relax_bdytend; a frozen term). 0 elsewhere and on a domain without a specified boundary."
+    },
+    "bnd_u_in": {
+     "type": "parameter",
+     "units": "Pa*m/s",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the boundary value of U at the end of the current step, B0 + (t - t_record) Bt evaluated after the step (WRFLateralBoundaryFrame.B_*, the frame mounted with the post-step time since its record); read only on the specified ring, by the u_final map."
+    },
+    "bnd_v_in": {
+     "type": "parameter",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the boundary value of V at the end of the current step, B0 + (t - t_record) Bt evaluated after the step (WRFLateralBoundaryFrame.B_*, the frame mounted with the post-step time since its record); read only on the specified ring, by the v_final map."
+    },
+    "bnd_th_in": {
+     "type": "parameter",
+     "units": "Pa*K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the boundary value of Theta at the end of the current step, B0 + (t - t_record) Bt evaluated after the step (WRFLateralBoundaryFrame.B_*, the frame mounted with the post-step time since its record); read only on the specified ring, by the th_final map."
+    },
+    "bnd_ph_in": {
+     "type": "parameter",
+     "units": "Pa*m^2/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the boundary value of the mass-coupled phi' (c1f mu_t + c2f) phi' at the end of the current step, B0 + (t - t_record) Bt evaluated after the step (WRFLateralBoundaryFrame.B_*, the frame mounted with the post-step time since its record); read only on the specified ring, by the ph_final map."
+    },
+    "bnd_mu_in": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the boundary value of mu' at the end of the current step, B0 + (t - t_record) Bt evaluated after the step (WRFLateralBoundaryFrame.B_*, the frame mounted with the post-step time since its record); read only on the specified ring, by the mu_final map."
+    },
+    "U_final": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x_stag",
+      "y",
+      "lev"
+     ],
+     "description": "U with the specified ring replaced by its boundary value: the run config's map sets U to this at the end of every step (WRF spec_bdy_final)."
+    },
+    "V_final": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y_stag",
+      "lev"
+     ],
+     "description": "V with the specified ring replaced by its boundary value (spec_bdy_final)."
+    },
+    "Th_final": {
+     "type": "unknown",
+     "units": "Pa*K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Theta with the specified ring replaced by its boundary value (spec_bdy_final)."
+    },
+    "ph_final": {
+     "type": "unknown",
+     "units": "m^2/s^2",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "phi' with the specified ring replaced by its boundary value, uncoupled with the post-step column mass (spec_bdy_final: ph = B/(c1f mu_t + c2f), the mu_t before mu' itself is reset)."
+    },
+    "mu_final": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "mu' with the specified ring replaced by its boundary value (spec_bdy_final)."
+    },
+    "W_start": {
+     "type": "unknown",
+     "units": "Pa*m/s",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "default": 0.0,
+     "description": "W at the start of the current step, constant over the step: the run config sets it from W at each step's start (an EarthSciIntegrator map) and holds it (zero tendency). Read only on a specified boundary, by W_reset's zero-gradient ring."
+    },
+    "wdamp_w_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "coupling target: the w_damping = 1 tendency of W (WRFVerticalVelocityDamping.drw_wdamp, rk_tendency's w_damp into rw_tendf, every RK stage). 0 by default."
+    },
+    "damp3_w_in": {
+     "type": "parameter",
+     "units": "Pa*m/s^2",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "coupling target: the damp_opt = 3 implicit damping of W (WRFImplicitWDamping.dw_damp), which a run config applies by one backward-Euler step after the acoustic w-phi operator in each substep (EarthSciIntegrator implicit_after, D185), as advance_w does. 0 by default."
+    },
+    "z_w": {
+     "type": "unknown",
+     "units": "m",
+     "shape": [
+      "x",
+      "y",
+      "lev_nodes"
+     ],
+     "description": "Height of the eta interfaces above sea level, z_w = (phi_b + phi')/g (WRF's z_at_w), for the deformation of the km_opt 4 closure."
+    },
+    "c3h": {
+     "type": "parameter",
+     "units": "1",
+     "default": 1.0,
+     "shape": [
+      "lev"
+     ],
+     "description": "Hybrid coefficient c3 of the layers (the dry hydrostatic pressure is c3 mu_d + c4 + p_top). Read by no host equation; carried for the equation of state's hypsometric_opt 2 and the base-state pressure of a real-data document."
+    },
+    "c4h": {
+     "type": "parameter",
+     "units": "Pa",
+     "default": 0.0,
+     "shape": [
+      "lev"
+     ],
+     "description": "Hybrid coefficient c4 of the layers (the dry hydrostatic pressure is c3 mu_d + c4 + p_top). Read by no host equation; carried for the equation of state's hypsometric_opt 2 and the base-state pressure of a real-data document."
+    },
+    "c3f": {
+     "type": "parameter",
+     "units": "1",
+     "default": 1.0,
+     "shape": [
+      "lev_nodes"
+     ],
+     "description": "Hybrid coefficient c3 of the interfaces (the dry hydrostatic pressure is c3 mu_d + c4 + p_top). Read by no host equation; carried for the equation of state's hypsometric_opt 2 and the base-state pressure of a real-data document."
+    },
+    "c4f": {
+     "type": "parameter",
+     "units": "Pa",
+     "default": 0.0,
+     "shape": [
+      "lev_nodes"
+     ],
+     "description": "Hybrid coefficient c4 of the interfaces (the dry hydrostatic pressure is c3 mu_d + c4 + p_top). Read by no host equation; carried for the equation of state's hypsometric_opt 2 and the base-state pressure of a real-data document."
+    },
+    "ptop": {
+     "type": "parameter",
+     "units": "Pa",
+     "default": 5000.0,
+     "description": "Pressure at the model top, p_top. Read by no host equation; carried like c3h..c4f."
     }
    },
    "equations": [
@@ -1320,6 +1675,16 @@
       "args": [
        "phb",
        "ph"
+      ]
+     }
+    },
+    {
+     "lhs": "z_w",
+     "rhs": {
+      "op": "/",
+      "args": [
+       "phi",
+       "wrf.g"
       ]
      }
     },
@@ -2118,12 +2483,199 @@
          ]
         },
         "expr": {
-         "op": "index",
+         "op": "ifelse",
          "args": [
-          "W",
-          "i",
-          "j",
-          "k"
+          {
+           "op": "<=",
+           "args": [
+            {
+             "op": "min",
+             "args": [
+              {
+               "op": "min",
+               "args": [
+                "i",
+                {
+                 "op": "-",
+                 "args": [
+                  {
+                   "op": "+",
+                   "args": [
+                    "NX",
+                    1
+                   ]
+                  },
+                  "i"
+                 ]
+                }
+               ]
+              },
+              {
+               "op": "min",
+               "args": [
+                "j",
+                {
+                 "op": "-",
+                 "args": [
+                  {
+                   "op": "+",
+                   "args": [
+                    "NY",
+                    1
+                   ]
+                  },
+                  "j"
+                 ]
+                }
+               ]
+              }
+             ]
+            },
+            "SPEC_ZONE"
+           ]
+          },
+          {
+           "op": "+",
+           "args": [
+            {
+             "op": "index",
+             "args": [
+              "W",
+              "i",
+              "j",
+              "k"
+             ]
+            },
+            {
+             "op": "-",
+             "args": [
+              {
+               "op": "index",
+               "args": [
+                "W",
+                {
+                 "op": "min",
+                 "args": [
+                  {
+                   "op": "max",
+                   "args": [
+                    "i",
+                    {
+                     "op": "+",
+                     "args": [
+                      "SPEC_ZONE",
+                      1
+                     ]
+                    }
+                   ]
+                  },
+                  {
+                   "op": "-",
+                   "args": [
+                    "NX",
+                    "SPEC_ZONE"
+                   ]
+                  }
+                 ]
+                },
+                {
+                 "op": "min",
+                 "args": [
+                  {
+                   "op": "max",
+                   "args": [
+                    "j",
+                    {
+                     "op": "+",
+                     "args": [
+                      "SPEC_ZONE",
+                      1
+                     ]
+                    }
+                   ]
+                  },
+                  {
+                   "op": "-",
+                   "args": [
+                    "NY",
+                    "SPEC_ZONE"
+                   ]
+                  }
+                 ]
+                },
+                "k"
+               ]
+              },
+              {
+               "op": "index",
+               "args": [
+                "W_start",
+                {
+                 "op": "min",
+                 "args": [
+                  {
+                   "op": "max",
+                   "args": [
+                    "i",
+                    {
+                     "op": "+",
+                     "args": [
+                      "SPEC_ZONE",
+                      1
+                     ]
+                    }
+                   ]
+                  },
+                  {
+                   "op": "-",
+                   "args": [
+                    "NX",
+                    "SPEC_ZONE"
+                   ]
+                  }
+                 ]
+                },
+                {
+                 "op": "min",
+                 "args": [
+                  {
+                   "op": "max",
+                   "args": [
+                    "j",
+                    {
+                     "op": "+",
+                     "args": [
+                      "SPEC_ZONE",
+                      1
+                     ]
+                    }
+                   ]
+                  },
+                  {
+                   "op": "-",
+                   "args": [
+                    "NY",
+                    "SPEC_ZONE"
+                   ]
+                  }
+                 ]
+                },
+                "k"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "W",
+            "i",
+            "j",
+            "k"
+           ]
+          }
          ]
         }
        }
@@ -2167,13 +2719,57 @@
      "rhs": {
       "op": "+",
       "args": [
-       "ru_tend_dyn",
-       "ac_pg_u_in",
-       "ac_em_u_in",
-       "ray_u_in",
-       "diff_u_in",
-       "sgs_u_in",
-       "phys_u_in"
+       {
+        "op": "*",
+        "args": [
+         "int_u3",
+         "ru_tend_dyn"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_u3",
+         "ac_pg_u_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_u3",
+         "ac_em_u_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_u3",
+         "ray_u_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_u3",
+         "diff_u_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_u3",
+         "sgs_u_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_u3",
+         "phys_u_in"
+        ]
+       },
+       "spec_u_in",
+       "relax_u_in"
       ]
      }
     },
@@ -2188,13 +2784,57 @@
      "rhs": {
       "op": "+",
       "args": [
-       "rv_tend_dyn",
-       "ac_pg_v_in",
-       "ac_em_v_in",
-       "ray_v_in",
-       "diff_v_in",
-       "sgs_v_in",
-       "phys_v_in"
+       {
+        "op": "*",
+        "args": [
+         "int_v3",
+         "rv_tend_dyn"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_v3",
+         "ac_pg_v_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_v3",
+         "ac_em_v_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_v3",
+         "ray_v_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_v3",
+         "diff_v_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_v3",
+         "sgs_v_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_v3",
+         "phys_v_in"
+        ]
+       },
+       "spec_v_in",
+       "relax_v_in"
       ]
      }
     },
@@ -2209,11 +2849,55 @@
      "rhs": {
       "op": "+",
       "args": [
-       "rw_tend_dyn",
-       "ac_w_in",
-       "ray_w_in",
-       "diff_w_in",
-       "sgs_w_in"
+       {
+        "op": "*",
+        "args": [
+         "int_n3",
+         "rw_tend_dyn"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_n3",
+         "ac_w_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_n3",
+         "ray_w_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_n3",
+         "diff_w_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_n3",
+         "sgs_w_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_n3",
+         "wdamp_w_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_n3",
+         "damp3_w_in"
+        ]
+       }
       ]
      }
     },
@@ -2244,18 +2928,32 @@
         {
          "op": "index",
          "args": [
-          "msfty",
-          "i",
-          "j"
-         ]
-        },
-        {
-         "op": "index",
-         "args": [
-          "t_tend_dyn",
+          "int_m3",
           "i",
           "j",
           "k"
+         ]
+        },
+        {
+         "op": "*",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "msfty",
+            "i",
+            "j"
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "t_tend_dyn",
+            "i",
+            "j",
+            "k"
+           ]
+          }
          ]
         }
        ]
@@ -2284,32 +2982,19 @@
        }
       },
       "expr": {
-       "op": "/",
+       "op": "*",
        "args": [
         {
-         "op": "*",
+         "op": "index",
          "args": [
-          {
-           "op": "index",
-           "args": [
-            "msfty",
-            "i",
-            "j"
-           ]
-          },
-          {
-           "op": "index",
-           "args": [
-            "ph_tend_dyn",
-            "i",
-            "j",
-            "k"
-           ]
-          }
+          "int_n3",
+          "i",
+          "j",
+          "k"
          ]
         },
         {
-         "op": "+",
+         "op": "/",
          "args": [
           {
            "op": "*",
@@ -2317,38 +3002,65 @@
             {
              "op": "index",
              "args": [
-              "c1f",
-              "k"
+              "msfty",
+              "i",
+              "j"
              ]
             },
             {
-             "op": "+",
+             "op": "index",
              "args": [
-              {
-               "op": "index",
-               "args": [
-                "mub",
-                "i",
-                "j"
-               ]
-              },
-              {
-               "op": "index",
-               "args": [
-                "mu",
-                "i",
-                "j"
-               ]
-              }
+              "ph_tend_dyn",
+              "i",
+              "j",
+              "k"
              ]
             }
            ]
           },
           {
-           "op": "index",
+           "op": "+",
            "args": [
-            "c2f",
-            "k"
+            {
+             "op": "*",
+             "args": [
+              {
+               "op": "index",
+               "args": [
+                "c1f",
+                "k"
+               ]
+              },
+              {
+               "op": "+",
+               "args": [
+                {
+                 "op": "index",
+                 "args": [
+                  "mub",
+                  "i",
+                  "j"
+                 ]
+                },
+                {
+                 "op": "index",
+                 "args": [
+                  "mu",
+                  "i",
+                  "j"
+                 ]
+                }
+               ]
+              }
+             ]
+            },
+            {
+             "op": "index",
+             "args": [
+              "c2f",
+              "k"
+             ]
+            }
            ]
           }
          ]
@@ -2359,7 +3071,13 @@
     },
     {
      "lhs": "mu_tend",
-     "rhs": "ac_mu_in"
+     "rhs": {
+      "op": "*",
+      "args": [
+       "int_m2",
+       "ac_mu_in"
+      ]
+     }
     },
     {
      "lhs": {
@@ -2373,13 +3091,57 @@
       "op": "+",
       "args": [
        "th_tend_slow",
-       "ac_th_in",
-       "ray_th_in",
-       "diff_th_in",
-       "sgs_th_in",
-       "phys_th_in",
-       "mp_th_in",
-       "mp_th_rm_in"
+       {
+        "op": "*",
+        "args": [
+         "int_m3",
+         "ac_th_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_m3",
+         "ray_th_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_m3",
+         "diff_th_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_m3",
+         "sgs_th_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_m3",
+         "phys_th_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_m3",
+         "mp_th_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_m3",
+         "mp_th_rm_in"
+        ]
+       },
+       "spec_th_in",
+       "relax_th_in"
       ]
      }
     },
@@ -2395,7 +3157,15 @@
       "op": "+",
       "args": [
        "ph_tend_slow",
-       "ac_ph_in"
+       {
+        "op": "*",
+        "args": [
+         "int_n3",
+         "ac_ph_in"
+        ]
+       },
+       "spec_ph_in",
+       "relax_ph_in"
       ]
      }
     },
@@ -2407,7 +3177,965 @@
       ],
       "wrt": "t"
      },
-     "rhs": "mu_tend"
+     "rhs": {
+      "op": "+",
+      "args": [
+       "mu_tend",
+       "spec_mu_in",
+       "relax_mu_in"
+      ]
+     }
+    },
+    {
+     "lhs": "int_m3",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "min",
+           "args": [
+            {
+             "op": "min",
+             "args": [
+              "i",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NX",
+                  1
+                 ]
+                },
+                "i"
+               ]
+              }
+             ]
+            },
+            {
+             "op": "min",
+             "args": [
+              "j",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NY",
+                  1
+                 ]
+                },
+                "j"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          "SPEC_ZONE"
+         ]
+        },
+        0.0,
+        1.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "int_n3",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev_nodes"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "min",
+           "args": [
+            {
+             "op": "min",
+             "args": [
+              "i",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NX",
+                  1
+                 ]
+                },
+                "i"
+               ]
+              }
+             ]
+            },
+            {
+             "op": "min",
+             "args": [
+              "j",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NY",
+                  1
+                 ]
+                },
+                "j"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          "SPEC_ZONE"
+         ]
+        },
+        0.0,
+        1.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "int_m2",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "min",
+           "args": [
+            {
+             "op": "min",
+             "args": [
+              "i",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NX",
+                  1
+                 ]
+                },
+                "i"
+               ]
+              }
+             ]
+            },
+            {
+             "op": "min",
+             "args": [
+              "j",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NY",
+                  1
+                 ]
+                },
+                "j"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          "SPEC_ZONE"
+         ]
+        },
+        0.0,
+        1.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "int_u3",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x_stag"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "min",
+           "args": [
+            {
+             "op": "min",
+             "args": [
+              "i",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  {
+                   "op": "+",
+                   "args": [
+                    "NX",
+                    1
+                   ]
+                  },
+                  1
+                 ]
+                },
+                "i"
+               ]
+              }
+             ]
+            },
+            {
+             "op": "min",
+             "args": [
+              "j",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NY",
+                  1
+                 ]
+                },
+                "j"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          "SPEC_ZONE"
+         ]
+        },
+        0.0,
+        1.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "int_v3",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y_stag"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "min",
+           "args": [
+            {
+             "op": "min",
+             "args": [
+              "i",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NX",
+                  1
+                 ]
+                },
+                "i"
+               ]
+              }
+             ]
+            },
+            {
+             "op": "min",
+             "args": [
+              "j",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  {
+                   "op": "+",
+                   "args": [
+                    "NY",
+                    1
+                   ]
+                  },
+                  1
+                 ]
+                },
+                "j"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          "SPEC_ZONE"
+         ]
+        },
+        0.0,
+        1.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "U_final",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x_stag"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "min",
+           "args": [
+            {
+             "op": "min",
+             "args": [
+              "i",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  {
+                   "op": "+",
+                   "args": [
+                    "NX",
+                    1
+                   ]
+                  },
+                  1
+                 ]
+                },
+                "i"
+               ]
+              }
+             ]
+            },
+            {
+             "op": "min",
+             "args": [
+              "j",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NY",
+                  1
+                 ]
+                },
+                "j"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          "SPEC_ZONE"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "bnd_u_in",
+          "i",
+          "j",
+          "k"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "U",
+          "i",
+          "j",
+          "k"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "V_final",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y_stag"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "min",
+           "args": [
+            {
+             "op": "min",
+             "args": [
+              "i",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NX",
+                  1
+                 ]
+                },
+                "i"
+               ]
+              }
+             ]
+            },
+            {
+             "op": "min",
+             "args": [
+              "j",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  {
+                   "op": "+",
+                   "args": [
+                    "NY",
+                    1
+                   ]
+                  },
+                  1
+                 ]
+                },
+                "j"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          "SPEC_ZONE"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "bnd_v_in",
+          "i",
+          "j",
+          "k"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "V",
+          "i",
+          "j",
+          "k"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "Th_final",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "min",
+           "args": [
+            {
+             "op": "min",
+             "args": [
+              "i",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NX",
+                  1
+                 ]
+                },
+                "i"
+               ]
+              }
+             ]
+            },
+            {
+             "op": "min",
+             "args": [
+              "j",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NY",
+                  1
+                 ]
+                },
+                "j"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          "SPEC_ZONE"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "bnd_th_in",
+          "i",
+          "j",
+          "k"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "Th",
+          "i",
+          "j",
+          "k"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "ph_final",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev_nodes"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "min",
+           "args": [
+            {
+             "op": "min",
+             "args": [
+              "i",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NX",
+                  1
+                 ]
+                },
+                "i"
+               ]
+              }
+             ]
+            },
+            {
+             "op": "min",
+             "args": [
+              "j",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NY",
+                  1
+                 ]
+                },
+                "j"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          "SPEC_ZONE"
+         ]
+        },
+        {
+         "op": "/",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "bnd_ph_in",
+            "i",
+            "j",
+            "k"
+           ]
+          },
+          {
+           "op": "+",
+           "args": [
+            {
+             "op": "*",
+             "args": [
+              {
+               "op": "index",
+               "args": [
+                "c1f",
+                "k"
+               ]
+              },
+              {
+               "op": "index",
+               "args": [
+                "mut",
+                "i",
+                "j"
+               ]
+              }
+             ]
+            },
+            {
+             "op": "index",
+             "args": [
+              "c2f",
+              "k"
+             ]
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "ph",
+          "i",
+          "j",
+          "k"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "mu_final",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "min",
+           "args": [
+            {
+             "op": "min",
+             "args": [
+              "i",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NX",
+                  1
+                 ]
+                },
+                "i"
+               ]
+              }
+             ]
+            },
+            {
+             "op": "min",
+             "args": [
+              "j",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NY",
+                  1
+                 ]
+                },
+                "j"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          "SPEC_ZONE"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "bnd_mu_in",
+          "i",
+          "j"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "mu",
+          "i",
+          "j"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "W_start"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev_nodes"
+       }
+      },
+      "expr": 0.0
+     }
     }
    ]
   },
@@ -2834,6 +4562,31 @@
       "y"
      ],
      "description": "The column-mass tendency as the external-mode filter reads it: the current one, which the run config's split_explicit carry (D177) turns into its value at the end of the step's previous substep, carried across RK stages and 0 in the step's first substep (WRF mudf)."
+    },
+    "mut_now_in": {
+     "type": "parameter",
+     "units": "Pa",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "coupling target: the current total dry column mass, the host's mu_t (not held)."
+    },
+    "n130_one_level": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.0,
+     "description": "Selects the column mass the acoustic buoyancy divides by (FORTRAN_BUGS N130). 0 (default): the current mu_t, the closest single choice to WRF's two-level advance_w. 1: the stage predictor's mu_t*, which reproduces the N130-consistent WRF build (the 'CONSISTENCY PROBE' edit, data/eqwefic/conus36 consist_r8) to round-off."
+    },
+    "mut_w": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The column mass of the acoustic buoyancy, AcW.muts: mut_now_in, or mut_s when n130_one_level = 1."
     }
    },
    "equations": [
@@ -2988,6 +4741,23 @@
     {
      "lhs": "mudf",
      "rhs": "mudf_in"
+    },
+    {
+     "lhs": "mut_w",
+     "rhs": {
+      "op": "ifelse",
+      "args": [
+       {
+        "op": ">",
+        "args": [
+         "n130_one_level",
+         0.5
+        ]
+       },
+       "mut_s",
+       "mut_now_in"
+      ]
+     }
     }
    ]
   }
