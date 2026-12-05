@@ -126,16 +126,20 @@ def damp_test(name, call):
     assert j0 >= int(D('j_start')) - 1 and j0 + NYW <= int(D('j_end'))
     W = lambda k: win(D(k), i0, j0, NXW, NYW)  # noqa: E731
     dts = float(D('dts'))
-    ov = {f'{DAMP}.w_pp': jl(W('w_post')), f'{DAMP}.w_s': jl(W('w_save')), f'{DAMP}.ph_s': jl(W('ph_1')),
-          f'{DAMP}.phb': jl(W('phb')), f'{DAMP}.mut': jl(W('mut')), f'{DAMP}.msfty': jl(W('msfty')),
-          f'{DAMP}.c1f': jl(D('c1f')), f'{DAMP}.c2f': jl(D('c2f')), f'{DAMP}.dampcoef': float(D('dampcoef')),
+    # the leaf takes the coupled predictor W* = (c1f mu* + c2f) w*/m_y (the split documents' AcState.W_s), formed here
+    # with advance_w's own mut, so that m_y W* is exactly the M w_save WRF's update reads
+    w_star = ((np.asarray(D('c1f'))[None, :, None] * W('mut')[:, None, :] + np.asarray(D('c2f'))[None, :, None])
+              * W('w_save') / W('msfty')[:, None, :])
+    ov = {f'{DAMP}.w_pp': jl(W('w_post')), f'{DAMP}.W_s': jl(w_star), f'{DAMP}.ph_s': jl(W('ph_1')),
+          f'{DAMP}.phb': jl(W('phb')), f'{DAMP}.msfty': jl(W('msfty')), f'{DAMP}.dampcoef': float(D('dampcoef')),
           f'{DAMP}.zdamp': float(D('zdamp'))}
     rate = (W('w_post') - W('w_pre')) / dts
     asserts = [check(DAMP, 'dw_damp', 'x,y,ln', rate, 0.0)]
     desc = (f'Reference: {BUILD}, {CASE}; run data/eqwefic/conus_dynopts/runs/a, the \'damp3\' dump {call} '
             f'({DAMP_CALLS[call]}: the counter counts every advance_w call) of advance_w (module_small_step_em.F), on the window {where(i0, j0, NXW, NYW)}, '
             f'{what}, whole columns. The dump holds W\'\' after the vertically implicit solve and before the damping '
-            f'(w_pre) and after it (w_post), with w_save, ph_1, phb, mut, msfty, c1f, c2f, dts = {dts:g} s. WRF\'s update '
+            f'(w_pre) and after it (w_post), with w_save, ph_1, phb, mut, msfty, c1f, c2f, dts = {dts:g} s; W_s is '
+            f'(c1f mut + c2f) w_save/msfty. WRF\'s update '
             f'w_post = (w_pre - dampwt M w_save)/(1 + dampwt), dampwt = dts gamma, is exactly a backward-Euler step of '
             f'dw_damp, so dw_damp evaluated at w_pp = w_post must equal (w_post - w_pre)/dts, which is what is asserted. '
             f'dts gamma reaches 9 at the lid, which is why a consumer must apply it implicitly. damp3_msf_bug = 1 '
