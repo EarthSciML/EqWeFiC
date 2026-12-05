@@ -21,9 +21,9 @@ export OPENBLAS_NUM_THREADS := 1
 export RAYON_NUM_THREADS := 1
 
 # These are commits on main. The discretization pin matches the original sweep.
-AST_REV := 43b0a52dc8a5b0f04c64fcca8318c7396865bb5c
-DIFF_REV := 3a18620595699a07becbb87e4d3a1aedbf692ab8
-INTEGRATOR_REV := 76aacc83418aa4275d9ca4f45d60cc6331feb382
+AST_REV := cec353ecf97f67ecd921df7da6dbc65363f1cdb2
+DIFF_REV := 7784a7010737ae018e8708985d73f08270b8c458
+INTEGRATOR_REV := bc295750ce4da616ffa096c6b8998976eb563964
 ESD_REV := 725491f34f2b7f79a90123bb5a83a542439f7a96
 WRF_REV := 06d4240ae989cc3e50af412bb472df3d9048783c
 
@@ -47,7 +47,7 @@ $(ESD_ROOT)/.pin-$(ESD_REV):
 $(WRF)/.pin-$(WRF_REV):
 	./fetch.sh https://github.com/wrf-model/WRF.git $(WRF_REV) $(WRF) --submodules
 
-$(ESM): build-cli.sh $(addprefix $(SRC)/,EarthSciAST/.pin-$(AST_REV) EarthSciASTDiff/.pin-$(DIFF_REV) EarthSciIntegrator/.pin-$(INTEGRATOR_REV))
+$(ESM): build-cli.sh cli-cargo-lock.patch $(addprefix $(SRC)/,EarthSciAST/.pin-$(AST_REV) EarthSciASTDiff/.pin-$(DIFF_REV) EarthSciIntegrator/.pin-$(INTEGRATOR_REV))
 	CARGO_BUILD_JOBS=$(JOBS) ./build-cli.sh $(BUILD)
 
 $(BUILD)/python.done: requirements.txt

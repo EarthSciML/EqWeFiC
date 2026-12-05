@@ -12,9 +12,13 @@ earthsci-integrator-planner = { path = "$integrator/earthsci-integrator-planner"
 earthsci-integrator-solvers = { path = "$integrator/earthsci-integrator-solvers" }
 CONFIG
 export CARGO_TARGET_DIR="$build/target"
-# Resolve the four local packages against the upstream lock, then check the whole
-# resolved lockfile before compiling. All other dependencies keep their locked versions.
-cargo +1.100.1 metadata --manifest-path "$ast/Cargo.toml" --config "$build/cargo-config.toml" --format-version 1 >/dev/null
-printf '%s  %s\n' '148b28afcba822ff99fa03270bd8632a772079746a49c4fad10d48d4eb249d88' "$ast/Cargo.lock" | sha256sum --check
+# The pinned integrator adds rmp and rmp-serde to the CLI's dependency graph.
+# Apply the exact local-package lock once, including the two registry checksums.
+lock_patch=$(CDPATH= cd "$(dirname "$0")" && pwd)/cli-cargo-lock.patch
+if ! git -C "$build/src/EarthSciAST" apply --reverse --check "$lock_patch" 2>/dev/null; then
+    git -C "$build/src/EarthSciAST" apply "$lock_patch"
+fi
+printf '%s  %s\n' 'cc4598cd2b360f0c3eb6b8ffac3600f0114642b173d9c79820b27ff2ab0a3676' "$ast/Cargo.lock" | sha256sum --check
+cargo +1.100.1 metadata --locked --manifest-path "$ast/Cargo.toml" --config "$build/cargo-config.toml" --format-version 1 >/dev/null
 cargo +1.100.1 build --locked --release --manifest-path "$ast/Cargo.toml" \
     --config "$build/cargo-config.toml" -p earthsci-ast-cli --features integrator,earthsci-integrator/zarr-output
