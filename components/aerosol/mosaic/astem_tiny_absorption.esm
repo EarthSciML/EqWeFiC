@@ -1,0 +1,2780 @@
+{
+  "esm": "1.2.0",
+  "metadata": {
+    "name": "MosaicAstemTinyAbsorption",
+    "description": "The tiny absorptions ASTEM_flux_wet makes before it forms a liquid bin's flux (chem/module_mosaic_therm.F, WRF v4.8.0: SUBROUTINE ASTEM_flux_wet, :6377-6514, with absorb_tiny_nh4no3 :11543-11586 and absorb_tiny_nh4cl :11598-11636). They are STATE EDITS, not rates: on every ASTEM sub-step, before the bin's surface equilibrium is formed, a liquid that holds ammonia but no ammonium nitrate (or no ammonium chloride) is given a small amount of it, taken from the gas, so that the salt's activity, and with it the surface vapour product the case-3 flux needs, is defined. This component computes the amounts moved; a consumer applies them as a map (the state after the map is the state ASTEM's flux is formed at). Nothing here integrates anything.\n\nWHEN. ASTEM_flux_wet runs for a bin ASTEM_semi_volatiles routes to the liquid surface (route_liquid: all liquid, or mixed without solid NH4NO3 or NH4Cl). It returns before any edit when the particle holds solid CaCO3 (case 1) or its liquid is sulfate-rich, 0 <= X_T < 1.9999 (case 2; X_T of the liquid ions, template aerosol_xt), and it takes the ammonia-free branch when gas NH3 + liquid NH4 < 1e-25. Otherwise, in this order:\n  1. absorb_tiny_nh4no3 when gas NH3 * gas HNO3 > 0 and liquid NH4 * liquid NO3 == 0 (exactly);\n  2. absorb_tiny_nh4cl when gas NH3 * gas HCl > 0 and liquid NH4 * liquid Cl == 0, both read AFTER step 1 (step 1 adds NH4 to the liquid and takes NH3 from the gas).\n\nHOW MUCH. Each moves small_amt = min(small_gas, small_aer) of the gas pair into the liquid (NH3 and HNO3 into NH4 and NO3; NH3 and HCl into NH4 and Cl), with small_gas = 0.01 min(gas NH3, gas acid) and small_aer = 0.01 times the sum of the bin's TOTAL electrolytes (electrolyte(:, jtotal), as last formed; small_aer = small_gas when that sum is 0). The 0.01 is a default-REAL literal, held as binary32 0.009999999776482582 (tiny_fraction). In the chem_opt = 170 column the electrolyte term decides: 1% of the electrolytes, about 1e-2 nmol/m3 against gases of order 10-100 nmol/m3 (step 364, level 1, section 8: 0.006711 nmol/m3 of NH4Cl).\n\nGASES ACROSS BINS. ASTEM_semi_volatiles calls ASTEM_flux_wet for bins 1, 2, ... in turn on one gas vector, so bin b's small_gas reads the gas the earlier bins' edits left. g_in[lev, bin, gas] is that gas: a genuine sequential dependence along `bin` (CLAUDE.md's three tests: (a) unrolled, each bin's amount is a min over the RUNNING gas, not the original values, so it is not a prefix reduction; (b) it is not an integrator; (c) no conserved sum breaks it -- gas plus edits is conserved, but the min reads the gas alone). It is written as a causal recurrence on `bin` with lag 1 (esm-spec 4.3.1.1), self-contained: the previous bin's amounts are formed inside it by the templates tiny_no3 and tiny_cl, which the per-bin amounts below use too. The flux of bin b is formed in the Fortran BEFORE bins b+1.. are edited; a consumer that applies all the edits as one map and forms every flux after it sees gases lower by the later bins' edits (in the column a few 1e-4 of the gas).\n\nNOT HERE. ASTEM_flux_wet's ammonia-free branch (absorb_tiny_hno3 / absorb_tiny_hcl, each exchanging 1% of one acid for the other when the liquid holds only the other's anion; the chem_opt = 170 column never has gas NH3 + liquid NH4 below 1e-25), the tiny absorptions and degassings of ASTEM_flux_mix (route_mix, never reached by the column) and ASTEM_flux_dry's degassings and equilibrations of solids (route_solid).\n\nCELL AXES. lev and bin lead every quantity, as in conform_electrolytes.esm; NLEV and NBIN default to 1 and are bound at the mount.\n\nTESTS. The ASTEM tapes' FXI/FXO records (the gases before and after each flux call's edits) and SVB records (the bin's liquid ions, solid CaCO3 and total electrolytes at the sub-step's start): the chem_opt = 170 column at model step 364 (data/eqwefic/chem170_full/mosaic/astem.tape.gz, step 363 on the tape; the step-363 FXI/FXO records are identical in the instrumented rerun that added the SVB-adjacent phase records), and the hand-specified liquid bins of data/eqwefic/chem170_scm/mosaic_astem/hand.tape. rel 1e-9, absolute floor 1e-15 nmol/m3.",
+    "authors": [
+      "EqWeFiC"
+    ],
+    "references": [
+      {
+        "citation": "Zaveri, R.A., Easter, R.C., Fast, J.D., Peters, L.K. (2008). Model for Simulating Aerosol Interactions and Chemistry (MOSAIC). J. Geophys. Res. 113, D13204."
+      },
+      {
+        "citation": "WRF v4.8.0 chem/module_mosaic_therm.F"
+      }
+    ]
+  },
+  "metaparameters": {
+    "NLEV": {
+      "type": "integer",
+      "default": 1,
+      "description": "Grid cells (model levels); bound by the mounting coupling."
+    },
+    "NBIN": {
+      "type": "integer",
+      "default": 1,
+      "description": "MOSAIC size sections per cell (nbin_a); bound by the mounting coupling (8 in chem_opt = 170)."
+    }
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": "NLEV"
+    },
+    "bin": {
+      "kind": "interval",
+      "size": "NBIN"
+    },
+    "gas": {
+      "kind": "interval",
+      "size": 5
+    },
+    "ion": {
+      "kind": "interval",
+      "size": 9
+    },
+    "el": {
+      "kind": "interval",
+      "size": 22
+    },
+    "seq": {
+      "kind": "interval",
+      "size": {
+        "op": "*",
+        "args": [
+          3,
+          "NBIN"
+        ]
+      }
+    }
+  },
+  "models": {
+    "MosaicAstemTinyAbsorption": {
+      "expression_template_imports": [
+        {
+          "ref": "./mosaic_thermo_templates.esm"
+        }
+      ],
+      "subsystems": {
+        "ap": {
+          "ref": "./mosaic_astem_parameters.esm"
+        }
+      },
+      "expression_templates": {
+        "tiny_on": {
+          "params": [
+            "rl",
+            "caco3",
+            "xt",
+            "nh3",
+            "nh4"
+          ],
+          "description": "1 where ASTEM_flux_wet reaches its ammonia branch, the one that makes the tiny absorptions: a liquid-route bin (rl) without solid CaCO3 (case 1), whose liquid is not sulfate-rich (case 2: 0 <= X_T < 1.9999), holding ammonia (gas NH3 + liquid NH4 >= 1e-25).",
+          "body": {
+            "op": "ifelse",
+            "args": [
+              {
+                "op": "and",
+                "args": [
+                  {
+                    "op": "==",
+                    "args": [
+                      "rl",
+                      1.0
+                    ]
+                  },
+                  {
+                    "op": "and",
+                    "args": [
+                      {
+                        "op": "<=",
+                        "args": [
+                          "caco3",
+                          0.0
+                        ]
+                      },
+                      {
+                        "op": "and",
+                        "args": [
+                          {
+                            "op": "or",
+                            "args": [
+                              {
+                                "op": ">=",
+                                "args": [
+                                  "xt",
+                                  "ap.xt_rich"
+                                ]
+                              },
+                              {
+                                "op": "<",
+                                "args": [
+                                  "xt",
+                                  0.0
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "op": ">=",
+                            "args": [
+                              {
+                                "op": "+",
+                                "args": [
+                                  "nh3",
+                                  "nh4"
+                                ]
+                              },
+                              "ap.nh3_none"
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              1.0,
+              0.0
+            ]
+          }
+        },
+        "tiny_amount": {
+          "params": [
+            "on",
+            "nh3",
+            "acid",
+            "salt",
+            "sa"
+          ],
+          "description": "small_amt of absorb_tiny_nh4no3 / absorb_tiny_nh4cl: where the branch is on, the gas holds both NH3 and the acid and the liquid holds none of the salt (the product of its two ions, salt, is exactly 0), min(small_gas, small_aer) with small_gas = 0.01 min(NH3, acid) and small_aer = sa (0.01 of the total electrolytes), small_gas when sa is 0; else 0.",
+          "body": {
+            "op": "ifelse",
+            "args": [
+              {
+                "op": "and",
+                "args": [
+                  {
+                    "op": "==",
+                    "args": [
+                      "on",
+                      1.0
+                    ]
+                  },
+                  {
+                    "op": "and",
+                    "args": [
+                      {
+                        "op": ">",
+                        "args": [
+                          {
+                            "op": "*",
+                            "args": [
+                              "nh3",
+                              "acid"
+                            ]
+                          },
+                          0.0
+                        ]
+                      },
+                      {
+                        "op": "==",
+                        "args": [
+                          "salt",
+                          0.0
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "min",
+                "args": [
+                  {
+                    "op": "*",
+                    "args": [
+                      "tiny_fraction",
+                      {
+                        "op": "min",
+                        "args": [
+                          "nh3",
+                          "acid"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "op": "ifelse",
+                    "args": [
+                      {
+                        "op": "==",
+                        "args": [
+                          "sa",
+                          0.0
+                        ]
+                      },
+                      {
+                        "op": "*",
+                        "args": [
+                          "tiny_fraction",
+                          {
+                            "op": "min",
+                            "args": [
+                              "nh3",
+                              "acid"
+                            ]
+                          }
+                        ]
+                      },
+                      "sa"
+                    ]
+                  }
+                ]
+              },
+              0.0
+            ]
+          }
+        },
+        "tiny_no3": {
+          "params": [
+            "on",
+            "nh3",
+            "hno3",
+            "nh4",
+            "no3",
+            "sa"
+          ],
+          "description": "absorb_tiny_nh4no3's amount at a bin's entry state.",
+          "body": {
+            "op": "apply_expression_template",
+            "args": [],
+            "name": "tiny_amount",
+            "bindings": {
+              "on": "on",
+              "nh3": "nh3",
+              "acid": "hno3",
+              "salt": {
+                "op": "*",
+                "args": [
+                  "nh4",
+                  "no3"
+                ]
+              },
+              "sa": "sa"
+            }
+          }
+        },
+        "tiny_cl": {
+          "params": [
+            "on",
+            "nh3",
+            "hno3",
+            "hcl",
+            "nh4",
+            "no3",
+            "cl",
+            "sa"
+          ],
+          "description": "absorb_tiny_nh4cl's amount at a bin's entry state, read after absorb_tiny_nh4no3 has moved its amount (less NH3 in the gas, more NH4 in the liquid).",
+          "body": {
+            "op": "apply_expression_template",
+            "args": [],
+            "name": "tiny_amount",
+            "bindings": {
+              "on": "on",
+              "nh3": {
+                "op": "-",
+                "args": [
+                  "nh3",
+                  {
+                    "op": "apply_expression_template",
+                    "args": [],
+                    "name": "tiny_no3",
+                    "bindings": {
+                      "on": "on",
+                      "nh3": "nh3",
+                      "hno3": "hno3",
+                      "nh4": "nh4",
+                      "no3": "no3",
+                      "sa": "sa"
+                    }
+                  }
+                ]
+              },
+              "acid": "hcl",
+              "salt": {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "+",
+                    "args": [
+                      "nh4",
+                      {
+                        "op": "apply_expression_template",
+                        "args": [],
+                        "name": "tiny_no3",
+                        "bindings": {
+                          "on": "on",
+                          "nh3": "nh3",
+                          "hno3": "hno3",
+                          "nh4": "nh4",
+                          "no3": "no3",
+                          "sa": "sa"
+                        }
+                      }
+                    ]
+                  },
+                  "cl"
+                ]
+              },
+              "sa": "sa"
+            }
+          }
+        },
+        "tiny_edit": {
+          "params": [
+            "g",
+            "rl",
+            "caco3",
+            "xt",
+            "nh3",
+            "hno3",
+            "hcl",
+            "nh4",
+            "no3",
+            "cl",
+            "sa"
+          ],
+          "description": "What a bin's tiny absorptions take from gas g (HNO3: the NH4NO3 amount; HCl: the NH4Cl amount; NH3: both; H2SO4 and MSA: nothing), and so add to the ion g condenses into, at the bin's entry state: its route, solid CaCO3, liquid X_T and ions, gases and small_aer.",
+          "body": {
+            "op": "ifelse",
+            "args": [
+              {
+                "op": "==",
+                "args": [
+                  "g",
+                  2
+                ]
+              },
+              {
+                "op": "apply_expression_template",
+                "args": [],
+                "name": "tiny_no3",
+                "bindings": {
+                  "on": {
+                    "op": "apply_expression_template",
+                    "args": [],
+                    "name": "tiny_on",
+                    "bindings": {
+                      "rl": "rl",
+                      "caco3": "caco3",
+                      "xt": "xt",
+                      "nh3": "nh3",
+                      "nh4": "nh4"
+                    }
+                  },
+                  "nh3": "nh3",
+                  "hno3": "hno3",
+                  "nh4": "nh4",
+                  "no3": "no3",
+                  "sa": "sa"
+                }
+              },
+              {
+                "op": "ifelse",
+                "args": [
+                  {
+                    "op": "==",
+                    "args": [
+                      "g",
+                      3
+                    ]
+                  },
+                  {
+                    "op": "apply_expression_template",
+                    "args": [],
+                    "name": "tiny_cl",
+                    "bindings": {
+                      "on": {
+                        "op": "apply_expression_template",
+                        "args": [],
+                        "name": "tiny_on",
+                        "bindings": {
+                          "rl": "rl",
+                          "caco3": "caco3",
+                          "xt": "xt",
+                          "nh3": "nh3",
+                          "nh4": "nh4"
+                        }
+                      },
+                      "nh3": "nh3",
+                      "hno3": "hno3",
+                      "hcl": "hcl",
+                      "nh4": "nh4",
+                      "no3": "no3",
+                      "cl": "cl",
+                      "sa": "sa"
+                    }
+                  },
+                  {
+                    "op": "ifelse",
+                    "args": [
+                      {
+                        "op": "==",
+                        "args": [
+                          "g",
+                          4
+                        ]
+                      },
+                      {
+                        "op": "+",
+                        "args": [
+                          {
+                            "op": "apply_expression_template",
+                            "args": [],
+                            "name": "tiny_no3",
+                            "bindings": {
+                              "on": {
+                                "op": "apply_expression_template",
+                                "args": [],
+                                "name": "tiny_on",
+                                "bindings": {
+                                  "rl": "rl",
+                                  "caco3": "caco3",
+                                  "xt": "xt",
+                                  "nh3": "nh3",
+                                  "nh4": "nh4"
+                                }
+                              },
+                              "nh3": "nh3",
+                              "hno3": "hno3",
+                              "nh4": "nh4",
+                              "no3": "no3",
+                              "sa": "sa"
+                            }
+                          },
+                          {
+                            "op": "apply_expression_template",
+                            "args": [],
+                            "name": "tiny_cl",
+                            "bindings": {
+                              "on": {
+                                "op": "apply_expression_template",
+                                "args": [],
+                                "name": "tiny_on",
+                                "bindings": {
+                                  "rl": "rl",
+                                  "caco3": "caco3",
+                                  "xt": "xt",
+                                  "nh3": "nh3",
+                                  "nh4": "nh4"
+                                }
+                              },
+                              "nh3": "nh3",
+                              "hno3": "hno3",
+                              "hcl": "hcl",
+                              "nh4": "nh4",
+                              "no3": "no3",
+                              "cl": "cl",
+                              "sa": "sa"
+                            }
+                          }
+                        ]
+                      },
+                      0.0
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "variables": {
+        "tiny_fraction": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.009999999776482582,
+          "description": "The 0.01 of small_gas = 0.01 min(...) and small_aer = 0.01 electrolyte_sum, a default-REAL literal held as binary32 0.009999999776482582."
+        },
+        "gas": {
+          "type": "parameter",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "gas"
+          ],
+          "default": 0.0,
+          "description": "The five condensing gases of each cell (H2SO4, HNO3, HCl, NH3, MSA) as the first bin's flux call sees them."
+        },
+        "route_liquid": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "default": 0.0,
+          "description": "1 where ASTEM_semi_volatiles calls ASTEM_flux_wet for the bin (all liquid, or mixed without solid NH4NO3 or NH4Cl; astem_rate_assembly.esm route_liquid)."
+        },
+        "caco3_s": {
+          "type": "parameter",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "default": 0.0,
+          "description": "Solid CaCO3 electrolyte(jcaco3, jsolid, ibin): any makes ASTEM_flux_wet take case 1 before any edit."
+        },
+        "aer_l": {
+          "type": "parameter",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin",
+            "ion"
+          ],
+          "default": 0.0,
+          "description": "Liquid-phase ions aer(ion, jliquid, ibin) at the flux call's entry, in the order SO4, NO3, Cl, NH4, MSA, CO3, Na, Ca, OIN."
+        },
+        "elec": {
+          "type": "parameter",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin",
+            "el"
+          ],
+          "default": 0.0,
+          "description": "The bin's total electrolytes electrolyte(:, jtotal, ibin) as last formed, whose sum sets small_aer."
+        },
+        "x_t": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "description": "Sulfate ratio of the liquid (calculate_xt via ions_to_electrolytes(jliquid), template aerosol_xt), which decides case 2."
+        },
+        "small_aer": {
+          "type": "unknown",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "description": "small_aer = 0.01 times the sum of the bin's total electrolytes (electrolyte_sum(jtotal, ibin))."
+        },
+        "g_seq": {
+          "type": "unknown",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "seq"
+          ],
+          "description": "The acid gases the flux calls see, bin after bin, laid on one axis so that the bin-to-bin sweep is a recurrence along a single axis (esm-spec 4.3.1.1 folds along exactly one axis, and each bin's edit reads all three gases the previous call left): position s = 3 (b - 1) + j holds gas HNO3 (j = 1), HCl (j = 2) or NH3 (j = 3) as bin b's call sees it. The first bin's are the cell's gases; bin b's are bin b-1's less bin b-1's tiny absorptions (template tiny_edit), which read the previous bin's three gases at s - a for a = 1..5."
+        },
+        "g_in": {
+          "type": "unknown",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin",
+            "gas"
+          ],
+          "description": "The gases bin b's flux call sees, g_seq on the gas axis (H2SO4 and MSA are not edited: the cell's)."
+        },
+        "on": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "description": "1 where ASTEM_flux_wet reaches the ammonia branch that makes the tiny absorptions (template tiny_on at g_in)."
+        },
+        "s_no3": {
+          "type": "unknown",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "description": "NH4NO3 absorbed by absorb_tiny_nh4no3: NH3 and HNO3 from the gas into the liquid's NH4 and NO3."
+        },
+        "s_cl": {
+          "type": "unknown",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "description": "NH4Cl absorbed by absorb_tiny_nh4cl: NH3 and HCl from the gas into the liquid's NH4 and Cl."
+        },
+        "dg_tiny": {
+          "type": "unknown",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin",
+            "gas"
+          ],
+          "description": "The edit on the gas axis, positive into the particle: what each bin's tiny absorptions take from gas g and add to the ion g condenses into (HNO3 -> NO3: s_no3; HCl -> Cl: s_cl; NH3 -> NH4: s_no3 + s_cl; H2SO4, MSA: 0)."
+        },
+        "g_out": {
+          "type": "unknown",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "gas"
+          ],
+          "description": "The cell's gases after every bin's tiny absorptions: gas less the sum over bins of dg_tiny."
+        }
+      },
+      "equations": [
+        {
+          "lhs": "x_t",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              }
+            },
+            "expr": {
+              "op": "apply_expression_template",
+              "args": [],
+              "name": "aerosol_xt",
+              "bindings": {
+                "so4": {
+                  "op": "index",
+                  "args": [
+                    "aer_l",
+                    "k",
+                    "b",
+                    1
+                  ]
+                },
+                "msa": {
+                  "op": "index",
+                  "args": [
+                    "aer_l",
+                    "k",
+                    "b",
+                    5
+                  ]
+                },
+                "nh4": {
+                  "op": "index",
+                  "args": [
+                    "aer_l",
+                    "k",
+                    "b",
+                    4
+                  ]
+                },
+                "na": {
+                  "op": "index",
+                  "args": [
+                    "aer_l",
+                    "k",
+                    "b",
+                    7
+                  ]
+                },
+                "ca": {
+                  "op": "index",
+                  "args": [
+                    "aer_l",
+                    "k",
+                    "b",
+                    8
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "small_aer",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "tiny_fraction",
+                {
+                  "op": "faq",
+                  "output_idx": [],
+                  "args": [],
+                  "ranges": {
+                    "e": {
+                      "from": "el"
+                    }
+                  },
+                  "reduce": "+",
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "elec",
+                      "k",
+                      "b",
+                      "e"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "g_seq",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "s"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "s": {
+                "from": "seq"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "s",
+                    3
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "gas",
+                    "k",
+                    {
+                      "op": "+",
+                      "args": [
+                        "s",
+                        1
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "g_seq",
+                        "k",
+                        {
+                          "op": "-",
+                          "args": [
+                            "s",
+                            3
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "apply_expression_template",
+                      "args": [],
+                      "name": "tiny_edit",
+                      "bindings": {
+                        "g": {
+                          "op": "+",
+                          "args": [
+                            {
+                              "op": "-",
+                              "args": [
+                                "s",
+                                {
+                                  "op": "*",
+                                  "args": [
+                                    3,
+                                    {
+                                      "op": "-",
+                                      "args": [
+                                        {
+                                          "op": "+",
+                                          "args": [
+                                            {
+                                              "op": "floor",
+                                              "args": [
+                                                {
+                                                  "op": "/",
+                                                  "args": [
+                                                    {
+                                                      "op": "-",
+                                                      "args": [
+                                                        "s",
+                                                        1
+                                                      ]
+                                                    },
+                                                    3
+                                                  ]
+                                                }
+                                              ]
+                                            },
+                                            1
+                                          ]
+                                        },
+                                        1
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            1
+                          ]
+                        },
+                        "nh3": {
+                          "op": "faq",
+                          "output_idx": [],
+                          "args": [],
+                          "ranges": {
+                            "a": [
+                              1,
+                              5
+                            ]
+                          },
+                          "reduce": "+",
+                          "expr": {
+                            "op": "ifelse",
+                            "args": [
+                              {
+                                "op": "==",
+                                "args": [
+                                  "a",
+                                  {
+                                    "op": "-",
+                                    "args": [
+                                      {
+                                        "op": "+",
+                                        "args": [
+                                          3,
+                                          {
+                                            "op": "-",
+                                            "args": [
+                                              "s",
+                                              {
+                                                "op": "*",
+                                                "args": [
+                                                  3,
+                                                  {
+                                                    "op": "-",
+                                                    "args": [
+                                                      {
+                                                        "op": "+",
+                                                        "args": [
+                                                          {
+                                                            "op": "floor",
+                                                            "args": [
+                                                              {
+                                                                "op": "/",
+                                                                "args": [
+                                                                  {
+                                                                    "op": "-",
+                                                                    "args": [
+                                                                      "s",
+                                                                      1
+                                                                    ]
+                                                                  },
+                                                                  3
+                                                                ]
+                                                              }
+                                                            ]
+                                                          },
+                                                          1
+                                                        ]
+                                                      },
+                                                      1
+                                                    ]
+                                                  }
+                                                ]
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      },
+                                      3
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "op": "index",
+                                "args": [
+                                  "g_seq",
+                                  "k",
+                                  {
+                                    "op": "-",
+                                    "args": [
+                                      "s",
+                                      "a"
+                                    ]
+                                  }
+                                ]
+                              },
+                              0.0
+                            ]
+                          }
+                        },
+                        "hno3": {
+                          "op": "faq",
+                          "output_idx": [],
+                          "args": [],
+                          "ranges": {
+                            "a": [
+                              1,
+                              5
+                            ]
+                          },
+                          "reduce": "+",
+                          "expr": {
+                            "op": "ifelse",
+                            "args": [
+                              {
+                                "op": "==",
+                                "args": [
+                                  "a",
+                                  {
+                                    "op": "-",
+                                    "args": [
+                                      {
+                                        "op": "+",
+                                        "args": [
+                                          3,
+                                          {
+                                            "op": "-",
+                                            "args": [
+                                              "s",
+                                              {
+                                                "op": "*",
+                                                "args": [
+                                                  3,
+                                                  {
+                                                    "op": "-",
+                                                    "args": [
+                                                      {
+                                                        "op": "+",
+                                                        "args": [
+                                                          {
+                                                            "op": "floor",
+                                                            "args": [
+                                                              {
+                                                                "op": "/",
+                                                                "args": [
+                                                                  {
+                                                                    "op": "-",
+                                                                    "args": [
+                                                                      "s",
+                                                                      1
+                                                                    ]
+                                                                  },
+                                                                  3
+                                                                ]
+                                                              }
+                                                            ]
+                                                          },
+                                                          1
+                                                        ]
+                                                      },
+                                                      1
+                                                    ]
+                                                  }
+                                                ]
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      },
+                                      1
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "op": "index",
+                                "args": [
+                                  "g_seq",
+                                  "k",
+                                  {
+                                    "op": "-",
+                                    "args": [
+                                      "s",
+                                      "a"
+                                    ]
+                                  }
+                                ]
+                              },
+                              0.0
+                            ]
+                          }
+                        },
+                        "hcl": {
+                          "op": "faq",
+                          "output_idx": [],
+                          "args": [],
+                          "ranges": {
+                            "a": [
+                              1,
+                              5
+                            ]
+                          },
+                          "reduce": "+",
+                          "expr": {
+                            "op": "ifelse",
+                            "args": [
+                              {
+                                "op": "==",
+                                "args": [
+                                  "a",
+                                  {
+                                    "op": "-",
+                                    "args": [
+                                      {
+                                        "op": "+",
+                                        "args": [
+                                          3,
+                                          {
+                                            "op": "-",
+                                            "args": [
+                                              "s",
+                                              {
+                                                "op": "*",
+                                                "args": [
+                                                  3,
+                                                  {
+                                                    "op": "-",
+                                                    "args": [
+                                                      {
+                                                        "op": "+",
+                                                        "args": [
+                                                          {
+                                                            "op": "floor",
+                                                            "args": [
+                                                              {
+                                                                "op": "/",
+                                                                "args": [
+                                                                  {
+                                                                    "op": "-",
+                                                                    "args": [
+                                                                      "s",
+                                                                      1
+                                                                    ]
+                                                                  },
+                                                                  3
+                                                                ]
+                                                              }
+                                                            ]
+                                                          },
+                                                          1
+                                                        ]
+                                                      },
+                                                      1
+                                                    ]
+                                                  }
+                                                ]
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      },
+                                      2
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "op": "index",
+                                "args": [
+                                  "g_seq",
+                                  "k",
+                                  {
+                                    "op": "-",
+                                    "args": [
+                                      "s",
+                                      "a"
+                                    ]
+                                  }
+                                ]
+                              },
+                              0.0
+                            ]
+                          }
+                        },
+                        "nh4": {
+                          "op": "index",
+                          "args": [
+                            "aer_l",
+                            "k",
+                            {
+                              "op": "-",
+                              "args": [
+                                {
+                                  "op": "+",
+                                  "args": [
+                                    {
+                                      "op": "floor",
+                                      "args": [
+                                        {
+                                          "op": "/",
+                                          "args": [
+                                            {
+                                              "op": "-",
+                                              "args": [
+                                                "s",
+                                                1
+                                              ]
+                                            },
+                                            3
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    1
+                                  ]
+                                },
+                                1
+                              ]
+                            },
+                            4
+                          ]
+                        },
+                        "no3": {
+                          "op": "index",
+                          "args": [
+                            "aer_l",
+                            "k",
+                            {
+                              "op": "-",
+                              "args": [
+                                {
+                                  "op": "+",
+                                  "args": [
+                                    {
+                                      "op": "floor",
+                                      "args": [
+                                        {
+                                          "op": "/",
+                                          "args": [
+                                            {
+                                              "op": "-",
+                                              "args": [
+                                                "s",
+                                                1
+                                              ]
+                                            },
+                                            3
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    1
+                                  ]
+                                },
+                                1
+                              ]
+                            },
+                            2
+                          ]
+                        },
+                        "cl": {
+                          "op": "index",
+                          "args": [
+                            "aer_l",
+                            "k",
+                            {
+                              "op": "-",
+                              "args": [
+                                {
+                                  "op": "+",
+                                  "args": [
+                                    {
+                                      "op": "floor",
+                                      "args": [
+                                        {
+                                          "op": "/",
+                                          "args": [
+                                            {
+                                              "op": "-",
+                                              "args": [
+                                                "s",
+                                                1
+                                              ]
+                                            },
+                                            3
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    1
+                                  ]
+                                },
+                                1
+                              ]
+                            },
+                            3
+                          ]
+                        },
+                        "sa": {
+                          "op": "index",
+                          "args": [
+                            "small_aer",
+                            "k",
+                            {
+                              "op": "-",
+                              "args": [
+                                {
+                                  "op": "+",
+                                  "args": [
+                                    {
+                                      "op": "floor",
+                                      "args": [
+                                        {
+                                          "op": "/",
+                                          "args": [
+                                            {
+                                              "op": "-",
+                                              "args": [
+                                                "s",
+                                                1
+                                              ]
+                                            },
+                                            3
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    1
+                                  ]
+                                },
+                                1
+                              ]
+                            }
+                          ]
+                        },
+                        "rl": {
+                          "op": "index",
+                          "args": [
+                            "route_liquid",
+                            "k",
+                            {
+                              "op": "-",
+                              "args": [
+                                {
+                                  "op": "+",
+                                  "args": [
+                                    {
+                                      "op": "floor",
+                                      "args": [
+                                        {
+                                          "op": "/",
+                                          "args": [
+                                            {
+                                              "op": "-",
+                                              "args": [
+                                                "s",
+                                                1
+                                              ]
+                                            },
+                                            3
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    1
+                                  ]
+                                },
+                                1
+                              ]
+                            }
+                          ]
+                        },
+                        "caco3": {
+                          "op": "index",
+                          "args": [
+                            "caco3_s",
+                            "k",
+                            {
+                              "op": "-",
+                              "args": [
+                                {
+                                  "op": "+",
+                                  "args": [
+                                    {
+                                      "op": "floor",
+                                      "args": [
+                                        {
+                                          "op": "/",
+                                          "args": [
+                                            {
+                                              "op": "-",
+                                              "args": [
+                                                "s",
+                                                1
+                                              ]
+                                            },
+                                            3
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    1
+                                  ]
+                                },
+                                1
+                              ]
+                            }
+                          ]
+                        },
+                        "xt": {
+                          "op": "index",
+                          "args": [
+                            "x_t",
+                            "k",
+                            {
+                              "op": "-",
+                              "args": [
+                                {
+                                  "op": "+",
+                                  "args": [
+                                    {
+                                      "op": "floor",
+                                      "args": [
+                                        {
+                                          "op": "/",
+                                          "args": [
+                                            {
+                                              "op": "-",
+                                              "args": [
+                                                "s",
+                                                1
+                                              ]
+                                            },
+                                            3
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    1
+                                  ]
+                                },
+                                1
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "g_in",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b",
+              "g"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "g": {
+                "from": "gas"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "and",
+                  "args": [
+                    {
+                      "op": ">=",
+                      "args": [
+                        "g",
+                        2
+                      ]
+                    },
+                    {
+                      "op": "<=",
+                      "args": [
+                        "g",
+                        4
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "g_seq",
+                    "k",
+                    {
+                      "op": "+",
+                      "args": [
+                        {
+                          "op": "*",
+                          "args": [
+                            3,
+                            {
+                              "op": "-",
+                              "args": [
+                                "b",
+                                1
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "op": "-",
+                          "args": [
+                            "g",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "gas",
+                    "k",
+                    "g"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "on",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              }
+            },
+            "expr": {
+              "op": "apply_expression_template",
+              "args": [],
+              "name": "tiny_on",
+              "bindings": {
+                "rl": {
+                  "op": "index",
+                  "args": [
+                    "route_liquid",
+                    "k",
+                    "b"
+                  ]
+                },
+                "caco3": {
+                  "op": "index",
+                  "args": [
+                    "caco3_s",
+                    "k",
+                    "b"
+                  ]
+                },
+                "xt": {
+                  "op": "index",
+                  "args": [
+                    "x_t",
+                    "k",
+                    "b"
+                  ]
+                },
+                "nh3": {
+                  "op": "index",
+                  "args": [
+                    "g_in",
+                    "k",
+                    "b",
+                    4
+                  ]
+                },
+                "nh4": {
+                  "op": "index",
+                  "args": [
+                    "aer_l",
+                    "k",
+                    "b",
+                    4
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "dg_tiny",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b",
+              "g"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "g": {
+                "from": "gas"
+              }
+            },
+            "expr": {
+              "op": "apply_expression_template",
+              "args": [],
+              "name": "tiny_edit",
+              "bindings": {
+                "g": "g",
+                "nh3": {
+                  "op": "index",
+                  "args": [
+                    "g_in",
+                    "k",
+                    "b",
+                    4
+                  ]
+                },
+                "hno3": {
+                  "op": "index",
+                  "args": [
+                    "g_in",
+                    "k",
+                    "b",
+                    2
+                  ]
+                },
+                "hcl": {
+                  "op": "index",
+                  "args": [
+                    "g_in",
+                    "k",
+                    "b",
+                    3
+                  ]
+                },
+                "nh4": {
+                  "op": "index",
+                  "args": [
+                    "aer_l",
+                    "k",
+                    "b",
+                    4
+                  ]
+                },
+                "no3": {
+                  "op": "index",
+                  "args": [
+                    "aer_l",
+                    "k",
+                    "b",
+                    2
+                  ]
+                },
+                "cl": {
+                  "op": "index",
+                  "args": [
+                    "aer_l",
+                    "k",
+                    "b",
+                    3
+                  ]
+                },
+                "sa": {
+                  "op": "index",
+                  "args": [
+                    "small_aer",
+                    "k",
+                    "b"
+                  ]
+                },
+                "rl": {
+                  "op": "index",
+                  "args": [
+                    "route_liquid",
+                    "k",
+                    "b"
+                  ]
+                },
+                "caco3": {
+                  "op": "index",
+                  "args": [
+                    "caco3_s",
+                    "k",
+                    "b"
+                  ]
+                },
+                "xt": {
+                  "op": "index",
+                  "args": [
+                    "x_t",
+                    "k",
+                    "b"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "s_no3",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "dg_tiny",
+                "k",
+                "b",
+                2
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "s_cl",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "dg_tiny",
+                "k",
+                "b",
+                3
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "g_out",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "g"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "g": {
+                "from": "gas"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "gas",
+                    "k",
+                    "g"
+                  ]
+                },
+                {
+                  "op": "faq",
+                  "output_idx": [],
+                  "args": [],
+                  "ranges": {
+                    "b": {
+                      "from": "bin"
+                    }
+                  },
+                  "reduce": "+",
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "dg_tiny",
+                      "k",
+                      "b",
+                      "g"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "astem_tiny_col364_k1_b8_sub1",
+          "description": "chem_opt = 170 column, model step 364 (tape step 363), level 1, section 8, ASTEM sub-step 1 (route 4: mixed, no NH4NO3/NH4Cl solid, so ASTEM_flux_wet). Sulfate-poor liquid with nitrate and ammonium but no chloride, HCl and NH3 in the gas: absorb_tiny_nh4cl moves 1% of the total electrolytes (0.006711 nmol/m3) of NH3 and HCl into the liquid; nitrate is present, so no NH4NO3 is absorbed. Inputs: the gases of the flux call's FXI record, the liquid ions, solid CaCO3 and total electrolytes of the sub-step's SVB record; expected: the gas the FXO record holds after the edits, and the amounts moved (FXI - FXO). rel 1e-9, absolute floor 1e-15 nmol/m3.",
+          "parameter_overrides": {
+            "gas": [
+              [
+                1.8260360716159059,
+                232.14534538498904,
+                11.788491665928486,
+                137.74803522646476,
+                0.0
+              ]
+            ],
+            "route_liquid": [
+              [
+                1.0
+              ]
+            ],
+            "caco3_s": [
+              [
+                0.0
+              ]
+            ],
+            "aer_l": [
+              [
+                [
+                  0.014901921978656585,
+                  0.16319482433097746,
+                  0.0,
+                  0.12851375581018068,
+                  0.0,
+                  0.0,
+                  0.06448491247810995,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.12851375581018068,
+                  0.0,
+                  0.5079215782196053,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.034681068520796776,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.797656057161149e-15,
+                  0.0
+                ]
+              ]
+            ]
+          },
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "s_no3",
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              },
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "s_cl",
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              },
+              "time": 0.0,
+              "expected": 0.006711163875499082,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 2
+              },
+              "time": 0.0,
+              "expected": 232.14534538498904,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 3
+              },
+              "time": 0.0,
+              "expected": 11.781780502052987,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 4
+              },
+              "time": 0.0,
+              "expected": 137.74132406258926,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            }
+          ]
+        },
+        {
+          "id": "astem_tiny_col364_k1_b8_sub2",
+          "description": "The same section at sub-step 2: the liquid now holds the chloride sub-step 1 absorbed (ASTEM's signed equilibrium test skipped the bin, FORTRAN_BUGS B31, so it stayed), so nothing is absorbed. Inputs: the gases of the flux call's FXI record, the liquid ions, solid CaCO3 and total electrolytes of the sub-step's SVB record; expected: the gas the FXO record holds after the edits, and the amounts moved (FXI - FXO). rel 1e-9, absolute floor 1e-15 nmol/m3.",
+          "parameter_overrides": {
+            "gas": [
+              [
+                1.8260360716159059,
+                231.76078405572025,
+                11.780192754304423,
+                138.6208401438561,
+                0.0
+              ]
+            ],
+            "route_liquid": [
+              [
+                1.0
+              ]
+            ],
+            "caco3_s": [
+              [
+                0.0
+              ]
+            ],
+            "aer_l": [
+              [
+                [
+                  0.014901921978656585,
+                  0.16319482433097746,
+                  0.006711163875499649,
+                  0.13522491968568032,
+                  0.0,
+                  0.0,
+                  0.06448491247810995,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.12851375581018068,
+                  0.006711163875499637,
+                  0.5079215782196053,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.034681068520796776,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.214306433183765e-17,
+                  0.0,
+                  2.797656057161149e-15,
+                  0.0
+                ]
+              ]
+            ]
+          },
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "s_no3",
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              },
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "s_cl",
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              },
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 2
+              },
+              "time": 0.0,
+              "expected": 231.76078405572025,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 3
+              },
+              "time": 0.0,
+              "expected": 11.780192754304423,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 4
+              },
+              "time": 0.0,
+              "expected": 138.6208401438561,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            }
+          ]
+        },
+        {
+          "id": "astem_tiny_col364_k17_b1_sub1",
+          "description": "chem_opt = 170 column, model step 364, level 17, section 1, sub-step 1 (route 2, all liquid): chloride-free sulfate-poor liquid, absorb_tiny_nh4cl moves 0.0566 nmol/m3. Inputs: the gases of the flux call's FXI record, the liquid ions, solid CaCO3 and total electrolytes of the sub-step's SVB record; expected: the gas the FXO record holds after the edits, and the amounts moved (FXI - FXO). rel 1e-9, absolute floor 1e-15 nmol/m3.",
+          "parameter_overrides": {
+            "gas": [
+              [
+                1.102651914537335,
+                178.17868811600025,
+                11.57403068045482,
+                57.22480045354014,
+                0.0
+              ]
+            ],
+            "route_liquid": [
+              [
+                1.0
+              ]
+            ],
+            "caco3_s": [
+              [
+                0.0
+              ]
+            ],
+            "aer_l": [
+              [
+                [
+                  4.8279230126614445,
+                  0.8365508059393978,
+                  0.0,
+                  10.492396815481687,
+                  0.0,
+                  0.0,
+                  1.5780599422485898e-08,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  4.8279230047711446,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.8365508059393978,
+                  0.0,
+                  7.890299711242949e-09,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.583341660193362e-15,
+                  0.0
+                ]
+              ]
+            ]
+          },
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "s_no3",
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              },
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "s_cl",
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              },
+              "time": 0.0,
+              "expected": 0.056644736919899685,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 2
+              },
+              "time": 0.0,
+              "expected": 178.17868811600025,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 3
+              },
+              "time": 0.0,
+              "expected": 11.51738594353492,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 4
+              },
+              "time": 0.0,
+              "expected": 57.16815571662024,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            }
+          ]
+        },
+        {
+          "id": "astem_tiny_col364_k1_b1_sub1",
+          "description": "chem_opt = 170 column, model step 364, level 1, section 1, sub-step 1 (route 2): a sulfate-rich liquid (case 2), so ASTEM_flux_wet returns before any edit. Inputs: the gases of the flux call's FXI record, the liquid ions, solid CaCO3 and total electrolytes of the sub-step's SVB record; expected: the gas the FXO record holds after the edits, and the amounts moved (FXI - FXO). rel 1e-9, absolute floor 1e-15 nmol/m3.",
+          "parameter_overrides": {
+            "gas": [
+              [
+                1.8260360716159059,
+                232.14534538498904,
+                11.788491665928486,
+                137.74803522646476,
+                0.0
+              ]
+            ],
+            "route_liquid": [
+              [
+                1.0
+              ]
+            ],
+            "caco3_s": [
+              [
+                0.0
+              ]
+            ],
+            "aer_l": [
+              [
+                [
+                  3.7957372927979733,
+                  0.0,
+                  0.0,
+                  6.180791347784623,
+                  0.0,
+                  0.0,
+                  1.8122364012622202e-08,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.9743708443588712,
+                  1.41068321968896,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  9.061182006311101e-09,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.797656057161149e-15,
+                  0.0
+                ]
+              ]
+            ]
+          },
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "s_no3",
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              },
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "s_cl",
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              },
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 2
+              },
+              "time": 0.0,
+              "expected": 232.14534538498904,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 3
+              },
+              "time": 0.0,
+              "expected": 11.788491665928486,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 4
+              },
+              "time": 0.0,
+              "expected": 137.74803522646476,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            }
+          ]
+        },
+        {
+          "id": "astem_tiny_hand_wet_caco3",
+          "description": "Hand bin wet_caco3 (chem170_scm/mosaic_astem/hand.tape, case 1 of cases_hand.txt) at the state its flux call saw: no solid CaCO3 is left (the phase state dissolved it), a sulfate-free liquid with chloride and sodium but no nitrate or ammonium: absorb_tiny_nh4no3 moves small_gas = 0.01 min(NH3, HNO3); then the liquid holds NH4 and Cl, so no NH4Cl. Inputs: the gases of the flux call's FXI record, the liquid ions, solid CaCO3 and total electrolytes of the sub-step's SVB record; expected: the gas the FXO record holds after the edits, and the amounts moved (FXI - FXO). rel 1e-9, absolute floor 1e-15 nmol/m3.",
+          "parameter_overrides": {
+            "gas": [
+              [
+                0.0,
+                2.0,
+                1.0,
+                1.0,
+                0.0
+              ]
+            ],
+            "route_liquid": [
+              [
+                1.0
+              ]
+            ],
+            "caco3_s": [
+              [
+                0.0
+              ]
+            ],
+            "aer_l": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  1.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.0,
+                  0.0
+                ]
+              ]
+            ]
+          },
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "s_no3",
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              },
+              "time": 0.0,
+              "expected": 0.009999999776482582,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "s_cl",
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              },
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 2
+              },
+              "time": 0.0,
+              "expected": 1.9900000002235174,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 3
+              },
+              "time": 0.0,
+              "expected": 1.0,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 4
+              },
+              "time": 0.0,
+              "expected": 0.9900000002235174,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            }
+          ]
+        },
+        {
+          "id": "astem_tiny_hand_wet_rich_no3_cl",
+          "description": "Hand bin wet_rich_no3_cl: a sulfate-rich liquid (case 2), nothing absorbed. Inputs: the gases of the flux call's FXI record, the liquid ions, solid CaCO3 and total electrolytes of the sub-step's SVB record; expected: the gas the FXO record holds after the edits, and the amounts moved (FXI - FXO). rel 1e-9, absolute floor 1e-15 nmol/m3.",
+          "parameter_overrides": {
+            "gas": [
+              [
+                0.0,
+                1.0,
+                0.5,
+                0.2,
+                0.0
+              ]
+            ],
+            "route_liquid": [
+              [
+                1.0
+              ]
+            ],
+            "caco3_s": [
+              [
+                0.0
+              ]
+            ],
+            "aer_l": [
+              [
+                [
+                  2.0,
+                  0.0,
+                  0.0,
+                  2.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  2.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ]
+          },
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "s_no3",
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              },
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "s_cl",
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              },
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 2
+              },
+              "time": 0.0,
+              "expected": 1.0,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 3
+              },
+              "time": 0.0,
+              "expected": 0.5,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 4
+              },
+              "time": 0.0,
+              "expected": 0.2,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            }
+          ]
+        },
+        {
+          "id": "astem_tiny_hand_wet_poor_noacid",
+          "description": "Hand bin wet_poor_noacid: a sulfate-poor liquid with neither nitrate nor chloride: absorb_tiny_nh4no3 moves 0.01 min(NH3, HNO3) = 0.01 x 1 nmol/m3, then absorb_tiny_nh4cl reads the NH3 that left, 0.01 min(1 - 0.01, 1): the two absorptions in their order. Inputs: the gases of the flux call's FXI record, the liquid ions, solid CaCO3 and total electrolytes of the sub-step's SVB record; expected: the gas the FXO record holds after the edits, and the amounts moved (FXI - FXO). rel 1e-9, absolute floor 1e-15 nmol/m3.",
+          "parameter_overrides": {
+            "gas": [
+              [
+                0.0,
+                1.0,
+                1.0,
+                1.0,
+                0.0
+              ]
+            ],
+            "route_liquid": [
+              [
+                1.0
+              ]
+            ],
+            "caco3_s": [
+              [
+                0.0
+              ]
+            ],
+            "aer_l": [
+              [
+                [
+                  1.0,
+                  0.0,
+                  0.0,
+                  1.0,
+                  0.0,
+                  0.0,
+                  1.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.5,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.5,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ]
+          },
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "s_no3",
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              },
+              "time": 0.0,
+              "expected": 0.009999999776482582,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "s_cl",
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              },
+              "time": 0.0,
+              "expected": 0.009899999780952906,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 2
+              },
+              "time": 0.0,
+              "expected": 0.9900000002235174,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 3
+              },
+              "time": 0.0,
+              "expected": 0.9901000002190471,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            },
+            {
+              "variable": "g_out",
+              "coords": {
+                "lev": 1,
+                "gas": 4
+              },
+              "time": 0.0,
+              "expected": 0.9801000004425645,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-15
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
