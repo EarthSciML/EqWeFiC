@@ -2562,6 +2562,44 @@ SW → RRTM LW → Noah → Tiedtke → GWDO):
     re-measured here. Note and numbers: `data/eqwefic/notes/scm24h_gate.md`; case,
     scripts and outputs in `data/eqwefic/scm24h_gate_20261202/`.
 
+3.4 **Real-data CONUS EqWeather (scoping only, 2026-12-04).** Target: 12 km Lambert,
+    425 × 300 × 50, dt 72 s, 24 h, the §1 suite with Noah, New Tiedtke and GWDO on,
+    `diff_opt 2 km_opt 4`, specified/relaxation boundaries from `wrfbdy`, compared with
+    WRF 4.8 `em_real` on the same `real.exe` output. Full gap table, cost extrapolation,
+    testing strategy and open decisions: `data/eqwefic/notes/conus_scoping.md`.
+    - **Milestones:** M0 measure full-physics cost at 40³–80³, fix the `every`-map clock,
+      zarr from `esm run`. M1: a small flat 12 km real-data domain for 6 h, which needs
+      wrfinput/wrfbdy ingestion, map-factor tests at non-unity values,
+      `hypsometric_opt 2`, specified/relax boundaries, `damp_opt 3` + `w_damping` and
+      water/SST. M2: the same domain for 24 h with the full suite, adding Noah,
+      New Tiedtke and GWDO in 3-D and km_opt 4. M3: Last Chance d01 (real terrain),
+      with threads, memory and planner scaling. M4: CONUS on one `ctessum` node, then
+      MPI only if that fails.
+    - **Critical path:** ingestion → specified/relax boundaries → the M1 deterministic
+      gate → EarthSciIntegrator threading, memory (#142) and planner size-independence.
+      The integrator half can start now.
+    - **Extrapolated cost** (from the 40³ dry measurement, physics factor assumed):
+      14–28 h per simulated day on 40 threads and ~500 GB before memory work. Neither
+      fits one node yet.
+    - **Acceptance:** past the first threshold flip, the gate is statistical: within
+      WRF's own spread under a 1e-14 perturbation.
+    - **Decided by the user (2026-12-04):** ingest WRF's own `real.exe` output
+      (`wrfinput`/`wrfbdy`) rather than transcribing `real.exe`; case date
+      2012-06-25 (shares the ERA5 data and the Last Chance case); `diff_opt 2,
+      km_opt 4`, reusing the stress-tensor diffusion of the `km_opt 2` TKE work, so
+      that diffusion must take K as an input field; and our §1 physics suite, not
+      WRF's `CONUS` suite. Still open: parallelism route, acceptance gate, compute
+      allocation.
+    - **First target re-ordered by the user (2026-12-04): a coarse CONUS run, not a
+      small flat domain.** 36 km Lambert over CONUS (~125 × 85 × 40, ~0.4 M cells,
+      dt 180 s, 24 h on 2012-06-25) fits one `ctessum` node single-threaded: an
+      extrapolated ~6–13 h and ~15–20 GB (from the 40³ dry measurement, physics
+      factor 5–10 assumed). It needs the M1/M2 content (ingestion, map factors,
+      specified/relax boundaries, `hypsometric_opt 2`, `damp_opt 3` + `w_damping`,
+      water/SST, real terrain, the full suite in 3-D) but not the M3/M4 integrator
+      scaling, which moves off the critical path until resolution is raised (24 km
+      is ~1 M cells and ~20–45 h; 12 km needs the scaling work).
+
 ## 6. Test and authoring conventions (normative; summarized in CLAUDE.md)
 
 - Tendencies are observeds; assert at `time: 0.0`. Trajectory assertions only
