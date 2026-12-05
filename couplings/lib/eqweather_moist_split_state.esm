@@ -2,7 +2,7 @@
  "esm": "2.4.0",
  "metadata": {
   "name": "eqweather_moist_split_state",
-  "description": "The moist scalars of the split-explicit WRF-ARW dynamics (couplings/eqweather_moist_ideal_split_open.esm): the prognostic coupled water vapour Q_v = (c1h mu_t + c2h) q_v, its mixing ratio diagnosed with the current column mass, and the sum of its tendencies. WRF carries the mixing ratio and recouples it in rk_update_scalar, Q_v^new = ((c1h mu_old + c2h) q_v^n + dt_rk (m_y advect_tend + ...)) / (c1h mu_new + c2h); the prognostic here is the numerator, which is exactly what that update advances (Q^n + dt_rk R), so the mixing ratio is a diagnosis with the stage's new column mass, as WRF's is. The six WRF moist species of mp_physics = 6 (WSM6: qv, qc, qr, qi, qs, qg) are carried the same way, each advected by its own mount of WRFScalarAdvection; with mp_physics = 0 the condensates start and stay at zero, so the documents without microphysics are unchanged. No discretization is imported: the documents inject the rule family on the mount edges of the components that differentiate."
+  "description": "The moist scalars of the split-explicit WRF-ARW dynamics (couplings/eqweather_moist_ideal_split_open.esm): the prognostic coupled water vapour Q_v = (c1h mu_t + c2h) q_v, its mixing ratio diagnosed with the current column mass, and the sum of its tendencies. WRF carries the mixing ratio and recouples it in rk_update_scalar, Q_v^new = ((c1h mu_old + c2h) q_v^n + dt_rk (m_y advect_tend + ...)) / (c1h mu_new + c2h); the prognostic here is the numerator, which is exactly what that update advances (Q^n + dt_rk R), so the mixing ratio is a diagnosis with the stage's new column mass, as WRF's is. The six WRF moist species of mp_physics = 6 (WSM6: qv, qc, qr, qi, qs, qg) are carried the same way, each advected by its own mount of WRFScalarAdvection; with mp_physics = 0 the condensates start and stay at zero, so the documents without microphysics are unchanged. No discretization is imported: the documents inject the rule family on the mount edges of the components that differentiate. Specified lateral boundaries (real-data runs; inert at the default spec_zone = 0): with spec_zone = 1 each summand of the water vapour's tendency is masked on the outermost ring (int_m3) and the frame's ring tendency (spec_qv_in) and the relaxation (relax_qv_in) are added, both frozen; the run config's map sets Q_qv to Q_qv_final at each step's end (spec_bdy_final for moist(P_QV), the post-step boundary value bnd_qv_in on the ring). The other moist species are not specified (have_bcs_moist = .false.)."
  },
  "metaparameters": {
   "NX": {
@@ -19,6 +19,11 @@
    "type": "integer",
    "default": 8,
    "description": "Eta layers."
+  },
+  "SPEC_ZONE": {
+   "type": "integer",
+   "default": 0,
+   "description": "spec_zone: width of the specified lateral-boundary ring (0 for the idealized documents, 1 for WRF's real-data default). An integer count of the grid, so a metaparameter bound at the mount edge, not a parameter: it shapes the interior masks and step-end projections, not the physics."
   }
  },
  "index_sets": {
@@ -446,6 +451,59 @@
      ],
      "default": 0.0,
      "description": "coupling target: the subgrid-stress (diff_opt 2) diffusion tendency of the coupled graupel, WRFScalarStressDiffusion.dF_diff (couplings/lib/eqweather_3d_tke_coupling.esm), WRF's moist_tend from horizontal_diffusion_2 and vertical_diffusion_2, frozen once per big step at RK stage 1 (rk_update_scalar adds it to every stage); 0 where no such diffusion is mounted."
+    },
+    "int_m3": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "1 outside the specified zone, 0 inside it. All 1 when spec_zone = 0."
+    },
+    "spec_qv_in": {
+     "type": "parameter",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the tendency of Q_v on the specified ring, its boundary tendency (WRFLateralBoundaryFrame.dQV_spec, spec_bdy_scalar; a frozen term). 0 elsewhere and on a domain without a specified boundary."
+    },
+    "relax_qv_in": {
+     "type": "parameter",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the Davies-Turner relaxation of Q_v on the relaxation rings (WRFLateralRelaxation.dQV_relax, relax_bdytend into moist_tend; a frozen term). 0 elsewhere."
+    },
+    "bnd_qv_in": {
+     "type": "parameter",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "coupling target: the boundary value of Q_v at the end of the current step (the post-step frame's B_QV); read only on the specified ring, by the qv_final map."
+    },
+    "Q_qv_final": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Q_v with the specified ring replaced by its boundary value: the run config's map sets Q_qv to this at the end of every step (WRF spec_bdy_final for moist(P_QV))."
     }
    },
    "equations": [
@@ -520,49 +578,69 @@
       "op": "+",
       "args": [
        {
-        "op": "faq",
-        "output_idx": [
-         "i",
-         "j",
-         "k"
-        ],
-        "args": [],
-        "ranges": {
-         "i": {
-          "from": "x"
-         },
-         "j": {
-          "from": "y"
-         },
-         "k": {
-          "from": "lev"
-         }
-        },
-        "expr": {
-         "op": "*",
-         "args": [
-          {
-           "op": "index",
-           "args": [
-            "msfty",
-            "i",
-            "j"
-           ]
+        "op": "*",
+        "args": [
+         "int_m3",
+         {
+          "op": "faq",
+          "output_idx": [
+           "i",
+           "j",
+           "k"
+          ],
+          "args": [],
+          "ranges": {
+           "i": {
+            "from": "x"
+           },
+           "j": {
+            "from": "y"
+           },
+           "k": {
+            "from": "lev"
+           }
           },
-          {
-           "op": "index",
+          "expr": {
+           "op": "*",
            "args": [
-            "adv_qv_in",
-            "i",
-            "j",
-            "k"
+            {
+             "op": "index",
+             "args": [
+              "msfty",
+              "i",
+              "j"
+             ]
+            },
+            {
+             "op": "index",
+             "args": [
+              "adv_qv_in",
+              "i",
+              "j",
+              "k"
+             ]
+            }
            ]
           }
-         ]
-        }
+         }
+        ]
        },
-       "phys_qv_in",
-       "sgs_qv_in"
+       {
+        "op": "*",
+        "args": [
+         "int_m3",
+         "phys_qv_in"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "int_m3",
+         "sgs_qv_in"
+        ]
+       },
+       "spec_qv_in",
+       "relax_qv_in"
       ]
      }
     },
@@ -770,6 +848,180 @@
        "q_s",
        "q_g"
       ]
+     }
+    },
+    {
+     "lhs": "int_m3",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "min",
+           "args": [
+            {
+             "op": "min",
+             "args": [
+              "i",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NX",
+                  1
+                 ]
+                },
+                "i"
+               ]
+              }
+             ]
+            },
+            {
+             "op": "min",
+             "args": [
+              "j",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NY",
+                  1
+                 ]
+                },
+                "j"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          "SPEC_ZONE"
+         ]
+        },
+        0.0,
+        1.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "Q_qv_final",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "min",
+           "args": [
+            {
+             "op": "min",
+             "args": [
+              "i",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NX",
+                  1
+                 ]
+                },
+                "i"
+               ]
+              }
+             ]
+            },
+            {
+             "op": "min",
+             "args": [
+              "j",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NY",
+                  1
+                 ]
+                },
+                "j"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          "SPEC_ZONE"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "bnd_qv_in",
+          "i",
+          "j",
+          "k"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "Q_qv",
+          "i",
+          "j",
+          "k"
+         ]
+        }
+       ]
+      }
      }
     }
    ]
