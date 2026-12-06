@@ -34,7 +34,8 @@ for n in range(1, len(T), a.every):
          'V': lambda: get('v', 'EqWeatherDryIdealSplit.V') * msfvx[None] / H(muv),
          'W': lambda: get('w', 'EqWeatherDryIdealSplit.W') * msfty[None] / (c1f[:, None, None] * mut[None] + c2f[:, None, None]),
          'PH': lambda: get('w', 'EqWeatherDryIdealSplit.ph'),
-         'THM': lambda: get('mass', 'EqWeatherDryIdealSplit.Th') / H(mut), 'MU': lambda: mu}
+         'THM': lambda: get('mass', 'EqWeatherDryIdealSplit.Th') / H(mut), 'MU': lambda: mu,
+         'QVAPOR': lambda: get('mass', 'EqWeatherMoistScalars.Q_qv') / H(mut)}
     f, k = frames[t]; nc = netCDF4.Dataset(f)
     for fld in a.fields.split(','):
         e = E[fld](); w = np.asarray(nc.variables[fld][k], float); d = np.abs(e - w)
