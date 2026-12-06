@@ -2,7 +2,7 @@
  "esm": "2.4.0",
  "metadata": {
   "name": "WRFMicrophysicsUpdate",
-  "description": "The once-per-step part of WRF's microphysics in the 3-D split run (solve_em after the RK loop: moist_physics_prep_em, microphysics_driver, moist_physics_finish_em; and the h_diabatic bookkeeping of rk_addtend_dry and small_step_finish). It holds the quantities the run config's maps assign at the end of each step, all of the form x + dt (rate):\n\n  Q_x_sed = Q_x + dt (c1h mu_t + c2h) (dq_x/dt|clip + dq_x/dt|fallout)     x = r, i, s, g   (WSM6's opening clip and sedimentation, applied before its processes),\n  Q_x_mp  = Q_x + dt dQ_x,mp,   Th_mp = Theta + dt dTh_mp  (the call's increments, WRFMicrophysicsInterface),\n\nand the carried heating h_diabatic with its forcing dTh_hd = (c1h mu_t + c2h) h_diabatic.\n\nWSM6's minor loops. WSM6 takes loops = max(nint(dt/dtcldcr), 1) minor steps of dtcld = dt/loops (dtcldcr = 120 s), each a fallout followed by the processes; at dt = 180 s that is nint(1.5) = 2 loops of 90 s. The run config runs the two maps (Q_x_sed, then Q_x_mp) under a subcycle of that many substeps, with dt bound to the substep, and sets h_diabatic once after it from Theta_call0, the Theta a map stores before the call (h_diabatic_call).\n\nThe specified ring. solve_em runs the microphysics (and moist_physics_finish_em, which sets h_diabatic) only on the tile shrunk by spec_zone on every side, so on a real-data run every increment and the heating forcing are applied through in_tile and the ring keeps what the boundary operators gave it (flow_dep_bdy for the condensates, spec_bdy for theta and q_v). Without the mask the ring's theta and q_v were reset by spec_bdy_final while the condensate the call had made there stayed: cloud water from nothing on the outflow rings, 1.75 of max q_c after the first step of the CONUS run (data/eqwefic/notes/conus_c2.md). Inert at SPEC_ZONE = 0.\n\nWhy the removal. WRF keeps the previous step's heating h_diabatic as a forcing of the next step's dynamics: rk_addtend_dry adds (c1h mu_t + c2h) h_diabatic / m_y to t_tend in every RK stage, with mu_t that stage's column mass. In the last stage small_step_finish then subtracts dts ns (c1h mu_t + c2h) h_diabatic from t_2, which takes the forcing's direct effect on theta back out of the step (the microphysics applies the step's actual heating afterwards), while its effect on the pressure, the vertical momentum and the geopotential during the step stays. The forcing here is an ordinary slow tendency (the run config's dyn_slow operator). The removal is the second model of this file, WRFHeatingRemoval: dTh_rm = -dTh_hd, a tendency of Theta that the run config's split_explicit node lists as finish_last (EarthSciIntegrator D183). That operator is evaluated once at the last RK stage's predictor and its increment, -dt (c1h mu_t + c2h) h_diabatic with that stage's mu_t, is added after the stage's acoustic substeps: small_step_finish's placement and column mass exactly. (Before D183 the removal was a map after the node with the end-of-step mu_t, off by dt c1h (mu_t,end - mu_t,rk3) h_diabatic: 2e-4 to 5e-4 of the removal, up to 3e-6 of Theta per step in em_quarter_ss mp6, data/eqwefic/arw_mp6/e2e/removal_mut.py.)\n\nWhy the fallout is separate. WSM6 moves the falling species first and then evaluates every process on the fallen state, so the processes must see the state after the fallout. The run config applies Q_x_sed in a map of its own, and the processes then run from that state in the next map. The fallout rate is WSM6Sedimentation's dq/dt: with the finite-step rules of EarthSciDiscretizations (sedimentation_jh2010_step_*) injected at the Sed mount it is WSM6's semi-Lagrangian remap over the step divided by the step, so this map is the remap itself; with the limit rule it is the dt -> 0 limit (FORTRAN_BUGS N77). The fallout moves the CLIPPED state, as in WSM6 (the clip is the scheme's first step), so the driver's clip increment rides in the same map (WRFWSM6Driver.clip_dq_x/dt); the next map's clip is then a no-op on these species.",
+  "description": "The once-per-step part of WRF's microphysics in the 3-D split run (solve_em after the RK loop: moist_physics_prep_em, microphysics_driver, moist_physics_finish_em; and the h_diabatic bookkeeping of rk_addtend_dry and small_step_finish). It holds the quantities the run config's maps assign at the end of each step, all of the form x + dt (rate):\n\n  Q_x_sed = Q_x + dt (c1h mu_t + c2h) (dq_x/dt|clip + dq_x/dt|fallout)     x = r, i, s, g   (WSM6's opening clip and sedimentation, applied before its processes),\n  Q_x_mp  = Q_x + dt dQ_x,mp,   Th_mp = Theta + dt dTh_mp  (the call's increments, WRFMicrophysicsInterface),\n\nand the carried heating h_diabatic with its forcing dTh_hd = (c1h mu_t + c2h) h_diabatic.\n\nWSM6's minor loops. WSM6 takes loops = max(nint(dt/dtcldcr), 1) minor steps of dtcld = dt/loops (dtcldcr = 120 s), each a fallout followed by the processes; at dt = 180 s that is nint(1.5) = 2 loops of 90 s. The run config runs the two maps (Q_x_sed, then Q_x_mp) under a subcycle of that many substeps, with dt bound to the substep, and sets h_diabatic once after it from Theta_call0, the Theta a map stores before the call (h_diabatic_call). The same map stores the call's pressure and inverse density (p_call0, al_call0), which the document feeds to the microphysics interface in place of the equation of state's, since WRF holds them over the call.\n\nThe specified ring. solve_em runs the microphysics (and moist_physics_finish_em, which sets h_diabatic) only on the tile shrunk by spec_zone on every side, so on a real-data run every increment and the heating forcing are applied through in_tile and the ring keeps what the boundary operators gave it (flow_dep_bdy for the condensates, spec_bdy for theta and q_v). Without the mask the ring's theta and q_v were reset by spec_bdy_final while the condensate the call had made there stayed: cloud water from nothing on the outflow rings, 1.75 of max q_c after the first step of the CONUS run (data/eqwefic/notes/conus_c2.md). Inert at SPEC_ZONE = 0.\n\nWhy the removal. WRF keeps the previous step's heating h_diabatic as a forcing of the next step's dynamics: rk_addtend_dry adds (c1h mu_t + c2h) h_diabatic / m_y to t_tend in every RK stage, with mu_t that stage's column mass. In the last stage small_step_finish then subtracts dts ns (c1h mu_t + c2h) h_diabatic from t_2, which takes the forcing's direct effect on theta back out of the step (the microphysics applies the step's actual heating afterwards), while its effect on the pressure, the vertical momentum and the geopotential during the step stays. The forcing here is an ordinary slow tendency (the run config's dyn_slow operator). The removal is the second model of this file, WRFHeatingRemoval: dTh_rm = -dTh_hd, a tendency of Theta that the run config's split_explicit node lists as finish_last (EarthSciIntegrator D183). That operator is evaluated once at the last RK stage's predictor and its increment, -dt (c1h mu_t + c2h) h_diabatic with that stage's mu_t, is added after the stage's acoustic substeps: small_step_finish's placement and column mass exactly. (Before D183 the removal was a map after the node with the end-of-step mu_t, off by dt c1h (mu_t,end - mu_t,rk3) h_diabatic: 2e-4 to 5e-4 of the removal, up to 3e-6 of Theta per step in em_quarter_ss mp6, data/eqwefic/arw_mp6/e2e/removal_mut.py.)\n\nWhy the fallout is separate. WSM6 moves the falling species first and then evaluates every process on the fallen state, so the processes must see the state after the fallout. The run config applies Q_x_sed in a map of its own, and the processes then run from that state in the next map. The fallout rate is WSM6Sedimentation's dq/dt: with the finite-step rules of EarthSciDiscretizations (sedimentation_jh2010_step_*) injected at the Sed mount it is WSM6's semi-Lagrangian remap over the step divided by the step, so this map is the remap itself; with the limit rule it is the dt -> 0 limit (FORTRAN_BUGS N77). The fallout moves the CLIPPED state, as in WSM6 (the clip is the scheme's first step), so the driver's clip increment rides in the same map (WRFWSM6Driver.clip_dq_x/dt); the next map's clip is then a no-op on these species.",
   "license": "MIT",
   "tags": [
    "wrf",
@@ -559,6 +559,28 @@
       "lev"
      ],
      "description": "Theta as this component reads it: the source of the run config's map that sets Th_call0 (a map source must be an observed, and Th is a coupling target)."
+    },
+    "p_call0": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "The perturbation pressure at the start of the microphysics call, held through its minor loops (zero tendency; set from the equation of state by a map before the call). WRF's moist_physics_prep_em computes p_phy and rho once per call, so every minor loop sees the call's starting pressure and density; diagnosing them again after a loop from the heated theta_m (at fixed inverse density, i.e. isochorically) raises p and T and re-evaporates part of the cloud the first loop made (16% of q_c after one step on the CONUS run)."
+    },
+    "al_call0": {
+     "type": "unknown",
+     "units": "m^3/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "The perturbation inverse dry density at the start of the microphysics call, held through its minor loops (zero tendency; set from the equation of state by a map before the call). WRF's moist_physics_prep_em computes p_phy and rho once per call, so every minor loop sees the call's starting pressure and density; diagnosing them again after a loop from the heated theta_m (at fixed inverse density, i.e. isochorically) raises p and T and re-evaporates part of the cloud the first loop made (16% of q_c after one step on the CONUS run)."
     }
    },
    "equations": [
@@ -635,6 +657,66 @@
         1.0
        ]
       }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "al_call0"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": 0.0
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "p_call0"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": 0.0
      }
     },
     {
