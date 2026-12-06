@@ -56,6 +56,10 @@ def main():
     t_esm = np.asarray(root['mass']['time'][:]) if 'time' in root['mass'] else None
     A = {'Th': arr('mass', '.Th'), 'Q': arr('mass', '.Q_qv'), 'mu': arr('mu', '.mu'), 'U': arr('u', '.U'),
          'V': arr('v', '.V'), 'W': arr('w', '.W'), 'ph': arr('w', '.ph')}
+    # a full-physics stage also writes the WSM6 condensates (couplings/eqweather_real_wsm6_conus36.run.json)
+    CONDENSATES = {'QCLOUD': '.Q_qc', 'QRAIN': '.Q_qr', 'QICE': '.Q_qi', 'QSNOW': '.Q_qs', 'QGRAUP': '.Q_qg'}
+    cond = {f: arr('mass', s) for f, s in CONDENSATES.items() if any(k.endswith(s) for k in root['mass'].array_keys())}
+    FIELDS = globals()['FIELDS'] + list(cond)
     frames = wrf_frames(a.wrfout)
     byt = {seconds(t): v for t, v in frames.items()}
     nc0 = netCDF4.Dataset(byt[0][0]); W0 = {f: np.asarray(nc0.variables[f][byt[0][1]], dtype=float) for f in FIELDS}
@@ -75,10 +79,11 @@ def main():
              'V': tr(A['V'][n]) * msfvx[None] / (c1h[:, None, None] * muv[None] + c2h[:, None, None]),
              'W': tr(A['W'][n]) * msfty[None] / (c1f[:, None, None] * mut[None] + c2f[:, None, None]),
              'PH': tr(A['ph'][n]), 'THM': tr(A['Th'][n]) / mh, 'MU': mu, 'QVAPOR': tr(A['Q'][n]) / mh}
+        E.update({f: tr(c[n]) / mh for f, c in cond.items()})
         row = [ts]
         for fld in FIELDS:
             w = np.asarray(nc.variables[fld][k], dtype=float); d = E[fld] - w
-            row += [np.abs(d).max() / np.abs(w).max(), np.abs(d).max() / max(np.abs(w - W0[fld]).max(), 1e-300),
+            row += [np.abs(d).max() / max(np.abs(w).max(), 1e-300), np.abs(d).max() / max(np.abs(w - W0[fld]).max(), 1e-300),
                     np.sqrt(np.mean(d * d))]
         rows.append(row); nc.close()
     hdr = '| t (s) | step | ' + ' | '.join(f'{f} max/max | {f} max/maxΔ | {f} rms' for f in FIELDS) + ' |'

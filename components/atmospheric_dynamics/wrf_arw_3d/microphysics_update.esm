@@ -2,7 +2,7 @@
  "esm": "2.4.0",
  "metadata": {
   "name": "WRFMicrophysicsUpdate",
-  "description": "The once-per-step part of WRF's microphysics in the 3-D split run (solve_em after the RK loop: moist_physics_prep_em, microphysics_driver, moist_physics_finish_em; and the h_diabatic bookkeeping of rk_addtend_dry and small_step_finish). It holds the quantities the run config's maps assign at the end of each step, all of the form x + dt (rate):\n\n  Q_x_sed = Q_x + dt (c1h mu_t + c2h) (dq_x/dt|clip + dq_x/dt|fallout)     x = r, i, s, g   (WSM6's opening clip and sedimentation, applied before its processes),\n  Q_x_mp  = Q_x + dt dQ_x,mp,   Th_mp = Theta + dt dTh_mp  (the call's increments, WRFMicrophysicsInterface),\n\nand the carried heating h_diabatic with its forcing dTh_hd = (c1h mu_t + c2h) h_diabatic.\n\nWhy the removal. WRF keeps the previous step's heating h_diabatic as a forcing of the next step's dynamics: rk_addtend_dry adds (c1h mu_t + c2h) h_diabatic / m_y to t_tend in every RK stage, with mu_t that stage's column mass. In the last stage small_step_finish then subtracts dts ns (c1h mu_t + c2h) h_diabatic from t_2, which takes the forcing's direct effect on theta back out of the step (the microphysics applies the step's actual heating afterwards), while its effect on the pressure, the vertical momentum and the geopotential during the step stays. The forcing here is an ordinary slow tendency (the run config's dyn_slow operator). The removal is the second model of this file, WRFHeatingRemoval: dTh_rm = -dTh_hd, a tendency of Theta that the run config's split_explicit node lists as finish_last (EarthSciIntegrator D183). That operator is evaluated once at the last RK stage's predictor and its increment, -dt (c1h mu_t + c2h) h_diabatic with that stage's mu_t, is added after the stage's acoustic substeps: small_step_finish's placement and column mass exactly. (Before D183 the removal was a map after the node with the end-of-step mu_t, off by dt c1h (mu_t,end - mu_t,rk3) h_diabatic: 2e-4 to 5e-4 of the removal, up to 3e-6 of Theta per step in em_quarter_ss mp6, data/eqwefic/arw_mp6/e2e/removal_mut.py.)\n\nWhy the fallout is separate. WSM6 moves the falling species first and then evaluates every process on the fallen state, so the processes must see the state after the fallout. The run config applies Q_x_sed in a map of its own, and the processes then run from that state in the next map. The fallout rate is WSM6Sedimentation's dq/dt: with the finite-step rules of EarthSciDiscretizations (sedimentation_jh2010_step_*) injected at the Sed mount it is WSM6's semi-Lagrangian remap over the step divided by the step, so this map is the remap itself; with the limit rule it is the dt -> 0 limit (FORTRAN_BUGS N77). The fallout moves the CLIPPED state, as in WSM6 (the clip is the scheme's first step), so the driver's clip increment rides in the same map (WRFWSM6Driver.clip_dq_x/dt); the next map's clip is then a no-op on these species.",
+  "description": "The once-per-step part of WRF's microphysics in the 3-D split run (solve_em after the RK loop: moist_physics_prep_em, microphysics_driver, moist_physics_finish_em; and the h_diabatic bookkeeping of rk_addtend_dry and small_step_finish). It holds the quantities the run config's maps assign at the end of each step, all of the form x + dt (rate):\n\n  Q_x_sed = Q_x + dt (c1h mu_t + c2h) (dq_x/dt|clip + dq_x/dt|fallout)     x = r, i, s, g   (WSM6's opening clip and sedimentation, applied before its processes),\n  Q_x_mp  = Q_x + dt dQ_x,mp,   Th_mp = Theta + dt dTh_mp  (the call's increments, WRFMicrophysicsInterface),\n\nand the carried heating h_diabatic with its forcing dTh_hd = (c1h mu_t + c2h) h_diabatic.\n\nWSM6's minor loops. WSM6 takes loops = max(nint(dt/dtcldcr), 1) minor steps of dtcld = dt/loops (dtcldcr = 120 s), each a fallout followed by the processes; at dt = 180 s that is nint(1.5) = 2 loops of 90 s. The run config runs the two maps (Q_x_sed, then Q_x_mp) under a subcycle of that many substeps, with dt bound to the substep, and sets h_diabatic once after it from Theta_call0, the Theta a map stores before the call (h_diabatic_call). The same map stores the call's pressure and inverse density (p_call0, al_call0), which the document feeds to the microphysics interface in place of the equation of state's, since WRF holds them over the call.\n\nThe specified ring. solve_em runs the microphysics (and moist_physics_finish_em, which sets h_diabatic) only on the tile shrunk by spec_zone on every side, so on a real-data run every increment and the heating forcing are applied through in_tile and the ring keeps what the boundary operators gave it (flow_dep_bdy for the condensates, spec_bdy for theta and q_v). Without the mask the ring's theta and q_v were reset by spec_bdy_final while the condensate the call had made there stayed: cloud water from nothing on the outflow rings, 1.75 of max q_c after the first step of the CONUS run (data/eqwefic/notes/conus_c2.md). Inert at SPEC_ZONE = 0.\n\nWhy the removal. WRF keeps the previous step's heating h_diabatic as a forcing of the next step's dynamics: rk_addtend_dry adds (c1h mu_t + c2h) h_diabatic / m_y to t_tend in every RK stage, with mu_t that stage's column mass. In the last stage small_step_finish then subtracts dts ns (c1h mu_t + c2h) h_diabatic from t_2, which takes the forcing's direct effect on theta back out of the step (the microphysics applies the step's actual heating afterwards), while its effect on the pressure, the vertical momentum and the geopotential during the step stays. The forcing here is an ordinary slow tendency (the run config's dyn_slow operator). The removal is the second model of this file, WRFHeatingRemoval: dTh_rm = -dTh_hd, a tendency of Theta that the run config's split_explicit node lists as finish_last (EarthSciIntegrator D183). That operator is evaluated once at the last RK stage's predictor and its increment, -dt (c1h mu_t + c2h) h_diabatic with that stage's mu_t, is added after the stage's acoustic substeps: small_step_finish's placement and column mass exactly. (Before D183 the removal was a map after the node with the end-of-step mu_t, off by dt c1h (mu_t,end - mu_t,rk3) h_diabatic: 2e-4 to 5e-4 of the removal, up to 3e-6 of Theta per step in em_quarter_ss mp6, data/eqwefic/arw_mp6/e2e/removal_mut.py.)\n\nWhy the fallout is separate. WSM6 moves the falling species first and then evaluates every process on the fallen state, so the processes must see the state after the fallout. The run config applies Q_x_sed in a map of its own, and the processes then run from that state in the next map. The fallout rate is WSM6Sedimentation's dq/dt: with the finite-step rules of EarthSciDiscretizations (sedimentation_jh2010_step_*) injected at the Sed mount it is WSM6's semi-Lagrangian remap over the step divided by the step, so this map is the remap itself; with the limit rule it is the dt -> 0 limit (FORTRAN_BUGS N77). The fallout moves the CLIPPED state, as in WSM6 (the clip is the scheme's first step), so the driver's clip increment rides in the same map (WRFWSM6Driver.clip_dq_x/dt); the next map's clip is then a no-op on these species.",
   "license": "MIT",
   "tags": [
    "wrf",
@@ -33,6 +33,11 @@
    "type": "integer",
    "default": 8,
    "description": "Eta layers (WRF kde - 1)."
+  },
+  "SPEC_ZONE": {
+   "type": "integer",
+   "default": 0,
+   "description": "spec_zone: width of the specified lateral-boundary ring (0 for the idealized documents, 1 for WRF's real-data default). solve_em calls moist_physics_prep_em, microphysics_driver and moist_physics_finish_em only on the tile its..ite x jts..jte shrunk by spec_zone on every side, so the microphysics changes nothing on the ring (the condensates there are flow_dep_bdy's, theta and q_v spec_bdy's)."
   }
  },
  "index_sets": {
@@ -357,7 +362,7 @@
       "y",
       "lev"
      ],
-     "description": "The dynamics' forcing by the previous step's microphysics heating, (c1h mu_t + c2h) h_diabatic (WRF rk_addtend_dry; with map factors (c1h mu_t + c2h) h_diabatic / m_y in t_tend, which the host's msfty t_tend coupling makes this). Coupled into the host's mp_th_in and evaluated at every RK stage's own mu_t. Also coupled into WRFHeatingRemoval, which the last RK stage evaluates at its own predictor."
+     "description": "The dynamics' forcing by the previous step's microphysics heating, (c1h mu_t + c2h) h_diabatic on the microphysics tile, 0 on the specified ring where moist_physics_finish_em never sets h_diabatic (WRF rk_addtend_dry; with map factors (c1h mu_t + c2h) h_diabatic / m_y in t_tend, which the host's msfty t_tend coupling makes this). Coupled into the host's mp_th_in and evaluated at every RK stage's own mu_t. Also coupled into WRFHeatingRemoval, which the last RK stage evaluates at its own predictor."
     },
     "Th_mp": {
      "type": "unknown",
@@ -468,9 +473,282 @@
       "lev"
      ],
      "description": "Coupled qg after the opening clip and the fallout, Q + dt (c1h mu_t + c2h) (dq/dt_clip + dq/dt_sed)."
+    },
+    "in_tile": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "1 on WRF's microphysics tile (columns farther than SPEC_ZONE from every lateral edge), 0 on the specified ring. Everywhere 1 at SPEC_ZONE = 0."
+    },
+    "sed_rate_qr": {
+     "type": "unknown",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Coupled rate of WSM6's opening clip and fallout of q_r, (c1h mu_t + c2h)(dq_r/dt|clip + dq_r/dt|fallout)."
+    },
+    "sed_rate_qi": {
+     "type": "unknown",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Coupled rate of WSM6's opening clip and fallout of q_i, (c1h mu_t + c2h)(dq_i/dt|clip + dq_i/dt|fallout)."
+    },
+    "sed_rate_qs": {
+     "type": "unknown",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Coupled rate of WSM6's opening clip and fallout of q_s, (c1h mu_t + c2h)(dq_s/dt|clip + dq_s/dt|fallout)."
+    },
+    "sed_rate_qg": {
+     "type": "unknown",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Coupled rate of WSM6's opening clip and fallout of q_g, (c1h mu_t + c2h)(dq_g/dt|clip + dq_g/dt|fallout)."
+    },
+    "Th_call0": {
+     "type": "unknown",
+     "units": "Pa*K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "Theta at the start of the microphysics call, held through its minor loops (zero tendency; set from Th_read by a map before the call). WRF's moist_physics_prep_em keeps the same thing, in h_diabatic itself."
+    },
+    "dt_call": {
+     "type": "parameter",
+     "units": "s",
+     "default": 1.0,
+     "description": "The whole microphysics call's step, the model step (bound to the run config's macro step), as opposed to dt, which is WSM6's minor-loop step dtcld."
+    },
+    "h_diabatic_call": {
+     "type": "unknown",
+     "units": "K/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "The call's heating over all its minor loops, (Theta - Theta_call0)/((c1h mu_t + c2h) dt_call): what moist_physics_finish_em stores as h_diabatic once per call. With one minor loop it is the call's own h_diabatic (WRFMicrophysicsInterface); with several, the per-loop updates telescope to it, and it differs from WRF's single finish over the whole call only by WRF's second-order term (R_v/R_d) dq dTheta, split between the loops."
+    },
+    "Th_read": {
+     "type": "unknown",
+     "units": "Pa*K",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "description": "Theta as this component reads it: the source of the run config's map that sets Th_call0 (a map source must be an observed, and Th is a coupling target)."
+    },
+    "p_call0": {
+     "type": "unknown",
+     "units": "Pa",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "The perturbation pressure at the start of the microphysics call, held through its minor loops (zero tendency; set from the equation of state by a map before the call). WRF's moist_physics_prep_em computes p_phy and rho once per call, so every minor loop sees the call's starting pressure and density; diagnosing them again after a loop from the heated theta_m (at fixed inverse density, i.e. isochorically) raises p and T and re-evaporates part of the cloud the first loop made (16% of q_c after one step on the CONUS run)."
+    },
+    "al_call0": {
+     "type": "unknown",
+     "units": "m^3/kg",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "The perturbation inverse dry density at the start of the microphysics call, held through its minor loops (zero tendency; set from the equation of state by a map before the call). WRF's moist_physics_prep_em computes p_phy and rho once per call, so every minor loop sees the call's starting pressure and density; diagnosing them again after a loop from the heated theta_m (at fixed inverse density, i.e. isochorically) raises p and T and re-evaporates part of the cloud the first loop made (16% of q_c after one step on the CONUS run)."
     }
    },
    "equations": [
+    {
+     "lhs": "in_tile",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "min",
+           "args": [
+            {
+             "op": "min",
+             "args": [
+              "i",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NX",
+                  1
+                 ]
+                },
+                "i"
+               ]
+              }
+             ]
+            },
+            {
+             "op": "min",
+             "args": [
+              "j",
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "+",
+                 "args": [
+                  "NY",
+                  1
+                 ]
+                },
+                "j"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          "SPEC_ZONE"
+         ]
+        },
+        0.0,
+        1.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "al_call0"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": 0.0
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "p_call0"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": 0.0
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "Th_call0"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": 0.0
+     }
+    },
     {
      "lhs": {
       "op": "D",
@@ -559,238 +837,356 @@
     {
      "lhs": "dTh_hd",
      "rhs": {
-      "op": "*",
-      "args": [
-       "mass",
-       "h_diabatic"
-      ]
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "*",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "in_tile",
+          "i",
+          "j"
+         ]
+        },
+        {
+         "op": "*",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "mass",
+            "i",
+            "j",
+            "k"
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "h_diabatic",
+            "i",
+            "j",
+            "k"
+           ]
+          }
+         ]
+        }
+       ]
+      }
      }
     },
     {
      "lhs": "Th_mp",
      "rhs": {
-      "op": "+",
-      "args": [
-       "Th",
-       {
-        "op": "*",
-        "args": [
-         "dt",
-         "dTh_mp"
-        ]
-       }
-      ]
+      "op": "apply_operator",
+      "args": [],
+      "name": "mp_step",
+      "bindings": {
+       "X": "Th",
+       "R": "dTh_mp"
+      }
      }
     },
     {
      "lhs": "Q_qv_mp",
      "rhs": {
-      "op": "+",
-      "args": [
-       "Q_qv",
-       {
-        "op": "*",
-        "args": [
-         "dt",
-         "dQqv_mp"
-        ]
-       }
-      ]
+      "op": "apply_operator",
+      "args": [],
+      "name": "mp_step",
+      "bindings": {
+       "X": "Q_qv",
+       "R": "dQqv_mp"
+      }
      }
     },
     {
      "lhs": "Q_qc_mp",
      "rhs": {
-      "op": "+",
-      "args": [
-       "Q_qc",
-       {
-        "op": "*",
-        "args": [
-         "dt",
-         "dQqc_mp"
-        ]
-       }
-      ]
+      "op": "apply_operator",
+      "args": [],
+      "name": "mp_step",
+      "bindings": {
+       "X": "Q_qc",
+       "R": "dQqc_mp"
+      }
      }
     },
     {
      "lhs": "Q_qr_mp",
      "rhs": {
-      "op": "+",
-      "args": [
-       "Q_qr",
-       {
-        "op": "*",
-        "args": [
-         "dt",
-         "dQqr_mp"
-        ]
-       }
-      ]
+      "op": "apply_operator",
+      "args": [],
+      "name": "mp_step",
+      "bindings": {
+       "X": "Q_qr",
+       "R": "dQqr_mp"
+      }
      }
     },
     {
      "lhs": "Q_qi_mp",
      "rhs": {
-      "op": "+",
-      "args": [
-       "Q_qi",
-       {
-        "op": "*",
-        "args": [
-         "dt",
-         "dQqi_mp"
-        ]
-       }
-      ]
+      "op": "apply_operator",
+      "args": [],
+      "name": "mp_step",
+      "bindings": {
+       "X": "Q_qi",
+       "R": "dQqi_mp"
+      }
      }
     },
     {
      "lhs": "Q_qs_mp",
      "rhs": {
-      "op": "+",
-      "args": [
-       "Q_qs",
-       {
-        "op": "*",
-        "args": [
-         "dt",
-         "dQqs_mp"
-        ]
-       }
-      ]
+      "op": "apply_operator",
+      "args": [],
+      "name": "mp_step",
+      "bindings": {
+       "X": "Q_qs",
+       "R": "dQqs_mp"
+      }
      }
     },
     {
      "lhs": "Q_qg_mp",
      "rhs": {
-      "op": "+",
-      "args": [
-       "Q_qg",
-       {
-        "op": "*",
-        "args": [
-         "dt",
-         "dQqg_mp"
-        ]
-       }
-      ]
+      "op": "apply_operator",
+      "args": [],
+      "name": "mp_step",
+      "bindings": {
+       "X": "Q_qg",
+       "R": "dQqg_mp"
+      }
      }
     },
     {
      "lhs": "Q_qr_sed",
      "rhs": {
-      "op": "+",
-      "args": [
-       "Q_qr",
-       {
-        "op": "*",
-        "args": [
-         "dt",
-         {
-          "op": "*",
-          "args": [
-           "mass",
-           {
-            "op": "+",
-            "args": [
-             "clip_dqr_dt",
-             "sed_dqr_dt"
-            ]
-           }
-          ]
-         }
-        ]
-       }
-      ]
+      "op": "apply_operator",
+      "args": [],
+      "name": "mp_step",
+      "bindings": {
+       "X": "Q_qr",
+       "R": "sed_rate_qr"
+      }
      }
     },
     {
      "lhs": "Q_qi_sed",
      "rhs": {
-      "op": "+",
-      "args": [
-       "Q_qi",
-       {
-        "op": "*",
-        "args": [
-         "dt",
-         {
-          "op": "*",
-          "args": [
-           "mass",
-           {
-            "op": "+",
-            "args": [
-             "clip_dqi_dt",
-             "sed_dqi_dt"
-            ]
-           }
-          ]
-         }
-        ]
-       }
-      ]
+      "op": "apply_operator",
+      "args": [],
+      "name": "mp_step",
+      "bindings": {
+       "X": "Q_qi",
+       "R": "sed_rate_qi"
+      }
      }
     },
     {
      "lhs": "Q_qs_sed",
      "rhs": {
-      "op": "+",
+      "op": "apply_operator",
+      "args": [],
+      "name": "mp_step",
+      "bindings": {
+       "X": "Q_qs",
+       "R": "sed_rate_qs"
+      }
+     }
+    },
+    {
+     "lhs": "Q_qg_sed",
+     "rhs": {
+      "op": "apply_operator",
+      "args": [],
+      "name": "mp_step",
+      "bindings": {
+       "X": "Q_qg",
+       "R": "sed_rate_qg"
+      }
+     }
+    },
+    {
+     "lhs": "sed_rate_qr",
+     "rhs": {
+      "op": "*",
       "args": [
-       "Q_qs",
+       "mass",
        {
-        "op": "*",
+        "op": "+",
         "args": [
-         "dt",
-         {
-          "op": "*",
-          "args": [
-           "mass",
-           {
-            "op": "+",
-            "args": [
-             "clip_dqs_dt",
-             "sed_dqs_dt"
-            ]
-           }
-          ]
-         }
+         "clip_dqr_dt",
+         "sed_dqr_dt"
         ]
        }
       ]
      }
     },
     {
-     "lhs": "Q_qg_sed",
+     "lhs": "sed_rate_qi",
      "rhs": {
-      "op": "+",
+      "op": "*",
       "args": [
-       "Q_qg",
+       "mass",
        {
-        "op": "*",
+        "op": "+",
         "args": [
-         "dt",
-         {
-          "op": "*",
-          "args": [
-           "mass",
-           {
-            "op": "+",
-            "args": [
-             "clip_dqg_dt",
-             "sed_dqg_dt"
-            ]
-           }
-          ]
-         }
+         "clip_dqi_dt",
+         "sed_dqi_dt"
         ]
        }
       ]
      }
+    },
+    {
+     "lhs": "sed_rate_qs",
+     "rhs": {
+      "op": "*",
+      "args": [
+       "mass",
+       {
+        "op": "+",
+        "args": [
+         "clip_dqs_dt",
+         "sed_dqs_dt"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "sed_rate_qg",
+     "rhs": {
+      "op": "*",
+      "args": [
+       "mass",
+       {
+        "op": "+",
+        "args": [
+         "clip_dqg_dt",
+         "sed_dqg_dt"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "h_diabatic_call",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "-",
+        "args": [
+         "Th",
+         "Th_call0"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "mass",
+         "dt_call"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "Th_read",
+     "rhs": "Th"
     }
-   ]
+   ],
+   "operators": {
+    "mp_step": {
+     "params": [
+      "X",
+      "R"
+     ],
+     "description": "X + dt R on the microphysics tile and X on the specified ring: one step of the microphysics increment rate R.",
+     "body": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "+",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "X",
+          "i",
+          "j",
+          "k"
+         ]
+        },
+        {
+         "op": "*",
+         "args": [
+          "dt",
+          {
+           "op": "*",
+           "args": [
+            {
+             "op": "index",
+             "args": [
+              "in_tile",
+              "i",
+              "j"
+             ]
+            },
+            {
+             "op": "index",
+             "args": [
+              "R",
+              "i",
+              "j",
+              "k"
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     }
+    }
+   }
   },
   "WRFHeatingRemoval": {
    "variables": {

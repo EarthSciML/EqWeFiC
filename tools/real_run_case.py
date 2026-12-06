@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Write a runnable EarthSciIntegrator case of a real-data split coupling (couplings/eqweather_real_split_conus36.esm).
+"""Write a runnable EarthSciIntegrator case of a real-data split coupling (couplings/eqweather_real_split_conus36.esm,
+or a full-physics stage such as couplings/eqweather_real_wsm6_conus36.esm).
 
     real_run_case.py <coupling.esm> <run config> <case dir> --out <output dir> [--end T]
 
@@ -36,19 +37,26 @@ def main():
     repo = os.path.dirname(os.path.dirname(os.path.abspath(a.coupling)))
     if os.path.exists(a.case):
         shutil.rmtree(a.case)
-    for d in ['couplings/lib', 'components/atmospheric_dynamics/wrf_arw_3d', 'lib']:
+    # the component trees the real-data documents mount (the dynamics, and for the full-physics stages WSM6, the
+    # column physics, radiation and the land surface), the shared libraries, and the input templates some mounts import
+    for d in ['couplings/lib', 'couplings/tests', 'components/atmospheric_dynamics', 'components/atmospheric_radiation',
+              'components/land_surface', 'lib']:
         shutil.copytree(os.path.join(repo, d), os.path.join(a.case, d))
     for root, _, files in os.walk(os.path.join(a.case, 'components')):  # leaf tests are not run and are large
         for f in files:
+            if not f.endswith('.esm'):
+                continue
             q = os.path.join(root, f); c = json.load(open(q))
             for m in c.get('models', {}).values():
                 m.pop('tests', None)
             json.dump(c, open(q, 'w'))
 
     doc = json.load(open(a.coupling))
+    # every mount's data paths are relative to the repo's couplings/ directory; the case lives elsewhere
+    for m in doc['models'].values():
+        for k, v in m.get('url_substitutions', {}).items():
+            m['url_substitutions'][k] = os.path.normpath(os.path.join(repo, 'couplings', v))
     subs = doc['models']['In']['url_substitutions']
-    for k, v in subs.items():
-        subs[k] = os.path.normpath(os.path.join(repo, 'couplings', v))
     json.dump(doc, open(os.path.join(a.case, 'couplings', os.path.basename(a.coupling)), 'w'), indent=1)
 
     # the In observed -> wrfinput variable it transposes
