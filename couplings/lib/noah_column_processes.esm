@@ -2,7 +2,7 @@
  "esm": "1.2.0",
  "metadata": {
   "name": "NoahColumnProcessesCoupling",
-  "description": "Coupling library (esm-spec 10.9) for the snow-free, unfrozen Noah column: WRF's SFLX call sequence REDPRM -> (driver forcing) -> PENMAN -> CANRES -> NOPAC (EVAPO, SMFLX, SHFLX) written as edges between the process components, all evaluated at ONE column state owned by the assembly. The sequence matters only through what it hands on: the incoming-skin-temperature ground flux into PENMAN (Heat.ssoil_pre -> Pen.ssoil), PENMAN's rch/rr/epsca and the evapotranspiration's beta into the surface closure, the potential evaporation into EVAPO and SMFLX, and the canopy and soil evaporation and per-layer transpiration into the water budget. The column fields themselves reach the leaves through their mount-edge library (couplings/tests/noahcol_couple_soil_inputs.esm) and the stc_in/smc_in/sh2o_in/et_in coupling targets fed here. NOT IN THIS LIBRARY: the surface layer (couplings/lib/sfclayrev_noah.esm), the frozen-soil phase change (couplings/lib/noah_soilwater_frozen.esm), and the snow pack. Import with coupling_import + bind {Col, Veg, Pen, Can, Et, Heat, Sm, Drv}.",
+  "description": "Coupling library (esm-spec 10.9) for the unfrozen Noah column, snow-free or snow-covered: WRF's SFLX call sequence REDPRM -> (driver forcing, SNFRAC/ALCALC/CSNOW, the DF1 blend, SNOWZ0) -> PENMAN -> CANRES -> NOPAC or SNOPAC (EVAPO, the snow-surface balance, SMFLX, SHFLX, SNOWPACK) written as edges between the process components, all evaluated at ONE column state owned by the assembly. The sequence matters only through what it hands on: the incoming-skin-temperature ground flux into PENMAN (Heat.ssoil_pre -> Pen.ssoil), PENMAN's rch/rr/epsca and the evapotranspiration's beta into the surface closure, the potential evaporation into EVAPO and SMFLX, and the canopy and soil evaporation and per-layer transpiration into the water budget. The column fields themselves reach the leaves through their mount-edge library (couplings/tests/noahcol_couple_soil_inputs.esm) and the stc_in/smc_in/sh2o_in/et_in coupling targets fed here. THE SNOW BRANCH is wired in both branches and selected by the surface driver's snow_branch_active: snow_cover (Cov: SNFRAC, ALCALC, CSNOW) and snow_roughness (Snz) hand the driver its snow albedo, emissivity and roughness; soil_heat blends DF1 and, under a pack, takes SNOPAC's closure from snow_energy (Sno); snow_evaporation (Sev) splits PENMAN's ETP and selects what SMFLX and the surface humidity read (EVAPO's fluxes pass through it unchanged on snow-free ground); snow_compaction (Pack) gives the pack's densification rate. The pack's own budget (Sev.desd_dt, Pack.dsndens_dt, Cov.dsnotime1_dt) is NOT returned to Col here: the assembly that owns the pack state reads it (couplings/lib/eqweather_3d_noah_coupling.esm). Col supplies sneqv, snowh, snoalb, snotime1, the lagged snow cover snowc and dt_canopy (WRF's DT) besides the soil state. NOT IN THIS LIBRARY: the surface layer (couplings/lib/sfclayrev_noah.esm, which also hands sfclayrev's BR to Sev as RIBB), the frozen-soil phase change (couplings/lib/noah_soilwater_frozen.esm) and SFLX's snowfall (SN_NEW, SNOW_NEW: snow_new.esm). Import with coupling_import + bind {Col, Veg, Pen, Can, Et, Heat, Sm, Drv, Cov, Snz, Sno, Sev, Pack}.",
   "tags": [
    "coupling-library",
    "wrf",
@@ -13,7 +13,7 @@
  },
  "coupling_roles": {
   "Col": {
-   "description": "The assembly: owns the soil column state (stc, smc, sh2o, cmc), the surface categories and greenness, tbot/z_deep, the root depth, the incoming skin temperature tsk_in and the downward shortwave, and receives the four tendencies."
+   "description": "The assembly: owns the soil column state (stc, smc, sh2o, cmc), the surface categories and greenness, tbot/z_deep, the root depth, the incoming skin temperature tsk_in and the downward shortwave, and receives the four tendencies. Also the snow pack's sneqv, snowh, snoalb and snotime1, the previous step's snow cover snowc (WRF's SNOWC), and WRF's step DT (dt_canopy)."
   },
   "Veg": {
    "description": "Noah REDPRM parameter tables (soil_veg_parameters.esm)."
@@ -34,7 +34,22 @@
    "description": "SMFLX/SRT/WDFCND (soil_moisture.esm)."
   },
   "Drv": {
-   "description": "The Noah driver's forcing, the snow-free surface properties and q1/qsfc (surface_driver.esm)."
+   "description": "The Noah driver's forcing, SFLX's branch selection for the surface properties and liquid supply, and q1/qsfc (surface_driver.esm)."
+  },
+  "Cov": {
+   "description": "SNFRAC/ALCALC/CSNOW (snow_cover.esm)."
+  },
+  "Snz": {
+   "description": "SNOWZ0 (snow_roughness.esm)."
+  },
+  "Sno": {
+   "description": "SNOPAC's snow-surface energy balance and melt rate (snow_energy.esm)."
+  },
+  "Sev": {
+   "description": "SNOPAC's evaporation split and SFLX's selection of what SMFLX and the surface humidity read (snow_evaporation.esm)."
+  },
+  "Pack": {
+   "description": "SNOWPACK's compaction (snow_compaction.esm)."
   }
  },
  "coupling": [
@@ -44,6 +59,13 @@
    "to": "Heat.stc_in",
    "transform": "param_to_var",
    "description": "the column's soil temperature (ODE state) into the soil heat"
+  },
+  {
+   "type": "variable_map",
+   "from": "Col.stc",
+   "to": "Sno.stc_in",
+   "transform": "param_to_var",
+   "description": "soil temperature (SNOPAC reads the top layer)"
   },
   {
    "type": "variable_map",
@@ -226,6 +248,13 @@
    "to": "Drv.t1_in",
    "transform": "param_to_var",
    "description": "skin temperature ENTERING the step (WRF's TSK), the lagged quantity SFLX reads before diagnosing the new one"
+  },
+  {
+   "type": "variable_map",
+   "from": "Col.snowc",
+   "to": "Drv.snowc",
+   "transform": "param_to_var",
+   "description": "the previous step's snow cover (WRF's SNOWC), for the driver's ice-saturation blend"
   },
   {
    "type": "variable_map",
@@ -530,10 +559,10 @@
   },
   {
    "type": "variable_map",
-   "from": "Drv.prcp",
+   "from": "Drv.prcpf",
    "to": "Sm.prcp",
    "transform": "param_to_var",
-   "description": "SFLX forcing formed by the Noah driver"
+   "description": "SFLX's liquid supply PRCPF (zero under snowfall or freezing rain)"
   },
   {
    "type": "variable_map",
@@ -607,10 +636,10 @@
   },
   {
    "type": "variable_map",
-   "from": "Pen.etp_energy",
+   "from": "Pen.etp_evapo",
    "to": "Et.etp",
    "transform": "param_to_var",
-   "description": "potential evaporation in energy units"
+   "description": "EVAPO's potential evaporation, ETP1 at the liquid latent heat (equal to etp_energy on snow-free ground)"
   },
   {
    "type": "variable_map",
@@ -635,31 +664,31 @@
   },
   {
    "type": "variable_map",
-   "from": "Et.edir",
+   "from": "Sev.edir_sflx",
    "to": "Sm.edir",
    "transform": "param_to_var",
-   "description": "direct soil evaporation (withdraws from the top layer)"
+   "description": "direct soil evaporation SMFLX withdraws: EVAPO's, weighted by (1 - sncovr) under SNOPAC"
   },
   {
    "type": "variable_map",
-   "from": "Et.ec",
+   "from": "Sev.ec_sflx",
    "to": "Sm.ec",
    "transform": "param_to_var",
-   "description": "canopy evaporation (drains the canopy reservoir)"
+   "description": "canopy-water evaporation SMFLX withdraws: EVAPO's, weighted under SNOPAC"
   },
   {
    "type": "variable_map",
-   "from": "Et.et",
+   "from": "Sev.et_sflx",
    "to": "Sm.et_in",
    "transform": "param_to_var",
-   "description": "per-layer transpiration withdrawals"
+   "description": "per-layer transpiration SMFLX withdraws: EVAPO's, weighted under SNOPAC"
   },
   {
    "type": "variable_map",
-   "from": "Et.eta_kinematic",
+   "from": "Sev.eta_kinematic",
    "to": "Drv.eta_kinematic",
    "transform": "param_to_var",
-   "description": "total evapotranspiration, for the surface humidity q1"
+   "description": "SFLX's surface moisture flux (NOPAC's ETA, or SNOPAC's ESNOW + ETNS - 1000 DEW) into the surface humidity"
   },
   {
    "type": "variable_map",
@@ -688,6 +717,391 @@
    "to": "Col.sm_dcmc_dt_in",
    "transform": "param_to_var",
    "description": "canopy-water tendency"
+  },
+  {
+   "type": "variable_map",
+   "from": "Et.edir",
+   "to": "Sev.edir",
+   "transform": "param_to_var",
+   "description": "EVAPO's fluxes at the full potential evaporation, which SNOPAC weights by the snow-free fraction"
+  },
+  {
+   "type": "variable_map",
+   "from": "Et.ec",
+   "to": "Sev.ec",
+   "transform": "param_to_var",
+   "description": "EVAPO's canopy-water evaporation, for SNOPAC's weighting"
+  },
+  {
+   "type": "variable_map",
+   "from": "Et.ett",
+   "to": "Sev.ett",
+   "transform": "param_to_var",
+   "description": "EVAPO's transpiration, for SNOPAC's weighting"
+  },
+  {
+   "type": "variable_map",
+   "from": "Et.et",
+   "to": "Sev.et",
+   "transform": "param_to_var",
+   "description": "EVAPO's per-layer transpiration, for SNOPAC's weighting"
+  },
+  {
+   "type": "variable_map",
+   "from": "Et.eta_kinematic",
+   "to": "Sev.eta_kinematic_nopac",
+   "transform": "param_to_var",
+   "description": "NOPAC's moisture flux, passed through on snow-free ground"
+  },
+  {
+   "type": "variable_map",
+   "from": "Pen.etp",
+   "to": "Sev.etp",
+   "transform": "param_to_var",
+   "description": "PENMAN's ETP, which SNOPAC splits (and adjusts over a stable surface)"
+  },
+  {
+   "type": "variable_map",
+   "from": "Drv.fdown",
+   "to": "Sev.fdown",
+   "transform": "param_to_var",
+   "description": "radiation at the surface, for SNOPAC's stable-surface adjustment"
+  },
+  {
+   "type": "variable_map",
+   "from": "Drv.snow_branch_active",
+   "to": "Sev.snow",
+   "transform": "param_to_var",
+   "description": "SFLX's branch"
+  },
+  {
+   "type": "variable_map",
+   "from": "Sev.melt",
+   "to": "Sm.melt",
+   "transform": "param_to_var",
+   "description": "snowmelt into the soil supply, PRCP1 = PRCP1 + EX"
+  },
+  {
+   "type": "variable_map",
+   "from": "Sev.dew_to_soil",
+   "to": "Sm.dew_to_soil",
+   "transform": "param_to_var",
+   "description": "NOPAC adds dew to the soil supply, SNOPAC does not"
+  },
+  {
+   "type": "variable_map",
+   "from": "Col.sneqv",
+   "to": "Cov.sneqv",
+   "transform": "param_to_var",
+   "description": "snow water equivalent"
+  },
+  {
+   "type": "variable_map",
+   "from": "Col.snowh",
+   "to": "Cov.snowh",
+   "transform": "param_to_var",
+   "description": "snow depth"
+  },
+  {
+   "type": "variable_map",
+   "from": "Veg.snup",
+   "to": "Cov.snup",
+   "transform": "param_to_var",
+   "description": "VEGPARM SNUP, the water equivalent of full cover"
+  },
+  {
+   "type": "variable_map",
+   "from": "Veg.alb",
+   "to": "Cov.alb",
+   "transform": "param_to_var",
+   "description": "snow-free background albedo, which ALCALC blends"
+  },
+  {
+   "type": "variable_map",
+   "from": "Veg.embrd",
+   "to": "Cov.embrd",
+   "transform": "param_to_var",
+   "description": "snow-free background emissivity, which ALCALC blends"
+  },
+  {
+   "type": "variable_map",
+   "from": "Col.snoalb",
+   "to": "Cov.snoalb",
+   "transform": "param_to_var",
+   "description": "maximum deep-snow albedo, WRF's SNOALB"
+  },
+  {
+   "type": "variable_map",
+   "from": "Col.snotime1",
+   "to": "Cov.snotime1",
+   "transform": "param_to_var",
+   "description": "time since the last snowfall, for ALCALC's albedo ageing"
+  },
+  {
+   "type": "variable_map",
+   "from": "Drv.snowing",
+   "to": "Cov.snowing",
+   "transform": "param_to_var",
+   "description": "snowfall this step resets the albedo ageing"
+  },
+  {
+   "type": "variable_map",
+   "from": "Cov.albedo",
+   "to": "Drv.albedo_snow",
+   "transform": "param_to_var",
+   "description": "ALCALC's albedo under the snow branch"
+  },
+  {
+   "type": "variable_map",
+   "from": "Cov.emissi",
+   "to": "Drv.emissi_snow",
+   "transform": "param_to_var",
+   "description": "ALCALC's emissivity under the snow branch"
+  },
+  {
+   "type": "variable_map",
+   "from": "Snz.z0",
+   "to": "Drv.z0_snow",
+   "transform": "param_to_var",
+   "description": "SNOWZ0's roughness under the snow branch"
+  },
+  {
+   "type": "variable_map",
+   "from": "Cov.sncovr",
+   "to": "Snz.sncovr",
+   "transform": "param_to_var",
+   "description": "snow-cover fraction"
+  },
+  {
+   "type": "variable_map",
+   "from": "Cov.sncovr",
+   "to": "Pen.sncovr",
+   "transform": "param_to_var",
+   "description": "snow-cover fraction: PENMAN blends the latent heats with it"
+  },
+  {
+   "type": "variable_map",
+   "from": "Cov.sncovr",
+   "to": "Heat.sncovr",
+   "transform": "param_to_var",
+   "description": "snow-cover fraction: SFLX's DF1 blend"
+  },
+  {
+   "type": "variable_map",
+   "from": "Cov.sncovr",
+   "to": "Sno.sncovr",
+   "transform": "param_to_var",
+   "description": "snow-cover fraction: SNOPAC's skin-temperature weight"
+  },
+  {
+   "type": "variable_map",
+   "from": "Cov.sncovr",
+   "to": "Sev.sncovr",
+   "transform": "param_to_var",
+   "description": "snow-cover fraction: SNOPAC's evaporation split"
+  },
+  {
+   "type": "variable_map",
+   "from": "Veg.z0brd",
+   "to": "Snz.z0brd",
+   "transform": "param_to_var",
+   "description": "REDPRM's greenness-selected roughness (FORTRAN_BUGS N96)"
+  },
+  {
+   "type": "variable_map",
+   "from": "Col.snowh",
+   "to": "Snz.snowh",
+   "transform": "param_to_var",
+   "description": "snow depth"
+  },
+  {
+   "type": "variable_map",
+   "from": "Cov.sncond",
+   "to": "Heat.sncond",
+   "transform": "param_to_var",
+   "description": "CSNOW's snow conductivity, for SFLX's DF1 blend"
+  },
+  {
+   "type": "variable_map",
+   "from": "Col.snowh",
+   "to": "Heat.snowh",
+   "transform": "param_to_var",
+   "description": "snow depth, for SFLX's DF1 blend and DTOT"
+  },
+  {
+   "type": "variable_map",
+   "from": "Drv.snow_branch_active",
+   "to": "Heat.snow",
+   "transform": "param_to_var",
+   "description": "SFLX's branch"
+  },
+  {
+   "type": "variable_map",
+   "from": "Heat.df1",
+   "to": "Sno.df1",
+   "transform": "param_to_var",
+   "description": "SFLX's snow-blended DF1, the conductivity of SNOPAC's slab"
+  },
+  {
+   "type": "variable_map",
+   "from": "Pen.t24",
+   "to": "Sno.t24",
+   "transform": "param_to_var",
+   "description": "SFCTMP**4"
+  },
+  {
+   "type": "variable_map",
+   "from": "Drv.sfctmp",
+   "to": "Sno.sfctmp",
+   "transform": "param_to_var",
+   "description": "lowest-level air temperature"
+  },
+  {
+   "type": "variable_map",
+   "from": "Drv.th2",
+   "to": "Sno.th2",
+   "transform": "param_to_var",
+   "description": "lowest-level potential temperature at the surface pressure"
+  },
+  {
+   "type": "variable_map",
+   "from": "Col.tsk_in",
+   "to": "Sno.t1_in",
+   "transform": "param_to_var",
+   "description": "incoming skin temperature (FLX1's reference)"
+  },
+  {
+   "type": "variable_map",
+   "from": "Pen.rch",
+   "to": "Sno.rch",
+   "transform": "param_to_var",
+   "description": "PENMAN's rch"
+  },
+  {
+   "type": "variable_map",
+   "from": "Pen.rr",
+   "to": "Sno.rr",
+   "transform": "param_to_var",
+   "description": "PENMAN's rr"
+  },
+  {
+   "type": "variable_map",
+   "from": "Drv.fdown",
+   "to": "Sno.fdown",
+   "transform": "param_to_var",
+   "description": "radiation at the surface"
+  },
+  {
+   "type": "variable_map",
+   "from": "Pen.flx2",
+   "to": "Sno.flx2",
+   "transform": "param_to_var",
+   "description": "PENMAN's freezing-rain heat"
+  },
+  {
+   "type": "variable_map",
+   "from": "Drv.emissi",
+   "to": "Sno.emissi",
+   "transform": "param_to_var",
+   "description": "SFLX's (snow-blended) emissivity"
+  },
+  {
+   "type": "variable_map",
+   "from": "Drv.prcp",
+   "to": "Sno.prcp",
+   "transform": "param_to_var",
+   "description": "precipitation rate, for FLX1"
+  },
+  {
+   "type": "variable_map",
+   "from": "Drv.snowing",
+   "to": "Sno.snowing",
+   "transform": "param_to_var",
+   "description": "snowfall selects FLX1's ice heat capacity"
+  },
+  {
+   "type": "variable_map",
+   "from": "Col.sneqv",
+   "to": "Sno.esd",
+   "transform": "param_to_var",
+   "description": "the pack's water equivalent, read by the limiter indicators"
+  },
+  {
+   "type": "variable_map",
+   "from": "Col.snowh",
+   "to": "Sno.snowh",
+   "transform": "param_to_var",
+   "description": "snow depth, DTOT = SNOWH + DSOIL"
+  },
+  {
+   "type": "variable_map",
+   "from": "Sev.etanrg",
+   "to": "Sno.etanrg",
+   "transform": "param_to_var",
+   "description": "SNOPAC's evaporation energy"
+  },
+  {
+   "type": "variable_map",
+   "from": "Sev.esnow_rate",
+   "to": "Sno.esnow_rate",
+   "transform": "param_to_var",
+   "description": "SNOPAC's sublimation rate, read by the limiter indicators"
+  },
+  {
+   "type": "variable_map",
+   "from": "Sno.ex",
+   "to": "Sev.ex",
+   "transform": "param_to_var",
+   "description": "SNOPAC's melt rate, routed to the soil and the pack budget under the snow branch"
+  },
+  {
+   "type": "variable_map",
+   "from": "Sno.t1",
+   "to": "Heat.t1_snow",
+   "transform": "param_to_var",
+   "description": "SNOPAC's skin temperature"
+  },
+  {
+   "type": "variable_map",
+   "from": "Sno.ssoil",
+   "to": "Heat.ssoil_snow",
+   "transform": "param_to_var",
+   "description": "SNOPAC's ground heat flux, which it hands SHFLX through YY"
+  },
+  {
+   "type": "variable_map",
+   "from": "Col.sneqv",
+   "to": "Pack.esd",
+   "transform": "param_to_var",
+   "description": "the pack's water equivalent"
+  },
+  {
+   "type": "variable_map",
+   "from": "Cov.sndens",
+   "to": "Pack.sndens_in",
+   "transform": "param_to_var",
+   "description": "the pack's density, sneqv/snowh"
+  },
+  {
+   "type": "variable_map",
+   "from": "Sno.t1",
+   "to": "Pack.tsnow",
+   "transform": "param_to_var",
+   "description": "SNOWPACK's snow temperature is SNOPAC's T1"
+  },
+  {
+   "type": "variable_map",
+   "from": "Heat.yy",
+   "to": "Pack.tsoil",
+   "transform": "param_to_var",
+   "description": "SNOWPACK's soil temperature is SNOPAC's YY"
+  },
+  {
+   "type": "variable_map",
+   "from": "Col.dt_canopy",
+   "to": "Pack.dtsec",
+   "transform": "param_to_var",
+   "description": "WRF's step DT, the sub-step of SNOWPACK's closed-form compaction"
   }
  ]
 }

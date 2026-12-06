@@ -11,7 +11,7 @@
    "noah",
    "state"
   ],
-  "description": "The Noah land surface's state in the 3-D real-data WRF-ARW document (couplings/eqweather_real_noah_conus36.esm, sf_surface_physics = 2, num_soil_layers = 4; stage S3 of data/eqwefic/notes/conus_c2.md), the surface fields Noah reads that are fixed over a run, and the land/sea and Noah masks. The Noah components (components/land_surface/noah/, mounted lifted over [x, y] with their soil axis renamed soil) do not own any of it; this model is the role Col of couplings/lib/noah_column_processes.esm, as NoahColumn is in the single-column couplings/noah_column.esm, so the same library wires the processes to one another here and there. Four ODE states per column: stc, smc and sh2o over the soil layers and cmc, integrated D(x) = Noah's tendency (a ForwardEuler leaf at the step's starting state in the run config: WRF's HSTEP/SSTEP solve the same operators implicitly over dt, a difference of O(dt) in the increment). Three surface fields that change only between steps, the skin temperature, albedo and emissivity: WRF's Noah returns TSK = T1, ALBEDO and EMISS, which the surface layer, the radiation and Noah itself read on the NEXT step, so each is a time-constant state in use within a step (tsk, albedo, emiss) and a captured copy (x_next, set from x_new at the step's start by `lag_capture`), handed over at the step's end by `land_skin` (x := x_handoff). And the precipitation Noah reads, rainbl, accumulated from the microphysics' surface flux and emptied after Noah reads it. MASKS: Noah runs where noah_on = 1 (snow-free, unfrozen land; urban points included, with SFLX's urban overrides); elsewhere its tendencies are zeroed and the fields it would have returned keep their values, by ifelse, never by multiplication (the leaves are handed a harmless land category there, vegtyp_off/soiltyp_off, so nothing is NaN, but a mask must not depend on that). Like couplings/lib/eqweather_3d_land_state.esm (the slab's), the fixed fields are carried here as fields over (x, y) because a lifted component's own parameter default is per column."
+  "description": "The Noah land surface's state in the 3-D real-data WRF-ARW document (couplings/eqweather_real_noah_conus36.esm, sf_surface_physics = 2, num_soil_layers = 4; stage S3 of data/eqwefic/notes/conus_c2.md), the surface fields Noah reads that are fixed over a run, and the land/sea and Noah masks. The Noah components (components/land_surface/noah/, mounted lifted over [x, y] with their soil axis renamed soil) do not own any of it; this model is the role Col of couplings/lib/noah_column_processes.esm, as NoahColumn is in the single-column couplings/noah_column.esm, so the same library wires the processes to one another here and there. Seven ODE states per column: stc, smc and sh2o over the soil layers, cmc, and the snow pack's sneqv, snowh and snotime1, integrated D(x) = Noah's tendency (a ForwardEuler leaf at the step's starting state in the run config: WRF's HSTEP/SSTEP solve the same operators implicitly over dt, a difference of O(dt) in the increment). Three surface fields that change only between steps, the skin temperature, albedo and emissivity: WRF's Noah returns TSK = T1, ALBEDO and EMISS, which the surface layer, the radiation and Noah itself read on the NEXT step, so each is a time-constant state in use within a step (tsk, albedo, emiss) and a captured copy (x_next, set from x_new at the step's start by `lag_capture`), handed over at the step's end by `land_skin` (x := x_handoff). And the precipitation Noah reads, rainbl, accumulated from the microphysics' surface flux and emptied after Noah reads it. MASKS: Noah runs where noah_on = 1 (unfrozen land, snow-free or snow-covered; urban points included, with SFLX's urban overrides); elsewhere its tendencies are zeroed and the fields it would have returned keep their values, by ifelse, never by multiplication (the leaves are handed a harmless land category there, vegtyp_off/soiltyp_off, so nothing is NaN, but a mask must not depend on that). Like couplings/lib/eqweather_3d_land_state.esm (the slab's), the fixed fields are carried here as fields over (x, y) because a lifted component's own parameter default is per column."
  },
  "metaparameters": {
   "NX": {
@@ -571,7 +571,7 @@
       "x",
       "y"
      ],
-     "description": "1 where this document runs Noah: a land point that is snow-free (SNOW = 0) and has no soil layer at or below freezing (no frozen soil water), i.e. the branch of SFLX the mounted components carry (the snow pack and the frozen-soil sink are not mounted). Urban points (IVGTYP == ISURBAN) run Noah with SFLX's urban overrides, as WRF does with no urban canopy model (sf_urban_physics = 0); those overrides live in soil_veg_parameters.esm and soil_heat.esm, keyed on the vegetation category itself. Elsewhere every Noah output is discarded: at water, as in WRF, the skin temperature, albedo and emissivity keep their initial values (sst_update = 0) and the fluxes are the surface layer's; at the excluded land points (97 snow and 1 frozen-soil column in the C2 reference) the same holding is a known gap of this stage."
+     "description": "1 where this document runs Noah: a land point with no soil layer at or below freezing (no frozen soil water), i.e. the branches of SFLX the mounted components carry: snow-free ground (NOPAC) and a snow pack (SNOPAC, selected per column by the surface driver), on natural and urban (IVGTYP == ISURBAN, with SFLX's urban overrides) categories alike; the frozen-soil sink is not mounted. Elsewhere every Noah output is discarded: at water, as in WRF, the skin temperature, albedo and emissivity keep their initial values (sst_update = 0) and the fluxes are the surface layer's; at the excluded land points (1 frozen-soil column in the C2 reference) the same holding is a known gap of this stage."
     },
     "shdfac": {
      "type": "unknown",
@@ -693,11 +693,12 @@
     "sneqv": {
      "type": "unknown",
      "units": "m",
+     "default": 0.0,
      "shape": [
       "x",
       "y"
      ],
-     "description": "Snow water equivalent, WRF SNEQV = SNOW/1000 (zero wherever Noah runs)."
+     "description": "Snow water equivalent, WRF's SNEQV = SNOW/1000: an ODE state, d(sneqv)/dt = dsneqv_dt, projected by `soil_sstep` (sneqv_proj) after every land-surface step."
     },
     "ffrozp": {
      "type": "unknown",
@@ -908,6 +909,216 @@
       "soil"
      ],
      "description": "The unfrozen soil water after SSTEP's supersaturation redistribution where Noah runs, the state unchanged elsewhere. A run config applies it to sh2o after the land-surface step (and once to the initial state), as SSTEP ends every Noah step in WRF."
+    },
+    "snowh_in": {
+     "type": "parameter",
+     "units": "m",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: snow depth at the start (WRF SNOWH)."
+    },
+    "snoalb_in": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.6,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: maximum deep-snow albedo (WRF SNOALB)."
+    },
+    "snowc_in": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: snow-cover fraction at the start (WRF SNOWC)."
+    },
+    "sno_desd_dt_in": {
+     "type": "parameter",
+     "units": "m/s",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: the pack's water-equivalent tendency from SNOPAC's sublimation/frost and melt (Sev.desd_dt)."
+    },
+    "sno_dsndens_dt_in": {
+     "type": "parameter",
+     "units": "1/s",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: SNOWPACK's compaction rate of the pack density (Pack.dsndens_dt)."
+    },
+    "sno_dsnotime1_dt_in": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: the rate of the time since the last snowfall (Cov.dsnotime1_dt)."
+    },
+    "sncovr_noah_in": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: the snow cover SFLX returns (Cov.sncovr)."
+    },
+    "snow_branch_in": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: 1 where SFLX takes the snow branch (Drv.snow_branch_active)."
+    },
+    "snowh": {
+     "type": "unknown",
+     "units": "m",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Snow depth, WRF's SNOWH: an ODE state, d(snowh)/dt = dsnowh_dt, projected with sneqv.",
+     "default": 0.0
+    },
+    "snotime1": {
+     "type": "unknown",
+     "units": "s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Time since the last snowfall, WRF's SNOTIME (ALCALC's albedo ageing): an ODE state, zero initially as WRF initialises it.",
+     "default": 0.0
+    },
+    "snowc": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Snow-cover fraction in use within a step, WRF's SNOWC: the driver's ice-saturation blend reads the PREVIOUS step's SNCOVR; moved by `land_skin` like tsk.",
+     "default": 0.0
+    },
+    "snowc_next": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The snow cover THIS step's Noah call returns (captured by `lag_capture` from snowc_new), which the next step reads.",
+     "default": 0.0
+    },
+    "snowc_handoff": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "snowc_next as an observed, the source of the `land_skin` map."
+    },
+    "snowc_new": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The snow cover this step leaves: SFLX's SNCOVR where Noah runs, the incoming snowc elsewhere."
+    },
+    "snoalb": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Maximum deep-snow albedo, WRF's SNOALB (fixed over a run)."
+    },
+    "sneqv_init": {
+     "type": "unknown",
+     "units": "m",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Initial snow water equivalent, SNOW/1000."
+    },
+    "snowh_init": {
+     "type": "unknown",
+     "units": "m",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Initial snow depth with the driver's guard: where there is a pack with no depth, or a depth not exceeding the water equivalent (density >= 1), SNOWH = 5 SNEQV (module_sf_noahdrv.F: IF ((SNEQV.ne.0..AND.SNOWHK.eq.0.).or.(SNOWHK.le.SNEQV)) SNOWHK = 5.*SNEQV)."
+    },
+    "dsneqv_dt": {
+     "type": "unknown",
+     "units": "m/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Tendency of the pack's water equivalent: SNOPAC's (Sev.desd_dt, zero off the snow branch) where Noah runs, zero elsewhere. SFLX's snowfall (SN_NEW) is not mounted."
+    },
+    "dsnowh_dt": {
+     "type": "unknown",
+     "units": "m/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Tendency of the snow depth: SNOWPACK's SNOWH = ESD/SNDENS differentiated, (snowh/sneqv)(dsneqv_dt - snowh dsndens_dt), where Noah runs the snow branch on a pack, zero elsewhere."
+    },
+    "dsnotime1_dt": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Tendency of snotime1: ALCALC's ageing clock (Cov.dsnotime1_dt) where Noah runs the snow branch, zero elsewhere."
+    },
+    "sneqv_proj": {
+     "type": "unknown",
+     "units": "m",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The pack after SFLX's floor: zero where sneqv <= 1e-7 m (SFLX zeroes SNEQV, SNOWH and SNDENS there, and an explicit step that overshoots a vanishing pack lands below it), sneqv otherwise. Applied by `soil_sstep` after every land-surface step."
+    },
+    "snowh_proj": {
+     "type": "unknown",
+     "units": "m",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The depth after the same floor: zero with the pack, snowh otherwise."
     }
    },
    "equations": [
@@ -1348,36 +1559,17 @@
          "op": "and",
          "args": [
           {
-           "op": "and",
+           "op": "<",
            "args": [
             {
-             "op": "<",
+             "op": "index",
              "args": [
-              {
-               "op": "index",
-               "args": [
-                "xland_in",
-                "i",
-                "j"
-               ]
-              },
-              1.5
+              "xland_in",
+              "i",
+              "j"
              ]
             },
-            {
-             "op": "<=",
-             "args": [
-              {
-               "op": "index",
-               "args": [
-                "snow_in",
-                "i",
-                "j"
-               ]
-              },
-              0.0
-             ]
-            }
+            1.5
            ]
           },
           {
@@ -1821,39 +2013,6 @@
         "swdown_in",
         "i",
         "j"
-       ]
-      }
-     }
-    },
-    {
-     "lhs": "sneqv",
-     "rhs": {
-      "op": "faq",
-      "output_idx": [
-       "i",
-       "j"
-      ],
-      "args": [],
-      "ranges": {
-       "i": {
-        "from": "x"
-       },
-       "j": {
-        "from": "y"
-       }
-      },
-      "expr": {
-       "op": "/",
-       "args": [
-        {
-         "op": "index",
-         "args": [
-          "snow_in",
-          "i",
-          "j"
-         ]
-        },
-        "par.rho_water"
        ]
       }
      }
@@ -2808,6 +2967,742 @@
           "i",
           "j",
           "k"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "snoalb",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "snoalb_in",
+        "i",
+        "j"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "sneqv_init",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "/",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "snow_in",
+          "i",
+          "j"
+         ]
+        },
+        "par.rho_water"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "snowh_init",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "or",
+         "args": [
+          {
+           "op": "and",
+           "args": [
+            {
+             "op": "!=",
+             "args": [
+              {
+               "op": "/",
+               "args": [
+                {
+                 "op": "index",
+                 "args": [
+                  "snow_in",
+                  "i",
+                  "j"
+                 ]
+                },
+                "par.rho_water"
+               ]
+              },
+              0.0
+             ]
+            },
+            {
+             "op": "==",
+             "args": [
+              {
+               "op": "index",
+               "args": [
+                "snowh_in",
+                "i",
+                "j"
+               ]
+              },
+              0.0
+             ]
+            }
+           ]
+          },
+          {
+           "op": "<=",
+           "args": [
+            {
+             "op": "index",
+             "args": [
+              "snowh_in",
+              "i",
+              "j"
+             ]
+            },
+            {
+             "op": "/",
+             "args": [
+              {
+               "op": "index",
+               "args": [
+                "snow_in",
+                "i",
+                "j"
+               ]
+              },
+              "par.rho_water"
+             ]
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "op": "*",
+         "args": [
+          5.0,
+          {
+           "op": "/",
+           "args": [
+            {
+             "op": "index",
+             "args": [
+              "snow_in",
+              "i",
+              "j"
+             ]
+            },
+            "par.rho_water"
+           ]
+          }
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "snowh_in",
+          "i",
+          "j"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "dsneqv_dt",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "sno_desd_dt_in",
+          "i",
+          "j"
+         ]
+        },
+        0.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "dsnowh_dt",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "and",
+         "args": [
+          {
+           "op": "and",
+           "args": [
+            {
+             "op": ">",
+             "args": [
+              {
+               "op": "index",
+               "args": [
+                "noah_on",
+                "i",
+                "j"
+               ]
+              },
+              0.5
+             ]
+            },
+            {
+             "op": ">",
+             "args": [
+              {
+               "op": "index",
+               "args": [
+                "snow_branch_in",
+                "i",
+                "j"
+               ]
+              },
+              0.5
+             ]
+            }
+           ]
+          },
+          {
+           "op": ">",
+           "args": [
+            {
+             "op": "index",
+             "args": [
+              "sneqv",
+              "i",
+              "j"
+             ]
+            },
+            1e-07
+           ]
+          }
+         ]
+        },
+        {
+         "op": "*",
+         "args": [
+          {
+           "op": "/",
+           "args": [
+            {
+             "op": "index",
+             "args": [
+              "snowh",
+              "i",
+              "j"
+             ]
+            },
+            {
+             "op": "index",
+             "args": [
+              "sneqv",
+              "i",
+              "j"
+             ]
+            }
+           ]
+          },
+          {
+           "op": "-",
+           "args": [
+            {
+             "op": "index",
+             "args": [
+              "dsneqv_dt",
+              "i",
+              "j"
+             ]
+            },
+            {
+             "op": "*",
+             "args": [
+              {
+               "op": "index",
+               "args": [
+                "snowh",
+                "i",
+                "j"
+               ]
+              },
+              {
+               "op": "index",
+               "args": [
+                "sno_dsndens_dt_in",
+                "i",
+                "j"
+               ]
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        },
+        0.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "dsnotime1_dt",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "and",
+         "args": [
+          {
+           "op": ">",
+           "args": [
+            {
+             "op": "index",
+             "args": [
+              "noah_on",
+              "i",
+              "j"
+             ]
+            },
+            0.5
+           ]
+          },
+          {
+           "op": ">",
+           "args": [
+            {
+             "op": "index",
+             "args": [
+              "snow_branch_in",
+              "i",
+              "j"
+             ]
+            },
+            0.5
+           ]
+          }
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "sno_dsnotime1_dt_in",
+          "i",
+          "j"
+         ]
+        },
+        0.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "sneqv"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "dsneqv_dt",
+        "i",
+        "j"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "snowh"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "dsnowh_dt",
+        "i",
+        "j"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "snotime1"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "dsnotime1_dt",
+        "i",
+        "j"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "sneqv_proj",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "sneqv",
+            "i",
+            "j"
+           ]
+          },
+          1e-07
+         ]
+        },
+        0.0,
+        {
+         "op": "index",
+         "args": [
+          "sneqv",
+          "i",
+          "j"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "snowh_proj",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "sneqv",
+            "i",
+            "j"
+           ]
+          },
+          1e-07
+         ]
+        },
+        0.0,
+        {
+         "op": "index",
+         "args": [
+          "snowh",
+          "i",
+          "j"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "snowc"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": 0.0
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "snowc_next"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": 0.0
+     }
+    },
+    {
+     "lhs": "snowc_handoff",
+     "rhs": "snowc_next"
+    },
+    {
+     "lhs": "snowc_new",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "sncovr_noah_in",
+          "i",
+          "j"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "snowc",
+          "i",
+          "j"
          ]
         }
        ]
