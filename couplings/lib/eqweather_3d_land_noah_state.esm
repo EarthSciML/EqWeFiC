@@ -11,7 +11,7 @@
    "noah",
    "state"
   ],
-  "description": "The Noah land surface's state in the 3-D real-data WRF-ARW document (couplings/eqweather_real_noah_conus36.esm, sf_surface_physics = 2, num_soil_layers = 4; stage S3 of data/eqwefic/notes/conus_c2.md), the surface fields Noah reads that are fixed over a run, and the land/sea and Noah masks. The Noah components (components/land_surface/noah/, mounted lifted over [x, y] with their soil axis renamed soil) do not own any of it; this model is the role Col of couplings/lib/noah_column_processes.esm, as NoahColumn is in the single-column couplings/noah_column.esm, so the same library wires the processes to one another here and there. Seven ODE states per column: stc, smc and sh2o over the soil layers, cmc, and the snow pack's sneqv, snowh and snotime1, integrated D(x) = Noah's tendency (a ForwardEuler leaf at the step's starting state in the run config: WRF's HSTEP/SSTEP solve the same operators implicitly over dt, a difference of O(dt) in the increment). Three surface fields that change only between steps, the skin temperature, albedo and emissivity: WRF's Noah returns TSK = T1, ALBEDO and EMISS, which the surface layer, the radiation and Noah itself read on the NEXT step, so each is a time-constant state in use within a step (tsk, albedo, emiss) and a captured copy (x_next, set from x_new at the step's start by `lag_capture`), handed over at the step's end by `land_skin` (x := x_handoff). And the precipitation Noah reads, rainbl, accumulated from the microphysics' surface flux and emptied after Noah reads it. MASKS: Noah runs where noah_on = 1 (unfrozen land, snow-free or snow-covered; urban points included, with SFLX's urban overrides); elsewhere its tendencies are zeroed and the fields it would have returned keep their values, by ifelse, never by multiplication (the leaves are handed a harmless land category there, vegtyp_off/soiltyp_off, so nothing is NaN, but a mask must not depend on that). Like couplings/lib/eqweather_3d_land_state.esm (the slab's), the fixed fields are carried here as fields over (x, y) because a lifted component's own parameter default is per column."
+  "description": "The Noah land surface's state in the 3-D real-data WRF-ARW document (couplings/eqweather_real_noah_conus36.esm, sf_surface_physics = 2, num_soil_layers = 4; stage S3 of data/eqwefic/notes/conus_c2.md), the surface fields Noah reads that are fixed over a run, and the land/sea and Noah masks. The Noah components (components/land_surface/noah/, mounted lifted over [x, y] with their soil axis renamed soil) do not own any of it; this model is the role Col of couplings/lib/noah_column_processes.esm, as NoahColumn is in the single-column couplings/noah_column.esm, so the same library wires the processes to one another here and there. Seven ODE states per column: stc, smc and sh2o over the soil layers, cmc, and the snow pack's sneqv, snowh and snotime1, integrated D(x) = Noah's tendency (a ForwardEuler leaf at the step's starting state in the run config: WRF's HSTEP/SSTEP solve the same operators implicitly over dt, a difference of O(dt) in the increment). Three surface fields that change only between steps, the skin temperature, albedo and emissivity: WRF's Noah returns TSK = T1, ALBEDO and EMISS, which the surface layer, the radiation and Noah itself read on the NEXT step, so each is a time-constant state in use within a step (tsk, albedo, emiss) and a captured copy (x_next, set from x_new at the step's start by `lag_capture`), handed over at the step's end by `land_skin` (x := x_handoff). And the precipitation Noah reads, rainbl, accumulated from the microphysics' surface flux and emptied after Noah reads it. MASKS: Noah runs where noah_on = 1 (every land point: snow-free or snow-covered, frozen or unfrozen soil, urban points included with SFLX's urban overrides); elsewhere its tendencies are zeroed and the fields it would have returned keep their values, by ifelse, never by multiplication (the leaves are handed a harmless land category there, vegtyp_off/soiltyp_off, so nothing is NaN, but a mask must not depend on that). Like couplings/lib/eqweather_3d_land_state.esm (the slab's), the fixed fields are carried here as fields over (x, y) because a lifted component's own parameter default is per column."
  },
  "metaparameters": {
   "NX": {
@@ -345,6 +345,28 @@
      ],
      "description": "Coupling target: Noah's unfrozen soil-water tendency (Sm.dsh2o_dt)."
     },
+    "frz_dstc_dt_in": {
+     "type": "parameter",
+     "units": "K/s",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Coupling target: the frozen-soil phase change's soil-temperature tendency (Frz.dstc_dt_phase), added to Heat.dstc_dt; zero on a layer that is not freezing or thawing."
+    },
+    "frz_dsh2o_dt_in": {
+     "type": "parameter",
+     "units": "1/s",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Coupling target: the frozen-soil phase change's liquid-water tendency (Frz.dsh2o_dt_phase), added to Sm.dsh2o_dt."
+    },
     "sm_dsmc_dt_in": {
      "type": "parameter",
      "units": "1/s",
@@ -555,15 +577,6 @@
      ],
      "description": "1 at a land point (XLAND < 1.5), 0 at water: Noah's land/sea branch in module_sf_noahdrv.F."
     },
-    "tslb_min": {
-     "type": "unknown",
-     "units": "K",
-     "shape": [
-      "x",
-      "y"
-     ],
-     "description": "The coldest soil layer at the start, which decides whether the column holds frozen soil."
-    },
     "noah_on": {
      "type": "unknown",
      "units": "1",
@@ -571,7 +584,7 @@
       "x",
       "y"
      ],
-     "description": "1 where this document runs Noah: a land point with no soil layer at or below freezing (no frozen soil water), i.e. the branches of SFLX the mounted components carry: snow-free ground (NOPAC) and a snow pack (SNOPAC, selected per column by the surface driver), on natural and urban (IVGTYP == ISURBAN, with SFLX's urban overrides) categories alike; the frozen-soil sink is not mounted. Elsewhere every Noah output is discarded: at water, as in WRF, the skin temperature, albedo and emissivity keep their initial values (sst_update = 0) and the fluxes are the surface layer's; at the excluded land points (1 frozen-soil column in the C2 reference) the same holding is a known gap of this stage."
+     "description": "1 where this document runs Noah: every land point (XLAND < 1.5); 0 at water."
     },
     "shdfac": {
      "type": "unknown",
@@ -1504,38 +1517,6 @@
      }
     },
     {
-     "lhs": "tslb_min",
-     "rhs": {
-      "op": "faq",
-      "output_idx": [
-       "i",
-       "j"
-      ],
-      "reduce": "min",
-      "args": [],
-      "ranges": {
-       "i": {
-        "from": "x"
-       },
-       "j": {
-        "from": "y"
-       },
-       "k": {
-        "from": "soil"
-       }
-      },
-      "expr": {
-       "op": "index",
-       "args": [
-        "tslb_in",
-        "i",
-        "j",
-        "k"
-       ]
-      }
-     }
-    },
-    {
      "lhs": "noah_on",
      "rhs": {
       "op": "faq",
@@ -1556,36 +1537,17 @@
        "op": "ifelse",
        "args": [
         {
-         "op": "and",
+         "op": "<",
          "args": [
           {
-           "op": "<",
+           "op": "index",
            "args": [
-            {
-             "op": "index",
-             "args": [
-              "xland_in",
-              "i",
-              "j"
-             ]
-            },
-            1.5
+            "xland_in",
+            "i",
+            "j"
            ]
           },
-          {
-           "op": ">",
-           "args": [
-            {
-             "op": "index",
-             "args": [
-              "tslb_min",
-              "i",
-              "j"
-             ]
-            },
-            "par.t0"
-           ]
-          }
+          1.5
          ]
         },
         1.0,
@@ -2096,12 +2058,26 @@
          ]
         },
         {
-         "op": "index",
+         "op": "+",
          "args": [
-          "heat_dstc_dt_in",
-          "i",
-          "j",
-          "k"
+          {
+           "op": "index",
+           "args": [
+            "heat_dstc_dt_in",
+            "i",
+            "j",
+            "k"
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "frz_dstc_dt_in",
+            "i",
+            "j",
+            "k"
+           ]
+          }
          ]
         },
         0.0
@@ -2148,12 +2124,26 @@
          ]
         },
         {
-         "op": "index",
+         "op": "+",
          "args": [
-          "sm_dsh2o_dt_in",
-          "i",
-          "j",
-          "k"
+          {
+           "op": "index",
+           "args": [
+            "sm_dsh2o_dt_in",
+            "i",
+            "j",
+            "k"
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "frz_dsh2o_dt_in",
+            "i",
+            "j",
+            "k"
+           ]
+          }
          ]
         },
         0.0

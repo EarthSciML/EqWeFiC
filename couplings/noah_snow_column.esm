@@ -2,7 +2,7 @@
  "esm": "1.2.0",
  "metadata": {
   "name": "NoahSnowColumn",
-  "description": "The Noah land-surface column with a SNOW PACK, on the cold-season single-column reference (em_scm_xy, data/eqwefic/noahcold_scm, cases A-D: snow accumulating on frozen ground, a deep full-cover pack, a melting pack, and a pack that vanishes): every SFLX process component mounted together and wired by the same library as the snow-free column (couplings/lib/noah_column_processes.esm), with the snow branch selected by the surface driver -- SNFRAC/ALCALC/CSNOW (snow_cover), SNOWZ0 (snow_roughness), SFLX's DF1 blend and SNOPAC's closure into SHFLX (soil_heat), SNOPAC's snow-surface balance and melt rate (snow_energy), its evaporation split and the water hand-offs SMFLX and the surface humidity read (snow_evaporation), and SNOWPACK's compaction (snow_compaction). WHY A COUPLING DOCUMENT: each of those is pinned on its own against publishers inside SNOPAC; this document checks that the hand-offs between them reproduce SFLX's own outputs when everything is computed from the column state -- the skin temperature, sensible heat flux and surface moisture flux the atmosphere reads, the snow-blended albedo, emissivity and roughness, SFLX's DF1, SNOPAC's t12, the sublimation and melt rates and the pack budget. WHAT IS PRESCRIBED: no surface layer is mounted (the replay supplies SFLX's arguments), so CH, the saturation mixing ratio QGH and the bulk Richardson number RIBB are parameters, and the lowest level (t_air, qv_air, p_sfc, p_w2), the radiation and the rain are chosen so that the driver's preamble returns SFLX's dumped arguments. NOT ASSERTED: the soil tendencies, because the soil is partly frozen at every snow step of the cold set and the frozen-soil phase change (SNKSRC: frozen_soil.esm, and its latent heat sink, which soil_heat does not transcribe) is not mounted; and SFLX's snowfall (SN_NEW, SNOW_NEW), which is not part of the library. Tests at t = 0 with an EMPTY time_span; references, the tolerance and how the driver inputs are reconstructed in each test's description and tools/fill_noah_snow_column_tests.py.",
+  "description": "The Noah land-surface column with a SNOW PACK, on the cold-season single-column reference (em_scm_xy, data/eqwefic/noahcold_scm, cases A-D: snow accumulating on frozen ground, a deep full-cover pack, a melting pack, and a pack that vanishes): every SFLX process component mounted together and wired by the same library as the snow-free column (couplings/lib/noah_column_processes.esm), with the snow branch selected by the surface driver -- SNFRAC/ALCALC/CSNOW (snow_cover), SNOWZ0 (snow_roughness), SFLX's DF1 blend and SNOPAC's closure into SHFLX (soil_heat), SNOPAC's snow-surface balance and melt rate (snow_energy), its evaporation split and the water hand-offs SMFLX and the surface humidity read (snow_evaporation), and SNOWPACK's compaction (snow_compaction). WHY A COUPLING DOCUMENT: each of those is pinned on its own against publishers inside SNOPAC; this document checks that the hand-offs between them reproduce SFLX's own outputs when everything is computed from the column state -- the skin temperature, sensible heat flux and surface moisture flux the atmosphere reads, the snow-blended albedo, emissivity and roughness, SFLX's DF1, SNOPAC's t12, the sublimation and melt rates and the pack budget. WHAT IS PRESCRIBED: no surface layer is mounted (the replay supplies SFLX's arguments), so CH, the saturation mixing ratio QGH and the bulk Richardson number RIBB are parameters, and the lowest level (t_air, qv_air, p_sfc, p_w2), the radiation and the rain are chosen so that the driver's preamble returns SFLX's dumped arguments. The soil is partly frozen at every snow step of the cold set, so the frozen-soil phase change (SNKSRC: frozen_soil.esm, Frz) is mounted through couplings/lib/noah_column_frozen.esm, and the hand-off to it is asserted: HRT's QTOT per layer and TSURF, and whether SNKSRC's interval clamp held each layer. NOT ASSERTED: the soil tendencies themselves, whose reference (stc_out - stc_in)/dt at the replay's 1e-6 s step keeps too few digits (FORTRAN_BUGS N99; the water budget of the sink is pinned in couplings/frozen_soil_column*.esm at 0.01 s); and SFLX's snowfall (SN_NEW, SNOW_NEW), which is not part of the library. Tests at t = 0 with an EMPTY time_span; references, the tolerance and how the driver inputs are reconstructed in each test's description and tools/fill_noah_snow_column_tests.py.",
   "license": "MIT",
   "tags": [
    "wrf",
@@ -149,6 +149,29 @@
   "Pack": {
    "ref": "../components/land_surface/noah/snow_compaction.esm"
   },
+  "Frz": {
+   "ref": "../components/land_surface/noah/frozen_soil.esm",
+   "bindings": {
+    "NLEV": "NSOIL"
+   },
+   "index_set_rename": {
+    "lev": "soil",
+    "lev_nodes": "soil_nodes"
+   },
+   "expression_template_imports": [
+    {
+     "ref": "./tests/noahcol_couple_soil_inputs.esm",
+     "only": [
+      "input_ze",
+      "input_stc",
+      "input_smc",
+      "input_sh2o",
+      "input_qtot",
+      "input_hcpct"
+     ]
+    }
+   ]
+  },
   "NoahSnowColumn": {
    "variables": {
     "stc": {
@@ -213,10 +236,28 @@
      "default": 0.0,
      "description": "Receives Sm.dcmc_dt through the coupling."
     },
+    "frz_dstc_dt_in": {
+     "type": "parameter",
+     "units": "K/s",
+     "default": 0.0,
+     "shape": [
+      "soil"
+     ],
+     "description": "Coupling target: the frozen-soil phase change's soil-temperature tendency (Frz.dstc_dt_phase)."
+    },
+    "frz_dsh2o_dt_in": {
+     "type": "parameter",
+     "units": "1/s",
+     "default": 0.0,
+     "shape": [
+      "soil"
+     ],
+     "description": "Coupling target: the frozen-soil phase change's liquid-water tendency (Frz.dsh2o_dt_phase)."
+    },
     "dstc_dt": {
      "type": "unknown",
      "units": "K/s",
-     "description": "Total tendency of the soil temperature: the soil heat flux divergence (no phase change, no snow).",
+     "description": "Total tendency of the soil temperature: the soil heat flux divergence plus the frozen-soil phase change.",
      "shape": [
       "soil"
      ]
@@ -426,11 +467,23 @@
    "equations": [
     {
      "lhs": "dstc_dt",
-     "rhs": "heat_dstc_dt_in"
+     "rhs": {
+      "op": "+",
+      "args": [
+       "heat_dstc_dt_in",
+       "frz_dstc_dt_in"
+      ]
+     }
     },
     {
      "lhs": "dsh2o_dt",
-     "rhs": "sm_dsh2o_dt_in"
+     "rhs": {
+      "op": "+",
+      "args": [
+       "sm_dsh2o_dt_in",
+       "frz_dsh2o_dt_in"
+      ]
+     }
     },
     {
      "lhs": "dsmc_dt",
@@ -520,7 +573,7 @@
    "tests": [
     {
      "id": "cold_caseA_step101",
-     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 101 of case A replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_A101.json, cold_r64t_A101.json): snow accumulating on frozen ground, sub-freezing pack gaining frost (etp < 0, ribb 0.06: no adjustment). Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs) at most 2.3e-9 (rel 1e-8). Fill: tools/fill_noah_snow_column_tests.py.",
+     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 101 of case A replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_A101.json, cold_r64t_A101.json): snow accumulating on frozen ground, sub-freezing pack gaining frost (etp < 0, ribb 0.06: no adjustment). Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in) and the frozen-soil hand-off HRT made to SNKSRC (frz_tsurf, frz_qtot per layer, and the interval clamp frz_clamp as Frz.phase_active, exact). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs, QTOT below layer 1) at most 2.3e-9 (rel 1e-8); QTOT of layer 1 follows SSOIL (<= 1.8e-7, rel 1e-5). Fill: tools/fill_noah_snow_column_tests.py.",
      "parameter_overrides": {
       "shdfac": 0.5,
       "soiltyp": 4.0,
@@ -828,12 +881,117 @@
         "rel": 1e-08,
         "abs": 1e-12
        }
+      },
+      {
+       "variable": "Heat.tsurf",
+       "time": 0.0,
+       "expected": 263.94200790609096,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 13.71146224713326,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 4.73985802063653,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -7.599418645956878,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -3.7241562167021924,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 4
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 4
+       }
       }
      ]
     },
     {
      "id": "cold_caseA_step1761",
-     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 1761 of case A replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_A1761.json, cold_r64t_A1761.json): a melting pack under snowfall, sncovr 0.21, etp > 0. Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs) at most 2.3e-9 (rel 1e-8). Fill: tools/fill_noah_snow_column_tests.py.",
+     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 1761 of case A replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_A1761.json, cold_r64t_A1761.json): a melting pack under snowfall, sncovr 0.21, etp > 0. Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in) and the frozen-soil hand-off HRT made to SNKSRC (frz_tsurf, frz_qtot per layer, and the interval clamp frz_clamp as Frz.phase_active, exact). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs, QTOT below layer 1) at most 2.3e-9 (rel 1e-8); QTOT of layer 1 follows SSOIL (<= 1.8e-7, rel 1e-5). Fill: tools/fill_noah_snow_column_tests.py.",
      "parameter_overrides": {
       "shdfac": 0.5,
       "soiltyp": 4.0,
@@ -1141,12 +1299,117 @@
         "rel": 1e-08,
         "abs": 1e-12
        }
+      },
+      {
+       "variable": "Heat.tsurf",
+       "time": 0.0,
+       "expected": 270.04228421704977,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 39.32995094233032,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 6.093637544238403,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -4.303162205987244,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -3.8966811140598216,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 4
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 4
+       }
       }
      ]
     },
     {
      "id": "cold_caseA_step2114",
-     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 2114 of case A replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_A2114.json, cold_r64t_A2114.json): a cold pack after snowfall stops, etp > 0 small, albedo ageing (snotime1 1020 s). Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs) at most 2.3e-9 (rel 1e-8). Fill: tools/fill_noah_snow_column_tests.py.",
+     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 2114 of case A replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_A2114.json, cold_r64t_A2114.json): a cold pack after snowfall stops, etp > 0 small, albedo ageing (snotime1 1020 s). Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in) and the frozen-soil hand-off HRT made to SNKSRC (frz_tsurf, frz_qtot per layer, and the interval clamp frz_clamp as Frz.phase_active, exact). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs, QTOT below layer 1) at most 2.3e-9 (rel 1e-8); QTOT of layer 1 follows SSOIL (<= 1.8e-7, rel 1e-5). Fill: tools/fill_noah_snow_column_tests.py.",
      "parameter_overrides": {
       "shdfac": 0.5,
       "soiltyp": 4.0,
@@ -1454,12 +1717,117 @@
         "rel": 1e-08,
         "abs": 1e-12
        }
+      },
+      {
+       "variable": "Heat.tsurf",
+       "time": 0.0,
+       "expected": 266.7709355885183,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -15.924280874854105,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 11.117346658880546,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -4.100547886664846,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -3.9583282009929937,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 4
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 4
+       }
       }
      ]
     },
     {
      "id": "cold_caseB_step658",
-     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 658 of case B replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_B658.json, cold_r64t_B658.json): a deep full-cover pack (sncovr 0.98, DF1 = SNCOND) gaining frost, etp < 0 over a stable surface: the adjustment applies. Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs) at most 2.3e-9 (rel 1e-8). Fill: tools/fill_noah_snow_column_tests.py.",
+     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 658 of case B replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_B658.json, cold_r64t_B658.json): a deep full-cover pack (sncovr 0.98, DF1 = SNCOND) gaining frost, etp < 0 over a stable surface: the adjustment applies. Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in) and the frozen-soil hand-off HRT made to SNKSRC (frz_tsurf, frz_qtot per layer, and the interval clamp frz_clamp as Frz.phase_active, exact). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs, QTOT below layer 1) at most 2.3e-9 (rel 1e-8); QTOT of layer 1 follows SSOIL (<= 1.8e-7, rel 1e-5). Fill: tools/fill_noah_snow_column_tests.py.",
      "parameter_overrides": {
       "shdfac": 0.5,
       "soiltyp": 4.0,
@@ -1767,12 +2135,117 @@
         "rel": 1e-08,
         "abs": 1e-12
        }
+      },
+      {
+       "variable": "Heat.tsurf",
+       "time": 0.0,
+       "expected": 263.72845004329685,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 2.7665963451278204,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 7.78098960398623,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -6.561852376787228,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -3.730532525153563,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 4
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 4
+       }
       }
      ]
     },
     {
      "id": "cold_caseB_step1816",
-     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 1816 of case B replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_B1816.json, cold_r64t_B1816.json): a deep full-cover pack melting at midday, skin temperature pinned towards 273.15 K. Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs) at most 2.3e-9 (rel 1e-8). Fill: tools/fill_noah_snow_column_tests.py.",
+     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 1816 of case B replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_B1816.json, cold_r64t_B1816.json): a deep full-cover pack melting at midday, skin temperature pinned towards 273.15 K. Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in) and the frozen-soil hand-off HRT made to SNKSRC (frz_tsurf, frz_qtot per layer, and the interval clamp frz_clamp as Frz.phase_active, exact). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs, QTOT below layer 1) at most 2.3e-9 (rel 1e-8); QTOT of layer 1 follows SSOIL (<= 1.8e-7, rel 1e-5). Fill: tools/fill_noah_snow_column_tests.py.",
      "parameter_overrides": {
       "shdfac": 0.5,
       "soiltyp": 4.0,
@@ -2080,12 +2553,117 @@
         "rel": 1e-08,
         "abs": 1e-12
        }
+      },
+      {
+       "variable": "Heat.tsurf",
+       "time": 0.0,
+       "expected": 265.7723157520076,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 11.424486005708811,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 5.590220713835611,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -4.737581775309204,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -3.8706245808198148,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 4
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 4
+       }
       }
      ]
     },
     {
      "id": "cold_caseC_step1785",
-     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 1785 of case C replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_C1785.json, cold_r64t_C1785.json): a melting pack with sncovr 0.22 and strong evaporation (etp 232 W/m^2). Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs) at most 2.3e-9 (rel 1e-8). Fill: tools/fill_noah_snow_column_tests.py.",
+     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 1785 of case C replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_C1785.json, cold_r64t_C1785.json): a melting pack with sncovr 0.22 and strong evaporation (etp 232 W/m^2). Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in) and the frozen-soil hand-off HRT made to SNKSRC (frz_tsurf, frz_qtot per layer, and the interval clamp frz_clamp as Frz.phase_active, exact). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs, QTOT below layer 1) at most 2.3e-9 (rel 1e-8); QTOT of layer 1 follows SSOIL (<= 1.8e-7, rel 1e-5). Fill: tools/fill_noah_snow_column_tests.py.",
      "parameter_overrides": {
       "shdfac": 0.5,
       "soiltyp": 4.0,
@@ -2393,12 +2971,117 @@
         "rel": 1e-08,
         "abs": 1e-12
        }
+      },
+      {
+       "variable": "Heat.tsurf",
+       "time": 0.0,
+       "expected": 283.89919366320333,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 89.66117699186644,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -1.8465467642804512,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -0.36941557834904243,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 0.12764665278258613,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 4
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 4
+       }
       }
      ]
     },
     {
      "id": "cold_caseC_step2141",
-     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 2141 of case C replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_C2141.json, cold_r64t_C2141.json): a sub-freezing pack gaining frost over a stable sunlit surface (ribb 7.2): the adjustment applies. Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs) at most 2.3e-9 (rel 1e-8). Fill: tools/fill_noah_snow_column_tests.py.",
+     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 2141 of case C replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_C2141.json, cold_r64t_C2141.json): a sub-freezing pack gaining frost over a stable sunlit surface (ribb 7.2): the adjustment applies. Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in) and the frozen-soil hand-off HRT made to SNKSRC (frz_tsurf, frz_qtot per layer, and the interval clamp frz_clamp as Frz.phase_active, exact). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs, QTOT below layer 1) at most 2.3e-9 (rel 1e-8); QTOT of layer 1 follows SSOIL (<= 1.8e-7, rel 1e-5). Fill: tools/fill_noah_snow_column_tests.py.",
      "parameter_overrides": {
       "shdfac": 0.5,
       "soiltyp": 4.0,
@@ -2706,12 +3389,117 @@
         "rel": 1e-08,
         "abs": 1e-12
        }
+      },
+      {
+       "variable": "Heat.tsurf",
+       "time": 0.0,
+       "expected": 269.9544853583889,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -36.21151420902269,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 4.594183635166885,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -0.33527875382133365,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 0.11565061074428977,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 4
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 4
+       }
       }
      ]
     },
     {
      "id": "cold_caseD_step392",
-     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 392 of case D replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_D392.json, cold_r64t_D392.json): a thin melting pack (sneqv 4.6e-5 m, sncovr 0.003). Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs) at most 2.3e-9 (rel 1e-8). Fill: tools/fill_noah_snow_column_tests.py.",
+     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 392 of case D replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_D392.json, cold_r64t_D392.json): a thin melting pack (sneqv 4.6e-5 m, sncovr 0.003). Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in) and the frozen-soil hand-off HRT made to SNKSRC (frz_tsurf, frz_qtot per layer, and the interval clamp frz_clamp as Frz.phase_active, exact). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs, QTOT below layer 1) at most 2.3e-9 (rel 1e-8); QTOT of layer 1 follows SSOIL (<= 1.8e-7, rel 1e-5). Fill: tools/fill_noah_snow_column_tests.py.",
      "parameter_overrides": {
       "shdfac": 0.5,
       "soiltyp": 4.0,
@@ -3019,12 +3807,117 @@
         "rel": 1e-08,
         "abs": 1e-12
        }
+      },
+      {
+       "variable": "Heat.tsurf",
+       "time": 0.0,
+       "expected": 282.06111154540895,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 71.32863940346351,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -0.47082126468704466,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -0.5371749055460662,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 0.1748400633851582,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 4
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 4
+       }
       }
      ]
     },
     {
      "id": "cold_caseD_step553",
-     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 553 of case D replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_D553.json, cold_r64t_D553.json): the thinnest pack of the set (sneqv 1.3e-6 m, sncovr 8e-5), within a step of vanishing. Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs) at most 2.3e-9 (rel 1e-8). Fill: tools/fill_noah_snow_column_tests.py.",
+     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run (data/eqwefic/noahcold_scm, ctessum-claude/WRF branch earthsciml-instrumented-noahcold), SFLX's arguments at step 553 of case D replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (noah_stage2/cold_in_D553.json, cold_r64t_D553.json): the thinnest pack of the set (sneqv 1.3e-6 m, sncovr 8e-5), within a step of vanishing. Expected values are SFLX's outputs (t1, sheat, ssoil, eta_kinematic, q1, albedo, emissi, z0, sncovr, edir, ec, esnow over LSUBS, etp over the blended latent heat) and SNOPAC's publishers (sno_df1, sno_t12, sno_yy, sno_etanrg, sno_esnow2/dt, the pre-limiter sno_ex_raw, sno_prcp1, SNOWPACK's snp_tsnow, snp_tsoil, snp_sndens_in) and the frozen-soil hand-off HRT made to SNKSRC (frz_tsurf, frz_qtot per layer, and the interval clamp frz_clamp as Frz.phase_active, exact). TOLERANCE, three tiers measured at zero tolerance over the nine steps: the driver's preamble recomputes Q2SAT and DQSDT2 in real64 where WRF's driver did it in real32, and the previous step's SNOWC it blends with is recovered from the rounded Q2SAT, so the potential-evaporation chain (SNOPAC's split, the moisture flux, q1) carries up to 5.5e-5 relative (the full-cover melting step, where the (1 - SNOWC) = 0.02 scaling amplifies it; rel 1e-4), the snow-surface balance it feeds up to 5.2e-6 (rel 1e-5), and everything not downstream of DQSDT2 (cover, albedo, emissivity, roughness, DF1, YY, the pre-step flux, SNOWPACK's inputs, QTOT below layer 1) at most 2.3e-9 (rel 1e-8); QTOT of layer 1 follows SSOIL (<= 1.8e-7, rel 1e-5). Fill: tools/fill_noah_snow_column_tests.py.",
      "parameter_overrides": {
       "shdfac": 0.5,
       "soiltyp": 4.0,
@@ -3332,6 +4225,111 @@
         "rel": 1e-08,
         "abs": 1e-12
        }
+      },
+      {
+       "variable": "Heat.tsurf",
+       "time": 0.0,
+       "expected": 281.562242990759,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 61.90662221378382,
+       "tolerance": {
+        "rel": 1e-05,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 1
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 0.3482835847818386,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 2
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": -0.5214385636831173,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 3
+       }
+      },
+      {
+       "variable": "Heat.qtot",
+       "time": 0.0,
+       "expected": 0.16943661999144813,
+       "tolerance": {
+        "rel": 1e-08,
+        "abs": 1e-12
+       },
+       "coords": {
+        "soil": 4
+       }
+      },
+      {
+       "variable": "Frz.phase_active",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       },
+       "coords": {
+        "soil": 4
+       }
       }
      ]
     }
@@ -3477,6 +4475,17 @@
     "Pack": "Pack"
    },
    "description": "Noah's SFLX processes on the one column state."
+  },
+  {
+   "type": "coupling_import",
+   "ref": "lib/noah_column_frozen.esm",
+   "bind": {
+    "Col": "NoahSnowColumn",
+    "Veg": "Veg",
+    "Heat": "Heat",
+    "Frz": "Frz"
+   },
+   "description": "The frozen-soil phase change (SNKSRC) on the column: every snow step of the cold set has partly frozen soil."
   }
  ]
 }
