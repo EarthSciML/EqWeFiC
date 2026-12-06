@@ -18,7 +18,7 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 OUT=${1:-/tmp/esm-cost-$$}
 SNAP=${REPO}-costsnap.$$   # unique per run: two concurrent sweeps must not share one
 ESM=$REPO/esm
-export ESD_ROOT=${ESD_ROOT:-$(dirname "$REPO")/EarthSciDiscretizations-main-078b85d}   # pinned ESD main (#84 #85 #86, 2026-12-05); see CLAUDE.md
+export ESD_ROOT=${ESD_ROOT:-$(dirname "$REPO")/EarthSciDiscretizations-main-603074f}   # pinned ESD main (#87, 2026-12-06); see CLAUDE.md
 
 SHA=$(git -C "$REPO" rev-parse --short HEAD)
 git -C "$REPO" worktree prune
