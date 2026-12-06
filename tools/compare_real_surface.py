@@ -8,9 +8,11 @@ The run's zarr store holds the land state (group land: Land.tsk, albedo, emiss, 
 surface layer's lagged fields as the step left them (sfc: Lag.hfx_next, qfx_next, ust_next, znt_next, qsfc_next,
 mol_next) and the held surface radiation (rad: Rad.gsw, glw, swdown). Each is compared with WRF's TSK, ALBEDO, EMISS,
 CANWAT, TSLB, SMOIS, SH2O, HFX, QFX, UST, ZNT, QSFC, MOL, GSW, GLW and SWDOWN at the same model times, as
-max|esm - WRF| / max|WRF| over three sets of columns: all, Noah's (land that is snow-free, not urban and unfrozen at
-t = 0, the set the document runs Noah on, from WRF's first frame) and the land points Noah does not run on. TSK and
-the soil temperatures are also given as max|esm - WRF| in K.
+max|esm - WRF| / max|WRF| over the columns of each land class at t = 0 (land_classes, from WRF's first frame):
+all, natural (snow-free, not urban, unfrozen: Noah's NOPAC on a natural category), snow (SNOPAC), urban (SFLX's urban
+overrides) and frozen (a soil layer at or below freezing: the SNKSRC phase change), each class taking a column only if
+no earlier one did (frozen, snow, urban, natural). Also the natural columns' max|esm - WRF| and rms, in the field's
+units. With the snow states in the store, SNOW (Land.sneqv), SNOWH and SNOWC are compared too.
 """
 import argparse, glob, os
 import numpy as np
@@ -22,7 +24,18 @@ PAIRS = [('TSK', 'land', '.tsk', 1.0), ('ALBEDO', 'land', '.albedo', 1.0), ('EMI
          ('SH2O', 'soil', '.sh2o', 1.0), ('HFX', 'sfc', '.hfx_next', 1.0), ('QFX', 'sfc', '.qfx_next', 1.0),
          ('UST', 'sfc', '.ust_next', 1.0), ('ZNT', 'sfc', '.znt_next', 1.0), ('QSFC', 'sfc', '.qsfc_next', 1.0),
          ('MOL', 'sfc', '.mol_next', 1.0), ('GSW', 'rad', '.gsw', 1.0), ('GLW', 'rad', '.glw', 1.0),
-         ('SWDOWN', 'rad', '.swdown', 1.0)]
+         ('SWDOWN', 'rad', '.swdown', 1.0), ('SNOW', 'land', '.sneqv', 1000.0), ('SNOWH', 'land', '.snowh', 1.0),
+         ('SNOWC', 'land', '.snowc', 1.0)]
+CLASSES = ['natural', 'snow', 'urban', 'frozen']
+
+
+def land_classes(g0):
+    """The exclusive land classes of a CONUS S3 run at t = 0, from WRF's first frame read by g0(name)."""
+    land = g0('XLAND') < 1.5
+    frozen = land & (g0('TSLB').min(axis=0) <= 273.15)
+    snow = land & ~frozen & (g0('SNOW') > 0)
+    urban = land & ~frozen & ~snow & (np.abs(g0('IVGTYP') - 13) < 0.5)
+    return {'natural': land & ~frozen & ~snow & ~urban, 'snow': snow, 'urban': urban, 'frozen': frozen}
 
 
 def wrf_frames(path):
@@ -45,10 +58,9 @@ def main():
     byt = wrf_frames(a.wrfout)
     f0, k0 = byt[0]; nc0 = netCDF4.Dataset(f0)
     g0 = lambda n: np.asarray(nc0.variables[n][k0], dtype=float)
-    land = g0('XLAND') < 1.5
-    noah = land & (g0('SNOW') <= 0) & (np.abs(g0('IVGTYP') - 13) > 0.5) & (g0('TSLB').min(axis=0) > 273.15)
-    sets = {'all': np.ones_like(land), 'noah': noah, 'other land': land & ~noah}
-    print(f'columns: all {land.size}, noah {noah.sum()}, other land {(land & ~noah).sum()}')
+    cls = land_classes(g0); noah = cls['natural']
+    sets = {'all': np.ones_like(noah), **cls}
+    print('columns: ' + ', '.join(f'{k} {v.sum()}' for k, v in sets.items()))
 
     def arr(group, suffix):
         grp = root[group]
@@ -58,7 +70,8 @@ def main():
 
     t_esm = np.asarray(root['land']['time'][:])
     want = None if not a.times else {float(x) for x in a.times.split(',')}
-    lines = ['| t (s) | field | all max/max | noah max/max | other-land max/max | noah max abs | noah rms |', '|---|---|---|---|---|---|---|']
+    lines = ['| t (s) | field | ' + ' | '.join(f'{k} max/max' for k in sets) + ' | natural max abs | natural rms |',
+             '|' + '---|' * (len(sets) + 4)]
     for n, ts in enumerate(t_esm):
         if int(round(ts)) not in byt or (want and float(ts) not in want):
             continue
