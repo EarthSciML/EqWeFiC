@@ -1,0 +1,853 @@
+{
+ "esm_integrator": "0.1.0",
+ "description": "Stage S3 of the coarse-CONUS full-physics run (eqweather_real_noah_conus36.esm): the S2 run config (eqweather_real_rad_conus36.run.json, every node and option kept but the radiation's) with the surface layer and Noah, in WRF's order within a step (first_rk_step_part1: radiation_driver, then surface_driver; microphysics at the step's end). (1) `init_land` (under `every` with an unreachable period, like init_mu) sets the land state, the held skin temperature, albedo and emissivity and the surface layer's first lagged ust/ustm/znt from WRF's initialised fields (LandIn). (2) `rad_capture`, a map under `every` with period radt = 30 min and phase 0, runs first in the step: it evaluates the lifted radiation chain at the step's start state and moves the coupled heating, GLW, GSW and SWDOWN into the held radiation state (Rad), which the frozen physics interface (`phys`) adds to t_tendf at every step and Noah reads; `rad_hold` (the held states, zero tendency) is frozen in the split. The radiation's clock goes through the step clock (Clock; see couplings/lib/eqweather_step_clock.esm), which the ForwardEuler leaf `clock` advances at the end of every step. The period must equal RadIn.radt in seconds. (3) `lag_advance` and `lag_capture` (as couplings/eqweather_3d_physics_slab_open.run.json) give the surface layer its own outputs of the previous step; qsfc, hfx, qfx and znt are captured from the land state's merge (Noah's on Noah land, the surface layer's elsewhere), and the land state's tsk_next, albedo_next and emiss_next from what this step's Noah returns. (4) `lsm`: one ForwardEuler leaf with dt \"step\" over the land state at the step's starting state (WRF's HSTEP/SSTEP are implicit over dt: an O(dt) difference in the increment). (5) `rain_reset` empties RAINBL after Noah has read it; `mp_fallout` adds each minor loop's surface precipitation to it (bind_dt Land.dt_mp node). (6) `land_skin` at the END of the step hands the skin temperature, albedo and emissivity to the next step. Write a case with tools/real_run_case.py. SSTEP's supersaturation redistribution (components/land_surface/noah/soil_moisture.esm smc_sstep/sh2o_sstep, masked to the Noah columns in Land.smc_proj/sh2o_proj) is a projection of the state, so it is the map `soil_sstep`, applied once to the initial state (WRF's history-frame soil moisture exceeds smcmax in 312 Noah columns, which WRF's first SSTEP removes) and after every land-surface step, where SSTEP ends WRF's Noah step. The land-surface leaf is ForwardEuler in fixed 18 s substeps (ten per model step), not one 180 s step: Noah's gravity drainage K ~ theta^(2b+3) empties a near-saturated sand top layer on a time scale shorter than 180 s (advective Courant number about 2), so a single explicit step overshoots it threefold; WRF solves the column implicitly (SRT/SSTEP, with SMFLX's predictor-corrector near saturation). An implicit leaf is not available here: the land operator's Jacobian bands read single soil layers (literal indices), which EarthSciASTDiff's structure detection classes `general`, so no block solver applies and the planner refuses BackwardEuler (auto_strategy_unavailable).",
+ "model": "eqweather_real_noah_conus36.esm",
+ "time": {
+  "start": 0,
+  "end": 86400
+ },
+ "axes": {
+  "horizontal": [
+   "x",
+   "y"
+  ],
+  "vertical": "lev",
+  "faces": {
+   "x_stag": "x",
+   "y_stag": "y",
+   "lev_nodes": "lev"
+  }
+ },
+ "operators": {
+  "dyn_slow": {
+   "select": {
+    "components": [
+     "Eos",
+     "Pg",
+     "Vmf",
+     "Adv",
+     "Geo",
+     "Pgb",
+     "Rot",
+     "WDamp",
+     "Namelist",
+     "In",
+     "Init",
+     "Upd"
+    ]
+   }
+  },
+  "ac_uv": {
+   "select": {
+    "components": [
+     "AcPg",
+     "Em",
+     "Namelist",
+     "In",
+     "Init"
+    ]
+   }
+  },
+  "ac_mtwp": {
+   "select": {
+    "components": [
+     "AcVmf",
+     "AcTh",
+     "AcW",
+     "Namelist",
+     "In",
+     "Init"
+    ]
+   }
+  },
+  "ray": {
+   "select": {
+    "components": [
+     "Ray",
+     "Namelist",
+     "In",
+     "Init"
+    ]
+   }
+  },
+  "diff": {
+   "select": {
+    "components": [
+     "Diff",
+     "Def",
+     "Smag",
+     "QDiff",
+     "QDiff_qc",
+     "QDiff_qr",
+     "QDiff_qi",
+     "QDiff_qs",
+     "QDiff_qg",
+     "Namelist",
+     "In",
+     "Init"
+    ]
+   }
+  },
+  "moist": {
+   "select": {
+    "components": [
+     "Qadv",
+     "Qadv_qc",
+     "Qadv_qr",
+     "Qadv_qi",
+     "Qadv_qs",
+     "Qadv_qg",
+     "EqWeatherMoistScalars",
+     "Namelist",
+     "In",
+     "Init"
+    ]
+   }
+  },
+  "moist_pd": {
+   "select": {
+    "components": [
+     "Qpd",
+     "EqWeatherMoistPD",
+     "Qpd_qc",
+     "PD_qc",
+     "Qpd_qr",
+     "PD_qr",
+     "Qpd_qi",
+     "PD_qi",
+     "Qpd_qs",
+     "PD_qs",
+     "Qpd_qg",
+     "PD_qg",
+     "Namelist",
+     "In",
+     "Init"
+    ]
+   },
+   "bind_dt": {
+    "Qpd.dt": "node",
+    "Qpd_qc.dt": "node",
+    "Qpd_qr.dt": "node",
+    "Qpd_qi.dt": "node",
+    "Qpd_qs.dt": "node",
+    "Qpd_qg.dt": "node"
+   }
+  },
+  "sfc_hold": {
+   "select": {
+    "variables": [
+     "EqWeatherDryIdealSplit.wsd",
+     "EqWeatherDryIdealSplit.W_start"
+    ]
+   }
+  },
+  "sfc_offset": {
+   "map": {
+    "EqWeatherDryIdealSplit.wsd": "EqWeatherDryIdealSplit.wsd_reset"
+   }
+  },
+  "sfc_w": {
+   "map": {
+    "EqWeatherDryIdealSplit.W": "EqWeatherDryIdealSplit.W_reset"
+   }
+  },
+  "lbc_spec": {
+   "select": {
+    "components": [
+     "Frame",
+     "Namelist",
+     "In",
+     "Init"
+    ]
+   }
+  },
+  "lbc_relax": {
+   "select": {
+    "components": [
+     "Relax",
+     "Namelist",
+     "In",
+     "Init"
+    ],
+    "variables": [
+     "EqWeatherDryIdealSplit.U",
+     "EqWeatherDryIdealSplit.V",
+     "EqWeatherDryIdealSplit.Th",
+     "EqWeatherDryIdealSplit.ph",
+     "EqWeatherMoistScalars.Q_qv"
+    ]
+   }
+  },
+  "lbc_relax_mu": {
+   "select": {
+    "components": [
+     "Relax",
+     "Namelist",
+     "In",
+     "Init"
+    ],
+    "variables": [
+     "EqWeatherDryIdealSplit.mu"
+    ]
+   }
+  },
+  "damp3": {
+   "select": {
+    "components": [
+     "Damp3",
+     "Namelist",
+     "In",
+     "Init"
+    ]
+   }
+  },
+  "init_mu": {
+   "map": {
+    "EqWeatherDryIdealSplit.mu": "In.mu"
+   }
+  },
+  "init_state": {
+   "map": {
+    "EqWeatherDryIdealSplit.U": "Init.U0",
+    "EqWeatherDryIdealSplit.V": "Init.V0",
+    "EqWeatherDryIdealSplit.Th": "Init.Th0",
+    "EqWeatherDryIdealSplit.ph": "In.ph",
+    "EqWeatherMoistScalars.Q_qv": "Init.Q0"
+   }
+  },
+  "init_w": {
+   "map": {
+    "EqWeatherDryIdealSplit.W": "Init.W0"
+   }
+  },
+  "w_start": {
+   "map": {
+    "EqWeatherDryIdealSplit.W_start": "AcState.W_s"
+   }
+  },
+  "spec_final": {
+   "map": {
+    "EqWeatherDryIdealSplit.U": "EqWeatherDryIdealSplit.U_final",
+    "EqWeatherDryIdealSplit.V": "EqWeatherDryIdealSplit.V_final",
+    "EqWeatherDryIdealSplit.Th": "EqWeatherDryIdealSplit.Th_final",
+    "EqWeatherDryIdealSplit.ph": "EqWeatherDryIdealSplit.ph_final",
+    "EqWeatherDryIdealSplit.mu": "EqWeatherDryIdealSplit.mu_final",
+    "EqWeatherMoistScalars.Q_qv": "EqWeatherMoistScalars.Q_qv_final"
+   }
+  },
+  "w_zg": {
+   "map": {
+    "EqWeatherDryIdealSplit.W": "EqWeatherDryIdealSplit.W_zg"
+   }
+  },
+  "mp_rm": {
+   "select": {
+    "components": [
+     "Rm",
+     "Namelist",
+     "In",
+     "Init"
+    ]
+   }
+  },
+  "mp_fallout": {
+   "map": {
+    "EqWeatherMoistScalars.Q_qr": "Upd.Q_qr_sed",
+    "EqWeatherMoistScalars.Q_qi": "Upd.Q_qi_sed",
+    "EqWeatherMoistScalars.Q_qs": "Upd.Q_qs_sed",
+    "EqWeatherMoistScalars.Q_qg": "Upd.Q_qg_sed",
+    "Land.rainbl": "Land.rainbl_acc"
+   },
+   "bind_dt": {
+    "Mpi.dt": "node",
+    "Land.dt_mp": "node"
+   }
+  },
+  "mp_call": {
+   "map": {
+    "EqWeatherDryIdealSplit.Th": "Upd.Th_mp",
+    "EqWeatherMoistScalars.Q_qv": "Upd.Q_qv_mp",
+    "EqWeatherMoistScalars.Q_qc": "Upd.Q_qc_mp",
+    "EqWeatherMoistScalars.Q_qr": "Upd.Q_qr_mp",
+    "EqWeatherMoistScalars.Q_qi": "Upd.Q_qi_mp",
+    "EqWeatherMoistScalars.Q_qs": "Upd.Q_qs_mp",
+    "EqWeatherMoistScalars.Q_qg": "Upd.Q_qg_mp"
+   },
+   "bind_dt": {
+    "Mpi.dt": "node"
+   }
+  },
+  "q_fd": {
+   "map": {
+    "EqWeatherMoistScalars.Q_qc": "EqWeatherMoistScalars.Q_qc_fd",
+    "EqWeatherMoistScalars.Q_qr": "EqWeatherMoistScalars.Q_qr_fd",
+    "EqWeatherMoistScalars.Q_qi": "EqWeatherMoistScalars.Q_qi_fd",
+    "EqWeatherMoistScalars.Q_qs": "EqWeatherMoistScalars.Q_qs_fd",
+    "EqWeatherMoistScalars.Q_qg": "EqWeatherMoistScalars.Q_qg_fd"
+   }
+  },
+  "mp_start": {
+   "map": {
+    "Upd.Th_call0": "Upd.Th_read",
+    "Upd.p_call0": "Eos.p",
+    "Upd.al_call0": "Eos.al"
+   }
+  },
+  "mp_heat": {
+   "map": {
+    "Upd.h_diabatic": "Upd.h_diabatic_call"
+   },
+   "bind_dt": {
+    "Upd.dt_call": "node"
+   }
+  },
+  "rad_capture": {
+   "map": {
+    "Rad.rthraten": "Rad.rthraten_new",
+    "Rad.glw": "Heat.glw",
+    "Rad.gsw": "Sw.gsw",
+    "Rad.swdown": "Sw.swdown"
+   }
+  },
+  "rad_hold": {
+   "select": {
+    "variables": [
+     "Rad.rthraten",
+     "Rad.glw",
+     "Rad.gsw",
+     "Rad.swdown"
+    ]
+   }
+  },
+  "phys": {
+   "select": {
+    "components": [
+     "Phys",
+     "Namelist",
+     "In",
+     "Init"
+    ]
+   }
+  },
+  "lag_advance": {
+   "map": {
+    "Lag.ust_prev": "Lag.ust_handoff",
+    "Lag.ustm_prev": "Lag.ustm_handoff",
+    "Lag.mol_prev": "Lag.mol_handoff",
+    "Lag.qsfc_prev": "Lag.qsfc_handoff",
+    "Lag.hfx_prev": "Lag.hfx_handoff",
+    "Lag.qfx_prev": "Lag.qfx_handoff",
+    "Lag.znt_prev": "Lag.znt_handoff",
+    "Lag.chs_prev": "Lag.chs_handoff",
+    "Lag.chs2_prev": "Lag.chs2_handoff",
+    "Lag.cqs2_prev": "Lag.cqs2_handoff",
+    "Lag.pblh_prev": "Lag.pblh_handoff"
+   }
+  },
+  "lag_capture": {
+   "map": {
+    "Lag.ust_next": "Sfc.ust",
+    "Lag.ustm_next": "Sfc.ustm",
+    "Lag.mol_next": "Sfc.mol",
+    "Lag.qsfc_next": "Land.qsfc_sfc",
+    "Lag.hfx_next": "Land.hfx_sfc",
+    "Lag.qfx_next": "Land.qfx_sfc",
+    "Lag.znt_next": "Land.znt_sfc",
+    "Lag.chs_next": "Sfc.chs",
+    "Lag.chs2_next": "Sfc.chs2",
+    "Lag.cqs2_next": "Sfc.cqs2",
+    "Land.tsk_next": "Land.tsk_new",
+    "Land.albedo_next": "Land.albedo_new",
+    "Land.emiss_next": "Land.emiss_new"
+   }
+  },
+  "lag_hold": {
+   "select": {
+    "variables": [
+     "Lag.ust_prev",
+     "Lag.ust_next",
+     "Lag.ustm_prev",
+     "Lag.ustm_next",
+     "Lag.mol_prev",
+     "Lag.mol_next",
+     "Lag.qsfc_prev",
+     "Lag.qsfc_next",
+     "Lag.hfx_prev",
+     "Lag.hfx_next",
+     "Lag.qfx_prev",
+     "Lag.qfx_next",
+     "Lag.znt_prev",
+     "Lag.znt_next",
+     "Lag.chs_prev",
+     "Lag.chs_next",
+     "Lag.chs2_prev",
+     "Lag.chs2_next",
+     "Lag.cqs2_prev",
+     "Lag.cqs2_next",
+     "Lag.pblh_prev",
+     "Lag.pblh_next"
+    ]
+   }
+  },
+  "lsm": {
+   "select": {
+    "components": [
+     "Land",
+     "Namelist",
+     "In",
+     "Init"
+    ]
+   }
+  },
+  "rain_reset": {
+   "map": {
+    "Land.rainbl": "Land.rainbl_zero"
+   }
+  },
+  "land_skin": {
+   "map": {
+    "Land.tsk": "Land.tsk_handoff",
+    "Land.albedo": "Land.albedo_handoff",
+    "Land.emiss": "Land.emiss_handoff"
+   }
+  },
+  "clock": {
+   "select": {
+    "components": [
+     "Clock"
+    ]
+   }
+  },
+  "init_land": {
+   "map": {
+    "Land.stc": "Land.stc_init",
+    "Land.smc": "Land.smc_init",
+    "Land.sh2o": "Land.sh2o_init",
+    "Land.cmc": "Land.cmc_init",
+    "Land.tsk": "LandIn.tsk",
+    "Land.tsk_next": "LandIn.tsk",
+    "Land.albedo": "LandIn.albedo",
+    "Land.albedo_next": "LandIn.albedo",
+    "Land.emiss": "LandIn.emiss",
+    "Land.emiss_next": "LandIn.emiss",
+    "Lag.ust_next": "LandIn.ust",
+    "Lag.ustm_next": "LandIn.ust",
+    "Lag.znt_next": "LandIn.znt"
+   }
+  },
+  "soil_sstep": {
+   "map": {
+    "Land.smc": "Land.smc_proj",
+    "Land.sh2o": "Land.sh2o_proj"
+   }
+  }
+ },
+ "step": {
+  "dt": 180,
+  "hit": [
+   "output",
+   "forcing_refresh"
+  ]
+ },
+ "schedule": {
+  "sequence": [
+   {
+    "every": {
+     "map": "init_mu"
+    },
+    "period": 1000000000.0,
+    "phase": 0.0
+   },
+   {
+    "every": {
+     "map": "init_state"
+    },
+    "period": 1000000000.0,
+    "phase": 0.0
+   },
+   {
+    "every": {
+     "map": "init_w"
+    },
+    "period": 1000000000.0,
+    "phase": 0.0
+   },
+   {
+    "every": {
+     "map": "init_land"
+    },
+    "period": 1000000000.0,
+    "phase": 0.0
+   },
+   {
+    "every": {
+     "map": "soil_sstep"
+    },
+    "period": 1000000000.0,
+    "phase": 0.0
+   },
+   {
+    "every": {
+     "map": "rad_capture"
+    },
+    "period": 1800,
+    "phase": 0
+   },
+   {
+    "map": "lag_advance"
+   },
+   {
+    "map": "lag_capture"
+   },
+   {
+    "leaf": [
+     "lsm"
+    ],
+    "alg": "ForwardEuler",
+    "dt": 18
+   },
+   {
+    "map": "soil_sstep"
+   },
+   {
+    "map": "rain_reset"
+   },
+   {
+    "map": "sfc_offset"
+   },
+   {
+    "map": "w_start"
+   },
+   {
+    "split_explicit": {
+     "slow": "dyn_slow",
+     "fast": [
+      "ac_uv",
+      "ac_mtwp"
+     ],
+     "alg": "WRF_RK3",
+     "substeps": 4,
+     "fast_alg": {
+      "forward_backward": {
+       "vertical": "implicit",
+       "epssm": 0.1
+      }
+     },
+     "hold": [
+      "AcState.U_s",
+      "AcState.V_s",
+      "AcState.W_s",
+      "AcState.Th_s",
+      "AcState.ph_s",
+      "AcState.mu_s",
+      "AcState.theta_s",
+      "AcState.mut_s",
+      "AcState.muu_s",
+      "AcState.muv_s",
+      "AcState.php_s",
+      "AcState.alt_s",
+      "AcState.ww_s",
+      "AcState.c2a_s",
+      "Mc.cqu",
+      "Mc.cqv",
+      "Mc.cqw"
+     ],
+     "lag": [
+      "AcState.p_m1"
+     ],
+     "carry": [
+      "AcState.mudf"
+     ],
+     "frozen": [
+      "ray",
+      "diff",
+      "sfc_hold",
+      "default_pointwise",
+      "lbc_spec",
+      "lbc_relax",
+      "phys",
+      "rad_hold",
+      "lag_hold"
+     ],
+     "scalar": "moist",
+     "average": [
+      "EqWeatherDryIdealSplit.ru",
+      "EqWeatherDryIdealSplit.rv",
+      "Vmf.ww"
+     ],
+     "scalar_last": [
+      "moist",
+      "moist_pd"
+     ],
+     "step_start": [
+      "EqWeatherMoistPD.q_n",
+      "EqWeatherMoistPD.Q_n",
+      "PD_qc.q_n",
+      "PD_qc.Q_n",
+      "PD_qr.q_n",
+      "PD_qr.Q_n",
+      "PD_qi.q_n",
+      "PD_qi.Q_n",
+      "PD_qs.q_n",
+      "PD_qs.Q_n",
+      "PD_qg.q_n",
+      "PD_qg.Q_n",
+      "QDiff.hdiff",
+      "Relax.dQV_relax",
+      "QDiff_qc.hdiff",
+      "QDiff_qr.hdiff",
+      "QDiff_qi.hdiff",
+      "QDiff_qs.hdiff",
+      "QDiff_qg.hdiff"
+     ],
+     "implicit_after": [
+      {
+       "op": "damp3",
+       "after": "ac_mtwp",
+       "reform": [
+        "EqWeatherDryIdealSplit.ph"
+       ]
+      }
+     ],
+     "frozen_first": [
+      "lbc_relax_mu"
+     ],
+     "stage_map": [
+      "w_zg",
+      "q_fd"
+     ],
+     "finish_last": [
+      "mp_rm"
+     ]
+    }
+   },
+   {
+    "map": "mp_start"
+   },
+   {
+    "subcycle": {
+     "sequence": [
+      {
+       "map": "mp_fallout"
+      },
+      {
+       "map": "mp_call"
+      }
+     ]
+    },
+    "n": 2
+   },
+   {
+    "map": "mp_heat"
+   },
+   {
+    "map": "spec_final"
+   },
+   {
+    "map": "sfc_w"
+   },
+   {
+    "map": "land_skin"
+   },
+   {
+    "leaf": [
+     "clock"
+    ],
+    "alg": "ForwardEuler",
+    "dt": "step"
+   }
+  ]
+ },
+ "output": {
+  "stream_only": true,
+  "sinks": [
+   {
+    "path": "../local_data/conus36/c2_s3/out_hourly.zarr",
+    "group": "mass",
+    "variables": [
+     "EqWeatherDryIdealSplit.Th",
+     "EqWeatherMoistScalars.Q_qv",
+     "EqWeatherMoistScalars.Q_qc",
+     "EqWeatherMoistScalars.Q_qr",
+     "EqWeatherMoistScalars.Q_qi",
+     "EqWeatherMoistScalars.Q_qs",
+     "EqWeatherMoistScalars.Q_qg"
+    ],
+    "saveat": "1 h"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_hourly.zarr",
+    "group": "mu",
+    "variables": [
+     "EqWeatherDryIdealSplit.mu"
+    ],
+    "saveat": "1 h"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_hourly.zarr",
+    "group": "u",
+    "variables": [
+     "EqWeatherDryIdealSplit.U"
+    ],
+    "saveat": "1 h"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_hourly.zarr",
+    "group": "v",
+    "variables": [
+     "EqWeatherDryIdealSplit.V"
+    ],
+    "saveat": "1 h"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_hourly.zarr",
+    "group": "w",
+    "variables": [
+     "EqWeatherDryIdealSplit.W",
+     "EqWeatherDryIdealSplit.ph"
+    ],
+    "saveat": "1 h"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_steps.zarr",
+    "group": "mass",
+    "variables": [
+     "EqWeatherDryIdealSplit.Th",
+     "EqWeatherMoistScalars.Q_qv",
+     "EqWeatherMoistScalars.Q_qc",
+     "EqWeatherMoistScalars.Q_qr",
+     "EqWeatherMoistScalars.Q_qi",
+     "EqWeatherMoistScalars.Q_qs",
+     "EqWeatherMoistScalars.Q_qg"
+    ],
+    "saveat": "180 s"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_steps.zarr",
+    "group": "mu",
+    "variables": [
+     "EqWeatherDryIdealSplit.mu"
+    ],
+    "saveat": "180 s"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_steps.zarr",
+    "group": "u",
+    "variables": [
+     "EqWeatherDryIdealSplit.U"
+    ],
+    "saveat": "180 s"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_steps.zarr",
+    "group": "v",
+    "variables": [
+     "EqWeatherDryIdealSplit.V"
+    ],
+    "saveat": "180 s"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_steps.zarr",
+    "group": "w",
+    "variables": [
+     "EqWeatherDryIdealSplit.W",
+     "EqWeatherDryIdealSplit.ph"
+    ],
+    "saveat": "180 s"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_hourly.zarr",
+    "group": "land",
+    "variables": [
+     "Land.tsk",
+     "Land.albedo",
+     "Land.emiss",
+     "Land.cmc",
+     "Land.rainbl"
+    ],
+    "saveat": "1 h"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_hourly.zarr",
+    "group": "soil",
+    "variables": [
+     "Land.stc",
+     "Land.smc",
+     "Land.sh2o"
+    ],
+    "saveat": "1 h"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_hourly.zarr",
+    "group": "sfc",
+    "variables": [
+     "Lag.hfx_next",
+     "Lag.qfx_next",
+     "Lag.ust_next",
+     "Lag.znt_next",
+     "Lag.qsfc_next",
+     "Lag.mol_next"
+    ],
+    "saveat": "1 h"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_hourly.zarr",
+    "group": "rad",
+    "variables": [
+     "Rad.gsw",
+     "Rad.glw",
+     "Rad.swdown"
+    ],
+    "saveat": "1 h"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_steps.zarr",
+    "group": "land",
+    "variables": [
+     "Land.tsk",
+     "Land.albedo",
+     "Land.emiss",
+     "Land.cmc",
+     "Land.rainbl"
+    ],
+    "saveat": "180 s"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_steps.zarr",
+    "group": "soil",
+    "variables": [
+     "Land.stc",
+     "Land.smc",
+     "Land.sh2o"
+    ],
+    "saveat": "180 s"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_steps.zarr",
+    "group": "sfc",
+    "variables": [
+     "Lag.hfx_next",
+     "Lag.qfx_next",
+     "Lag.ust_next",
+     "Lag.znt_next",
+     "Lag.qsfc_next",
+     "Lag.mol_next"
+    ],
+    "saveat": "180 s"
+   },
+   {
+    "path": "../local_data/conus36/c2_s3/out_steps.zarr",
+    "group": "rad",
+    "variables": [
+     "Rad.gsw",
+     "Rad.glw",
+     "Rad.swdown"
+    ],
+    "saveat": "180 s"
+   }
+  ]
+ },
+ "inline": [
+  "EqWeatherDryIdealSplit"
+ ]
+}

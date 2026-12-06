@@ -1,0 +1,2856 @@
+{
+ "esm": "2.4.0",
+ "metadata": {
+  "name": "eqweather_3d_land_noah_state",
+  "license": "MIT",
+  "tags": [
+   "wrf",
+   "arw",
+   "3d",
+   "land-surface",
+   "noah",
+   "state"
+  ],
+  "description": "The Noah land surface's state in the 3-D real-data WRF-ARW document (couplings/eqweather_real_noah_conus36.esm, sf_surface_physics = 2, num_soil_layers = 4; stage S3 of data/eqwefic/notes/conus_c2.md), the surface fields Noah reads that are fixed over a run, and the land/sea and Noah masks. The Noah components (components/land_surface/noah/, mounted lifted over [x, y] with their soil axis renamed soil) do not own any of it; this model is the role Col of couplings/lib/noah_column_processes.esm, as NoahColumn is in the single-column couplings/noah_column.esm, so the same library wires the processes to one another here and there. Four ODE states per column: stc, smc and sh2o over the soil layers and cmc, integrated D(x) = Noah's tendency (a ForwardEuler leaf at the step's starting state in the run config: WRF's HSTEP/SSTEP solve the same operators implicitly over dt, a difference of O(dt) in the increment). Three surface fields that change only between steps, the skin temperature, albedo and emissivity: WRF's Noah returns TSK = T1, ALBEDO and EMISS, which the surface layer, the radiation and Noah itself read on the NEXT step, so each is a time-constant state in use within a step (tsk, albedo, emiss) and a captured copy (x_next, set from x_new at the step's start by `lag_capture`), handed over at the step's end by `land_skin` (x := x_handoff). And the precipitation Noah reads, rainbl, accumulated from the microphysics' surface flux and emptied after Noah reads it. MASKS: Noah runs where noah_on = 1 (snow-free, non-urban, unfrozen land); elsewhere its tendencies are zeroed and the fields it would have returned keep their values, by ifelse, never by multiplication (the leaves are handed a harmless land category there, vegtyp_off/soiltyp_off, so nothing is NaN, but a mask must not depend on that). Like couplings/lib/eqweather_3d_land_state.esm (the slab's), the fixed fields are carried here as fields over (x, y) because a lifted component's own parameter default is per column."
+ },
+ "metaparameters": {
+  "NX": {
+   "type": "integer",
+   "default": 125,
+   "description": "Mass cells along x."
+  },
+  "NY": {
+   "type": "integer",
+   "default": 85,
+   "description": "Mass cells along y."
+  },
+  "NSOIL": {
+   "type": "integer",
+   "default": 4,
+   "description": "Noah soil layers (WRF num_soil_layers)."
+  }
+ },
+ "index_sets": {
+  "x": {
+   "kind": "interval",
+   "size": "NX"
+  },
+  "y": {
+   "kind": "interval",
+   "size": "NY"
+  },
+  "soil": {
+   "kind": "interval",
+   "size": "NSOIL"
+  }
+ },
+ "models": {
+  "EqWeatherLandNoah": {
+   "subsystems": {
+    "par": {
+     "ref": "../../components/land_surface/noah/noah_parameters.esm"
+    }
+   },
+   "expression_template_imports": [
+    {
+     "ref": "./noah_soil_depths.esm",
+     "only": [
+      "noah_root_depth"
+     ]
+    }
+   ],
+   "variables": {
+    "stc": {
+     "type": "unknown",
+     "units": "K",
+     "default": 290.0,
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Soil temperature of each layer (WRF TSLB), an ODE state: D(stc) = dstc_dt."
+    },
+    "smc": {
+     "type": "unknown",
+     "units": "m^3/m^3",
+     "default": 0.3,
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Total volumetric soil moisture (WRF SMOIS), an ODE state: D(smc) = dsmc_dt."
+    },
+    "sh2o": {
+     "type": "unknown",
+     "units": "m^3/m^3",
+     "default": 0.3,
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Unfrozen volumetric soil water (WRF SH2O), an ODE state: D(sh2o) = dsh2o_dt."
+    },
+    "cmc": {
+     "type": "unknown",
+     "units": "m",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Canopy-intercepted water (WRF CANWAT/1000), an ODE state: D(cmc) = dcmc_dt."
+    },
+    "tsk": {
+     "type": "unknown",
+     "units": "K",
+     "default": 295.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Skin temperature in use within a step, WRF TSK: what the surface layer, Noah (its incoming T1) and the radiation read. Constant within a step; the run config's `land_skin` map sets it to tsk_handoff at the end of every step."
+    },
+    "tsk_next": {
+     "type": "unknown",
+     "units": "K",
+     "default": 295.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The tsk THIS step's Noah call returns (captured by the run config's `lag_capture` map from tsk_new at the step's start), which the next step reads."
+    },
+    "tsk_handoff": {
+     "type": "unknown",
+     "units": "K",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "tsk_next as an observed, the source of the `land_skin` map (an EarthSciIntegrator map reads an observed)."
+    },
+    "albedo": {
+     "type": "unknown",
+     "units": "1",
+     "default": 0.2,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Surface albedo in use within a step, WRF ALBEDO: what the radiation and Noah's net shortwave read; moved by `land_skin` like tsk."
+    },
+    "albedo_next": {
+     "type": "unknown",
+     "units": "1",
+     "default": 0.2,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The albedo THIS step's Noah call returns (captured by the run config's `lag_capture` map from albedo_new at the step's start), which the next step reads."
+    },
+    "albedo_handoff": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "albedo_next as an observed, the source of the `land_skin` map (an EarthSciIntegrator map reads an observed)."
+    },
+    "emiss": {
+     "type": "unknown",
+     "units": "1",
+     "default": 0.95,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Surface emissivity in use within a step, WRF EMISS: what RRTM and Noah's downward longwave read; moved by `land_skin` like tsk."
+    },
+    "emiss_next": {
+     "type": "unknown",
+     "units": "1",
+     "default": 0.95,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The emiss THIS step's Noah call returns (captured by the run config's `lag_capture` map from emiss_new at the step's start), which the next step reads."
+    },
+    "emiss_handoff": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "emiss_next as an observed, the source of the `land_skin` map (an EarthSciIntegrator map reads an observed)."
+    },
+    "rainbl": {
+     "type": "unknown",
+     "units": "kg/m^2",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Grid-scale precipitation reaching the ground since Noah last read it, WRF RAINBL (mm): the run config's `mp_fallout` map adds the microphysics call's surface precipitation to it in every minor loop (rainbl := rainbl_acc, WRF's RAINNCV of the previous step), and the `rain_reset` map empties it after the step's Noah call reads it, as module_surface_driver.F does after the land surface."
+    },
+    "vegfra_in": {
+     "type": "parameter",
+     "units": "1",
+     "default": 50.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: green vegetation fraction in percent (WRF VEGFRA)."
+    },
+    "shdmin_in": {
+     "type": "parameter",
+     "units": "1",
+     "default": 20.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: annual minimum green vegetation fraction in percent (WRF SHDMIN)."
+    },
+    "shdmax_in": {
+     "type": "parameter",
+     "units": "1",
+     "default": 80.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: annual maximum green vegetation fraction in percent (WRF SHDMAX)."
+    },
+    "ivgtyp_in": {
+     "type": "parameter",
+     "units": "1",
+     "default": 10.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: vegetation category (WRF IVGTYP)."
+    },
+    "isltyp_in": {
+     "type": "parameter",
+     "units": "1",
+     "default": 6.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: soil category (WRF ISLTYP)."
+    },
+    "tmn_in": {
+     "type": "parameter",
+     "units": "K",
+     "default": 290.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: deep-soil temperature (WRF TMN)."
+    },
+    "snow_in": {
+     "type": "parameter",
+     "units": "kg/m^2",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: snow water equivalent at the start (WRF SNOW)."
+    },
+    "xland_in": {
+     "type": "parameter",
+     "units": "1",
+     "default": 1.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: land mask, 1 land and 2 water (WRF XLAND)."
+    },
+    "tslb_in": {
+     "type": "parameter",
+     "units": "K",
+     "default": 290.0,
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Coupling target: soil temperature at the start (WRF TSLB)."
+    },
+    "smois_in": {
+     "type": "parameter",
+     "units": "m^3/m^3",
+     "default": 0.3,
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Coupling target: total soil moisture at the start (WRF SMOIS)."
+    },
+    "sh2o_in": {
+     "type": "parameter",
+     "units": "m^3/m^3",
+     "default": 0.3,
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Coupling target: unfrozen soil moisture at the start (WRF SH2O after LSMINIT)."
+    },
+    "canwat_in": {
+     "type": "parameter",
+     "units": "kg/m^2",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: canopy water at the start (WRF CANWAT)."
+    },
+    "heat_dstc_dt_in": {
+     "type": "parameter",
+     "units": "K/s",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Coupling target: Noah's soil-temperature tendency (Heat.dstc_dt)."
+    },
+    "sm_dsh2o_dt_in": {
+     "type": "parameter",
+     "units": "1/s",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Coupling target: Noah's unfrozen soil-water tendency (Sm.dsh2o_dt)."
+    },
+    "sm_dsmc_dt_in": {
+     "type": "parameter",
+     "units": "1/s",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Coupling target: Noah's total soil-moisture tendency (Sm.dsmc_dt)."
+    },
+    "sm_dcmc_dt_in": {
+     "type": "parameter",
+     "units": "m/s",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: Noah's canopy-water tendency (Sm.dcmc_dt)."
+    },
+    "t1_in": {
+     "type": "parameter",
+     "units": "K",
+     "default": 295.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: Noah's diagnosed skin temperature T1 (Heat.t1)."
+    },
+    "albedo_noah_in": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.2,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: the albedo Noah returns (Drv.albedo)."
+    },
+    "emiss_noah_in": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.95,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: the emissivity Noah returns (Drv.emissi)."
+    },
+    "nroot_in": {
+     "type": "parameter",
+     "units": "1",
+     "default": 3.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: the vegetation type's number of root layers (Veg.nroot)."
+    },
+    "swdown_in": {
+     "type": "parameter",
+     "units": "W/m^2",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: the held downward shortwave at the ground, WRF SWDOWN of the last radiation call (Rad.swdown)."
+    },
+    "t_air_in": {
+     "type": "parameter",
+     "units": "K",
+     "default": 295.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: temperature of the lowest model layer (Phys.t1), which decides the frozen fraction of the precipitation."
+    },
+    "qsfc_noah_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "default": 0.01,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: Noah's qsfc (Drv.qsfc)."
+    },
+    "qsfc_sfclay_in": {
+     "type": "parameter",
+     "units": "kg/kg",
+     "default": 0.01,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: the surface layer's qsfc (Sfc.qsfc)."
+    },
+    "hfx_noah_in": {
+     "type": "parameter",
+     "units": "W/m^2",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: Noah's hfx (Heat.sheat)."
+    },
+    "hfx_sfclay_in": {
+     "type": "parameter",
+     "units": "W/m^2",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: the surface layer's hfx (Sfc.hfx)."
+    },
+    "qfx_noah_in": {
+     "type": "parameter",
+     "units": "kg/(m^2*s)",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: Noah's qfx (Et.eta_kinematic)."
+    },
+    "qfx_sfclay_in": {
+     "type": "parameter",
+     "units": "kg/(m^2*s)",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: the surface layer's qfx (Sfc.qfx)."
+    },
+    "znt_noah_in": {
+     "type": "parameter",
+     "units": "m",
+     "default": 0.1,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: Noah's znt (Drv.z0)."
+    },
+    "znt_sfclay_in": {
+     "type": "parameter",
+     "units": "m",
+     "default": 0.1,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: the surface layer's znt (Sfc.znt)."
+    },
+    "P_total_in": {
+     "type": "parameter",
+     "units": "kg/(m^2*s)",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: the microphysics' surface precipitation rate, liquid-water equivalent (the lifted WSM6 sedimentation's P_total)."
+    },
+    "dt": {
+     "type": "parameter",
+     "units": "s",
+     "default": 180.0,
+     "description": "Coupling target: the model step (namelist time_step, Namelist.dt), Noah's DT: the step over which RAINBL accumulated and over which the canopy reservoir may be drained."
+    },
+    "dt_mp": {
+     "type": "parameter",
+     "units": "s",
+     "default": 90.0,
+     "description": "The microphysics minor loop's step, bound to the node's interval by the run config's `mp_fallout` map (bind_dt \"node\"), over which that loop's surface precipitation falls."
+    },
+    "isurban": {
+     "type": "parameter",
+     "units": "1",
+     "default": 13.0,
+     "description": "The urban vegetation category of the run's land-use table (WRF ISURBAN; 13 for MODIS)."
+    },
+    "vegtyp_off": {
+     "type": "parameter",
+     "units": "1",
+     "default": 10.0,
+     "description": "The vegetation category handed to the Noah leaves where Noah does not run (water, and the land points this stage does not yet treat); their results are discarded there, so any land category serves (10, MODIS grassland)."
+    },
+    "soiltyp_off": {
+     "type": "parameter",
+     "units": "1",
+     "default": 7.0,
+     "description": "The soil category handed to the Noah leaves where Noah does not run, and to a land point whose soil category is water (14): 7, WRF's own replacement (module_sf_noahdrv.F: SOILTYP 14 at a land point becomes 7)."
+    },
+    "soiltyp_water": {
+     "type": "parameter",
+     "units": "1",
+     "default": 14.0,
+     "description": "The soil category of water in the STAS table (WRF ISOILWATER)."
+    },
+    "land": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "1 at a land point (XLAND < 1.5), 0 at water: Noah's land/sea branch in module_sf_noahdrv.F."
+    },
+    "tslb_min": {
+     "type": "unknown",
+     "units": "K",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The coldest soil layer at the start, which decides whether the column holds frozen soil."
+    },
+    "noah_on": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "1 where this document runs Noah: a land point that is snow-free (SNOW = 0), not urban (IVGTYP /= ISURBAN) and has no soil layer at or below freezing (no frozen soil water), i.e. the branch of SFLX the mounted components carry (the snow pack, the urban overrides and the frozen-soil sink are not mounted). Elsewhere every Noah output is discarded: at water, as in WRF, the skin temperature, albedo and emissivity keep their initial values (sst_update = 0) and the fluxes are the surface layer's; at the excluded land points (97 snow, 78 urban and 1 frozen-soil column in the C2 reference) the same holding is a known gap of this stage."
+    },
+    "shdfac": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Green vegetation fraction, WRF SHDFAC = VEGFRA/100."
+    },
+    "shdmin": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Annual minimum green vegetation fraction, SHDMIN/100."
+    },
+    "shdmax": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Annual maximum green vegetation fraction, SHDMAX/100."
+    },
+    "soiltyp": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Soil category handed to Noah: ISLTYP, with WRF's replacement of a water soil at a land point by 7, and soiltyp_off where Noah does not run."
+    },
+    "vegtyp": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Vegetation category handed to Noah: IVGTYP where Noah runs, vegtyp_off elsewhere."
+    },
+    "slopetyp": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Slope category: module_sf_noahdrv.F sets SLOPETYP = 1 for every column."
+    },
+    "tbot": {
+     "type": "unknown",
+     "units": "K",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Deep-soil temperature, WRF TBOT = TMN."
+    },
+    "z_deep": {
+     "type": "unknown",
+     "units": "m",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Depth of tbot, |ZBOT| from GENPARM.TBL."
+    },
+    "z_root": {
+     "type": "unknown",
+     "units": "m",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Depth of the bottom of the root zone, |ZSOIL(NROOT)| for the column's vegetation type (couplings/lib/noah_soil_depths.esm)."
+    },
+    "dt_canopy": {
+     "type": "unknown",
+     "units": "s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The step over which the canopy reservoir may be drained, Noah's DT."
+    },
+    "dt_rain": {
+     "type": "unknown",
+     "units": "s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The step over which rainbl accumulated, Noah's DT (PRCP = RAINBL/DT)."
+    },
+    "tsk_in": {
+     "type": "unknown",
+     "units": "K",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Skin temperature entering the step (WRF TSK), which the surface layer reads and SFLX takes as its incoming T1."
+    },
+    "swdown": {
+     "type": "unknown",
+     "units": "W/m^2",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Downward shortwave at the ground, WRF SWDOWN, held from the last radiation call."
+    },
+    "sneqv": {
+     "type": "unknown",
+     "units": "m",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Snow water equivalent, WRF SNEQV = SNOW/1000 (zero wherever Noah runs)."
+    },
+    "ffrozp": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Frozen fraction of the precipitation: with WSM6 (no FRPCPN) module_sf_noahdrv.F sets FFROZP = 1 when the lowest layer is at or below 273.15 K and 0 otherwise."
+    },
+    "dstc_dt": {
+     "type": "unknown",
+     "units": "K/s",
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Tendency of the column's stc: Noah's where it runs, zero elsewhere."
+    },
+    "dsh2o_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Tendency of the column's sh2o: Noah's where it runs, zero elsewhere."
+    },
+    "dsmc_dt": {
+     "type": "unknown",
+     "units": "1/s",
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Tendency of the column's smc: Noah's where it runs, zero elsewhere."
+    },
+    "dcmc_dt": {
+     "type": "unknown",
+     "units": "m/s",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Tendency of the canopy water: Noah's where it runs, zero elsewhere."
+    },
+    "tsk_new": {
+     "type": "unknown",
+     "units": "K",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The skin temperature this step leaves: Noah's T1 where it runs, the incoming tsk elsewhere."
+    },
+    "albedo_new": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The albedo this step leaves: Noah's where it runs, the incoming albedo elsewhere."
+    },
+    "emiss_new": {
+     "type": "unknown",
+     "units": "1",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The emissivity this step leaves: Noah's where it runs, the incoming emissivity elsewhere."
+    },
+    "qsfc_sfc": {
+     "type": "unknown",
+     "units": "kg/kg",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The surface qsfc WRF's arrays hold after the surface driver: Noah's where it runs (Noah overwrites the surface layer's), the surface layer's elsewhere. The source of the run config's `lag_capture` for the next step's surface layer."
+    },
+    "hfx_sfc": {
+     "type": "unknown",
+     "units": "W/m^2",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The surface hfx WRF's arrays hold after the surface driver: Noah's where it runs (Noah overwrites the surface layer's), the surface layer's elsewhere. The source of the run config's `lag_capture` for the next step's surface layer."
+    },
+    "qfx_sfc": {
+     "type": "unknown",
+     "units": "kg/(m^2*s)",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The surface qfx WRF's arrays hold after the surface driver: Noah's where it runs (Noah overwrites the surface layer's), the surface layer's elsewhere. The source of the run config's `lag_capture` for the next step's surface layer."
+    },
+    "znt_sfc": {
+     "type": "unknown",
+     "units": "m",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The surface znt WRF's arrays hold after the surface driver: Noah's where it runs (Noah overwrites the surface layer's), the surface layer's elsewhere. The source of the run config's `lag_capture` for the next step's surface layer."
+    },
+    "rainbl_acc": {
+     "type": "unknown",
+     "units": "kg/m^2",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "rainbl plus the surface precipitation of one microphysics minor loop, dt_mp P_total (WRF's RAINNCV is the sum over the loops): the source of the `mp_fallout` map's rainbl."
+    },
+    "rainbl_zero": {
+     "type": "unknown",
+     "units": "kg/m^2",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Zero, the source of the `rain_reset` map."
+    },
+    "stc_init": {
+     "type": "unknown",
+     "units": "K",
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "The soil temperature the run starts from: WRF's TSLB on land; at water, where Noah does not run, WRF's water-point value 273.16 K (module_sf_noahdrv.F at the first step), so that the discarded Noah leaves see a finite column."
+    },
+    "smc_init": {
+     "type": "unknown",
+     "units": "m^3/m^3",
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "The total soil moisture the run starts from: WRF's SMOIS (1 at water)."
+    },
+    "sh2o_init": {
+     "type": "unknown",
+     "units": "m^3/m^3",
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "The unfrozen soil moisture the run starts from: WRF's SH2O after LSMINIT (1 at water)."
+    },
+    "cmc_init": {
+     "type": "unknown",
+     "units": "m",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The canopy water the run starts from, CMC = CANWAT/1000."
+    },
+    "smc_sstep_in": {
+     "type": "parameter",
+     "units": "m^3/m^3",
+     "default": 0.3,
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Coupling target: Noah's total soil moisture after SSTEP's supersaturation redistribution (Sm.smc_sstep), a projection of the current state."
+    },
+    "smc_proj": {
+     "type": "unknown",
+     "units": "m^3/m^3",
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "The total soil moisture after SSTEP's supersaturation redistribution where Noah runs, the state unchanged elsewhere. A run config applies it to smc after the land-surface step (and once to the initial state), as SSTEP ends every Noah step in WRF."
+    },
+    "sh2o_sstep_in": {
+     "type": "parameter",
+     "units": "m^3/m^3",
+     "default": 0.3,
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "Coupling target: Noah's unfrozen soil water after SSTEP's supersaturation redistribution (Sm.sh2o_sstep), a projection of the current state."
+    },
+    "sh2o_proj": {
+     "type": "unknown",
+     "units": "m^3/m^3",
+     "shape": [
+      "x",
+      "y",
+      "soil"
+     ],
+     "description": "The unfrozen soil water after SSTEP's supersaturation redistribution where Noah runs, the state unchanged elsewhere. A run config applies it to sh2o after the land-surface step (and once to the initial state), as SSTEP ends every Noah step in WRF."
+    }
+   },
+   "equations": [
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "stc"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "soil"
+       }
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "dstc_dt",
+        "i",
+        "j",
+        "k"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "smc"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "soil"
+       }
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "dsmc_dt",
+        "i",
+        "j",
+        "k"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "sh2o"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "soil"
+       }
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "dsh2o_dt",
+        "i",
+        "j",
+        "k"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "cmc"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "dcmc_dt",
+        "i",
+        "j"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "tsk"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": 0.0
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "tsk_next"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": 0.0
+     }
+    },
+    {
+     "lhs": "tsk_handoff",
+     "rhs": "tsk_next"
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "albedo"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": 0.0
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "albedo_next"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": 0.0
+     }
+    },
+    {
+     "lhs": "albedo_handoff",
+     "rhs": "albedo_next"
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "emiss"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": 0.0
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "emiss_next"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": 0.0
+     }
+    },
+    {
+     "lhs": "emiss_handoff",
+     "rhs": "emiss_next"
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "rainbl"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": 0.0
+     }
+    },
+    {
+     "lhs": "land",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "xland_in",
+            "i",
+            "j"
+           ]
+          },
+          1.5
+         ]
+        },
+        1.0,
+        0.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "tslb_min",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "reduce": "min",
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "soil"
+       }
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "tslb_in",
+        "i",
+        "j",
+        "k"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "noah_on",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "and",
+         "args": [
+          {
+           "op": "and",
+           "args": [
+            {
+             "op": "<",
+             "args": [
+              {
+               "op": "index",
+               "args": [
+                "xland_in",
+                "i",
+                "j"
+               ]
+              },
+              1.5
+             ]
+            },
+            {
+             "op": "<=",
+             "args": [
+              {
+               "op": "index",
+               "args": [
+                "snow_in",
+                "i",
+                "j"
+               ]
+              },
+              0.0
+             ]
+            }
+           ]
+          },
+          {
+           "op": "and",
+           "args": [
+            {
+             "op": ">",
+             "args": [
+              {
+               "op": "abs",
+               "args": [
+                {
+                 "op": "-",
+                 "args": [
+                  {
+                   "op": "index",
+                   "args": [
+                    "ivgtyp_in",
+                    "i",
+                    "j"
+                   ]
+                  },
+                  "isurban"
+                 ]
+                }
+               ]
+              },
+              0.5
+             ]
+            },
+            {
+             "op": ">",
+             "args": [
+              {
+               "op": "index",
+               "args": [
+                "tslb_min",
+                "i",
+                "j"
+               ]
+              },
+              "par.t0"
+             ]
+            }
+           ]
+          }
+         ]
+        },
+        1.0,
+        0.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "shdfac",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "/",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "vegfra_in",
+          "i",
+          "j"
+         ]
+        },
+        100.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "shdmin",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "/",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "shdmin_in",
+          "i",
+          "j"
+         ]
+        },
+        100.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "shdmax",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "/",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "shdmax_in",
+          "i",
+          "j"
+         ]
+        },
+        100.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "soiltyp",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "and",
+         "args": [
+          {
+           "op": ">",
+           "args": [
+            {
+             "op": "index",
+             "args": [
+              "noah_on",
+              "i",
+              "j"
+             ]
+            },
+            0.5
+           ]
+          },
+          {
+           "op": ">",
+           "args": [
+            {
+             "op": "abs",
+             "args": [
+              {
+               "op": "-",
+               "args": [
+                {
+                 "op": "index",
+                 "args": [
+                  "isltyp_in",
+                  "i",
+                  "j"
+                 ]
+                },
+                "soiltyp_water"
+               ]
+              }
+             ]
+            },
+            0.5
+           ]
+          }
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "isltyp_in",
+          "i",
+          "j"
+         ]
+        },
+        "soiltyp_off"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "vegtyp",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "ivgtyp_in",
+          "i",
+          "j"
+         ]
+        },
+        "vegtyp_off"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "slopetyp",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": 1.0
+     }
+    },
+    {
+     "lhs": "tbot",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "tmn_in",
+        "i",
+        "j"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "z_deep",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "neg",
+       "args": [
+        "par.zbot"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "z_root",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "apply_expression_template",
+       "args": [],
+       "name": "noah_root_depth",
+       "bindings": {
+        "nroot": {
+         "op": "index",
+         "args": [
+          "nroot_in",
+          "i",
+          "j"
+         ]
+        }
+       }
+      }
+     }
+    },
+    {
+     "lhs": "dt_canopy",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": "dt"
+     }
+    },
+    {
+     "lhs": "dt_rain",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": "dt"
+     }
+    },
+    {
+     "lhs": "tsk_in",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "tsk",
+        "i",
+        "j"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "swdown",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "swdown_in",
+        "i",
+        "j"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "sneqv",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "/",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "snow_in",
+          "i",
+          "j"
+         ]
+        },
+        "par.rho_water"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "ffrozp",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<=",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "t_air_in",
+            "i",
+            "j"
+           ]
+          },
+          "par.t0"
+         ]
+        },
+        1.0,
+        0.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "dstc_dt",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "soil"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "heat_dstc_dt_in",
+          "i",
+          "j",
+          "k"
+         ]
+        },
+        0.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "dsh2o_dt",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "soil"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "sm_dsh2o_dt_in",
+          "i",
+          "j",
+          "k"
+         ]
+        },
+        0.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "dsmc_dt",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "soil"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "sm_dsmc_dt_in",
+          "i",
+          "j",
+          "k"
+         ]
+        },
+        0.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "dcmc_dt",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "sm_dcmc_dt_in",
+          "i",
+          "j"
+         ]
+        },
+        0.0
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "tsk_new",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "t1_in",
+          "i",
+          "j"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "tsk",
+          "i",
+          "j"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "albedo_new",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "albedo_noah_in",
+          "i",
+          "j"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "albedo",
+          "i",
+          "j"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "emiss_new",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "emiss_noah_in",
+          "i",
+          "j"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "emiss",
+          "i",
+          "j"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "qsfc_sfc",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "qsfc_noah_in",
+          "i",
+          "j"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "qsfc_sfclay_in",
+          "i",
+          "j"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "hfx_sfc",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "hfx_noah_in",
+          "i",
+          "j"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "hfx_sfclay_in",
+          "i",
+          "j"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "qfx_sfc",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "qfx_noah_in",
+          "i",
+          "j"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "qfx_sfclay_in",
+          "i",
+          "j"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "znt_sfc",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "znt_noah_in",
+          "i",
+          "j"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "znt_sfclay_in",
+          "i",
+          "j"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "rainbl_acc",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "+",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "rainbl",
+          "i",
+          "j"
+         ]
+        },
+        {
+         "op": "*",
+         "args": [
+          "dt_mp",
+          {
+           "op": "index",
+           "args": [
+            "P_total_in",
+            "i",
+            "j"
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "rainbl_zero",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": 0.0
+     }
+    },
+    {
+     "lhs": "stc_init",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "soil"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "land",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "tslb_in",
+          "i",
+          "j",
+          "k"
+         ]
+        },
+        273.16
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "smc_init",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "soil"
+       }
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "smois_in",
+        "i",
+        "j",
+        "k"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "sh2o_init",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "soil"
+       }
+      },
+      "expr": {
+       "op": "index",
+       "args": [
+        "sh2o_in",
+        "i",
+        "j",
+        "k"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "cmc_init",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "/",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "canwat_in",
+          "i",
+          "j"
+         ]
+        },
+        "par.rho_water"
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "smc_proj",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "soil"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "smc_sstep_in",
+          "i",
+          "j",
+          "k"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "smc",
+          "i",
+          "j",
+          "k"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "sh2o_proj",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j",
+       "k"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       },
+       "k": {
+        "from": "soil"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "noah_on",
+            "i",
+            "j"
+           ]
+          },
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "sh2o_sstep_in",
+          "i",
+          "j",
+          "k"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "sh2o",
+          "i",
+          "j",
+          "k"
+         ]
+        }
+       ]
+      }
+     }
+    }
+   ]
+  }
+ }
+}
