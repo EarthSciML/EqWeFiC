@@ -11,7 +11,7 @@
    "noah",
    "state"
   ],
-  "description": "The Noah land surface's state in the 3-D real-data WRF-ARW document (couplings/eqweather_real_noah_conus36.esm, sf_surface_physics = 2, num_soil_layers = 4; stage S3 of data/eqwefic/notes/conus_c2.md), the surface fields Noah reads that are fixed over a run, and the land/sea and Noah masks. The Noah components (components/land_surface/noah/, mounted lifted over [x, y] with their soil axis renamed soil) do not own any of it; this model is the role Col of couplings/lib/noah_column_processes.esm, as NoahColumn is in the single-column couplings/noah_column.esm, so the same library wires the processes to one another here and there. Four ODE states per column: stc, smc and sh2o over the soil layers and cmc, integrated D(x) = Noah's tendency (a ForwardEuler leaf at the step's starting state in the run config: WRF's HSTEP/SSTEP solve the same operators implicitly over dt, a difference of O(dt) in the increment). Three surface fields that change only between steps, the skin temperature, albedo and emissivity: WRF's Noah returns TSK = T1, ALBEDO and EMISS, which the surface layer, the radiation and Noah itself read on the NEXT step, so each is a time-constant state in use within a step (tsk, albedo, emiss) and a captured copy (x_next, set from x_new at the step's start by `lag_capture`), handed over at the step's end by `land_skin` (x := x_handoff). And the precipitation Noah reads, rainbl, accumulated from the microphysics' surface flux and emptied after Noah reads it. MASKS: Noah runs where noah_on = 1 (snow-free, non-urban, unfrozen land); elsewhere its tendencies are zeroed and the fields it would have returned keep their values, by ifelse, never by multiplication (the leaves are handed a harmless land category there, vegtyp_off/soiltyp_off, so nothing is NaN, but a mask must not depend on that). Like couplings/lib/eqweather_3d_land_state.esm (the slab's), the fixed fields are carried here as fields over (x, y) because a lifted component's own parameter default is per column."
+  "description": "The Noah land surface's state in the 3-D real-data WRF-ARW document (couplings/eqweather_real_noah_conus36.esm, sf_surface_physics = 2, num_soil_layers = 4; stage S3 of data/eqwefic/notes/conus_c2.md), the surface fields Noah reads that are fixed over a run, and the land/sea and Noah masks. The Noah components (components/land_surface/noah/, mounted lifted over [x, y] with their soil axis renamed soil) do not own any of it; this model is the role Col of couplings/lib/noah_column_processes.esm, as NoahColumn is in the single-column couplings/noah_column.esm, so the same library wires the processes to one another here and there. Four ODE states per column: stc, smc and sh2o over the soil layers and cmc, integrated D(x) = Noah's tendency (a ForwardEuler leaf at the step's starting state in the run config: WRF's HSTEP/SSTEP solve the same operators implicitly over dt, a difference of O(dt) in the increment). Three surface fields that change only between steps, the skin temperature, albedo and emissivity: WRF's Noah returns TSK = T1, ALBEDO and EMISS, which the surface layer, the radiation and Noah itself read on the NEXT step, so each is a time-constant state in use within a step (tsk, albedo, emiss) and a captured copy (x_next, set from x_new at the step's start by `lag_capture`), handed over at the step's end by `land_skin` (x := x_handoff). And the precipitation Noah reads, rainbl, accumulated from the microphysics' surface flux and emptied after Noah reads it. MASKS: Noah runs where noah_on = 1 (snow-free, unfrozen land; urban points included, with SFLX's urban overrides); elsewhere its tendencies are zeroed and the fields it would have returned keep their values, by ifelse, never by multiplication (the leaves are handed a harmless land category there, vegtyp_off/soiltyp_off, so nothing is NaN, but a mask must not depend on that). Like couplings/lib/eqweather_3d_land_state.esm (the slab's), the fixed fields are carried here as fields over (x, y) because a lifted component's own parameter default is per column."
  },
  "metaparameters": {
   "NX": {
@@ -528,12 +528,6 @@
      "default": 90.0,
      "description": "The microphysics minor loop's step, bound to the node's interval by the run config's `mp_fallout` map (bind_dt \"node\"), over which that loop's surface precipitation falls."
     },
-    "isurban": {
-     "type": "parameter",
-     "units": "1",
-     "default": 13.0,
-     "description": "The urban vegetation category of the run's land-use table (WRF ISURBAN; 13 for MODIS)."
-    },
     "vegtyp_off": {
      "type": "parameter",
      "units": "1",
@@ -577,7 +571,7 @@
       "x",
       "y"
      ],
-     "description": "1 where this document runs Noah: a land point that is snow-free (SNOW = 0), not urban (IVGTYP /= ISURBAN) and has no soil layer at or below freezing (no frozen soil water), i.e. the branch of SFLX the mounted components carry (the snow pack, the urban overrides and the frozen-soil sink are not mounted). Elsewhere every Noah output is discarded: at water, as in WRF, the skin temperature, albedo and emissivity keep their initial values (sst_update = 0) and the fluxes are the surface layer's; at the excluded land points (97 snow, 78 urban and 1 frozen-soil column in the C2 reference) the same holding is a known gap of this stage."
+     "description": "1 where this document runs Noah: a land point that is snow-free (SNOW = 0) and has no soil layer at or below freezing (no frozen soil water), i.e. the branch of SFLX the mounted components carry (the snow pack and the frozen-soil sink are not mounted). Urban points (IVGTYP == ISURBAN) run Noah with SFLX's urban overrides, as WRF does with no urban canopy model (sf_urban_physics = 0); those overrides live in soil_veg_parameters.esm and soil_heat.esm, keyed on the vegetation category itself. Elsewhere every Noah output is discarded: at water, as in WRF, the skin temperature, albedo and emissivity keep their initial values (sst_update = 0) and the fluxes are the surface layer's; at the excluded land points (97 snow and 1 frozen-soil column in the C2 reference) the same holding is a known gap of this stage."
     },
     "shdfac": {
      "type": "unknown",
@@ -1387,47 +1381,17 @@
            ]
           },
           {
-           "op": "and",
+           "op": ">",
            "args": [
             {
-             "op": ">",
+             "op": "index",
              "args": [
-              {
-               "op": "abs",
-               "args": [
-                {
-                 "op": "-",
-                 "args": [
-                  {
-                   "op": "index",
-                   "args": [
-                    "ivgtyp_in",
-                    "i",
-                    "j"
-                   ]
-                  },
-                  "isurban"
-                 ]
-                }
-               ]
-              },
-              0.5
+              "tslb_min",
+              "i",
+              "j"
              ]
             },
-            {
-             "op": ">",
-             "args": [
-              {
-               "op": "index",
-               "args": [
-                "tslb_min",
-                "i",
-                "j"
-               ]
-              },
-              "par.t0"
-             ]
-            }
+            "par.t0"
            ]
           }
          ]
