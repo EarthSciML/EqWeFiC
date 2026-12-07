@@ -63,7 +63,7 @@ Measured on 2026-12-05 and 2026-12-06 with one thread each, using the same build
 | `make run` (EqWeFiC) | 11 h 50 min (151 s loading the plan, 11 h 48 min integrating) | 46.5 GB |
 | `make reference` (WRF) | 34 min 35 s | 0.88 GB |
 
-The EqWeFiC forecast is about 20 times slower than serial WRF on this case and needs about 50 times the memory. WRF's newer CPU accounts for some of the time ratio. It runs the coupled equations through a general-purpose compiled right-hand side (102,601 evaluations for the 1800 steps), while WRF runs hand-written Fortran loops. This example checks that the two compute the same storm, not their speed.
+On the same Xeon Platinum 8358 as WRF, the first five simulated minutes of the EqWeFiC forecast took 19.7 s per 4 s step, which puts the whole forecast at about 10 hours, or about 17 times serial WRF. It also needs about 50 times WRF's memory. Peak memory does not grow with the length of the run: the five-minute run peaked at 46.4 GB as well. It runs the coupled equations through a general-purpose compiled right-hand side (102,601 evaluations for the 1800 steps), while WRF runs hand-written Fortran loops. This example checks that the two compute the same storm, not their speed.
 
 ## Animation
 
