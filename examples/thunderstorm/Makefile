@@ -1,4 +1,4 @@
-# Serial, two-hour WSM6 quarter-circle shear supercell.
+# Serial, two-hour WSM6 + TKE quarter-circle shear supercell at 800 m.
 .DEFAULT_GOAL := run
 .DELETE_ON_ERROR:
 SHELL := /bin/sh
@@ -11,7 +11,7 @@ NML := $(BUILD)/wrf-run/namelist.input
 WRFINPUT := $(BUILD)/wrf-run/wrfinput_d01
 PY := $(BUILD)/venv/bin/python
 ESM := $(BUILD)/target/release/esm
-MODEL := eqweather_wsm6_ideal_split_open
+MODEL := eqweather_wsm6_tke_ideal_split_open
 CONFIG := $(CASE)/couplings/$(MODEL).run.json
 JOBS ?= 2
 
@@ -20,11 +20,11 @@ export OMP_NUM_THREADS := 1
 export OPENBLAS_NUM_THREADS := 1
 export RAYON_NUM_THREADS := 1
 
-# These are commits on main. The discretization pin matches the original sweep.
+# These are commits on main.
 AST_REV := cec353ecf97f67ecd921df7da6dbc65363f1cdb2
 DIFF_REV := 7784a7010737ae018e8708985d73f08270b8c458
 INTEGRATOR_REV := bc295750ce4da616ffa096c6b8998976eb563964
-ESD_REV := 725491f34f2b7f79a90123bb5a83a542439f7a96
+ESD_REV := 603074f2eb4832384fe86cea5aefc87085fd142e
 WRF_REV := 06d4240ae989cc3e50af412bb472df3d9048783c
 
 .PHONY: run plan inputs build reference compare clean

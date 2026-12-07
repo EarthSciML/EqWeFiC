@@ -18,7 +18,8 @@ The tool also enforces the two things a run config must agree with in the model 
     in its `carry` (EarthSciIntegrator D177); without them the damping is silently 0 and the filter its continuous
     limit, so the tool refuses such a case.
   * the TKE closure's step. A mounted EqWeatherTKE's dt (the closure's K bound, tke_rhs's lower limit and the
-    positive-definite pre-update) must be the run config's step.dt.
+    positive-definite pre-update) must be the run config's step.dt. The tool sets it to step.dt, and refuses a test
+    that overrides it with a different value.
   * YSU's implicit step. A mounted ysu_implicit_step.esm differences its states over dt_step, which must be the run
     config's step.dt, and needs the linearized BackwardEuler leaf with dt "step" that advances it; the tool refuses a
     case without either.
@@ -138,6 +139,8 @@ def main():
             q = os.path.normpath(os.path.join(a.case, 'couplings', mnt['ref']))
             od = others.setdefault(q, json.load(open(q)))
             v = od['models']['EqWeatherTKE']['variables']['dt']
+            if f'{comp}.dt' not in t['parameter_overrides']:  # the closure's step is the run's step by definition
+                v['default'] = float(rc['step']['dt'])
             if abs(float(v['default']) - float(rc['step']['dt'])) > 1e-12 * float(rc['step']['dt']):
                 sys.exit(f'{comp}.dt {v["default"]} s is not the run config\'s step {rc["step"]["dt"]} s: the closure\'s K '
                          f'bound, tke_rhs\'s limit and the positive-definite pre-update would use the wrong step')
