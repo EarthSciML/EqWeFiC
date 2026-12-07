@@ -46,7 +46,15 @@ is rel 1e-5 or two real32 ulps of the larger of chem_in and chem_out, carried th
 conversion; the components the anthropogenic scheme does not emit, and every component above the
 emission layer, are asserted zero.
 
-The script rewrites only the two step tests it builds and keeps every other test of the document
+Section moving after ASTEM (Aerosol.dvdt_grown, 2026-12-07): test eqatmchem_scm_aerosol_step364_section_moving_growth
+is the step-364 test with r_grown set to the growth WRF's ASTEM rates would give over one 60 s step, dr_astem's
+expected values (WRF's daer/conv1a) times dt_grown on the sections where they are asserted and 0 elsewhere.
+dvdt_grown is then asserted on every level and section against the same growth through Join's dry volume per
+condensing gas, sum over gases of daer dvol_dry / cair (mosaic_thermo_parameters' mw_aer/dens_aer plus the
+charge-balance H+, times 1e-15), at rel 1e-12: the mean growth rate over the step that section moving after ASTEM
+reads is Join.dvdt, the rate section moving inside ASTEM read, when the rate is constant over the step.
+
+The script rewrites only the tests it builds and keeps every other test of the document
 (the conform, dissolved-nitrate, dissolved-chloride and tiny-absorption tests) as it is.
 """
 import argparse
@@ -226,6 +234,46 @@ for t in base["models"]["EqAtmChemScm"]["tests"]:
         "assertions": asr,
     })
     print(t["id"], len(asr), "assertions,", nd, "dr_astem,", nm, "mixing,", ne, "emissions")
+tp = json.loads((ROOT / "components/aerosol/mosaic/mosaic_thermo_parameters.esm").read_text())
+pp = json.loads((ROOT / "components/aerosol/mosaic/mosaic_phase_parameters.esm").read_text())
+tpv = next(iter(tp["models"].values()))["variables"]
+ppv = next(iter(pp["models"].values()))["variables"]
+charge = {1: 2.0, 2: 1.0, 3: 1.0, 4: -1.0}
+dvol = {g: (tpv["mw_aer"]["default"][g - 1] / tpv["dens_aer"]["default"][g - 1] + charge[g] * ppv["mw_h"]["default"] / ppv["dens_h"]["default"])
+        * ppv["ng_per_m3_to_g_per_cm3"]["default"] for g in charge}
+GAS_OF_COMP = {c: g for g, c in COMP_OF_GAS.items()}
+t364 = next(x for x in tests if x["id"] == "eqatmchem_scm_aerosol_step364")
+cair = np.asarray(json.loads((DUMPS / "esm_dump_mosaic_364.json").read_text())["vars"]["cairclm"]["data"], dtype=float)
+conv1a = cair * 1e6 * 1e9
+dtg = 60.0
+grown = np.zeros((cair.size, 8, 10))
+for x in t364["assertions"]:
+    if x["variable"] == "Aerosol.dr_astem":
+        cd = x["coords"]
+        grown[cd["lev"] - 1, cd["bin"] - 1, cd["comp"] - 1] = x["expected"] * dtg
+po = dict(t364["parameter_overrides"])
+po["Aerosol.r_grown"] = grown.tolist()
+po["Aerosol.dt_grown"] = dtg
+asr = []
+for k in range(cair.size):
+    for b in range(8):
+        exp = sum(grown[k, b, c - 1] * conv1a[k] / dtg * dvol[g] for c, g in GAS_OF_COMP.items()) / cair[k]
+        asr.append({"variable": "Aerosol.dvdt_grown", "time": 0.0, "expected": float(exp),
+                    "tolerance": {"rel": 1e-12, "abs": 0.0}, "coords": {"lev": k + 1, "bin": b + 1}})
+tests.append({
+    "id": "eqatmchem_scm_aerosol_step364_section_moving_growth",
+    "description": ("The step-364 test with Aerosol.r_grown, the components ASTEM changed over the step that section moving after ASTEM "
+                    "follows, set to WRF's ASTEM rates over one step: dr_astem's expected values (daer/conv1a) times dt_grown = 60 s on "
+                    "the sections where they are asserted, 0 elsewhere. Asserted: the mean dry-volume growth rate dvdt_grown on every "
+                    "level and section against the same growth through Join's dry volume per condensing gas, sum over gases of "
+                    "daer dvol_dry / cair (mw_aer/dens_aer of the species it becomes plus its charge-balance H+, times 1e-15), at rel 1e-12: "
+                    "with a constant rate the step form section moving after ASTEM reads is the rate form Join.dvdt (tools/fill_eqatmchem_scm_aerosol_tests.py)."),
+    "time_span": t364["time_span"],
+    "parameter_overrides": po,
+    "initial_conditions": t364["initial_conditions"],
+    "assertions": asr,
+})
+print(tests[-1]["id"], len(asr), "assertions")
 built = {x["id"]: x for x in tests}
 kept = [built.pop(x["id"], x) for x in doc["models"]["Aerosol"].get("tests", [])]
 doc["models"]["Aerosol"]["tests"] = list(built.values()) + kept
