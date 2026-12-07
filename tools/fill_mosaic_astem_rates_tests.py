@@ -325,7 +325,9 @@ def main():
     print('hand excluded:', dict(hreasons))
 
     doc = json.loads(DOC.read_text())
-    doc['models']['Tests']['tests'] = tests
+    # the 'cap_' tests are tools/fill_substep_form_electrolytes_tests.py's: keep them
+    keep = [t for t in doc['models']['Tests'].get('tests', []) if t['id'].startswith('cap_')]
+    doc['models']['Tests']['tests'] = tests + keep
     DOC.write_text(json.dumps(doc, indent=2) + '\n')
     print(f'{DOC.name}: {len(tests)} tests, {sum(len(t["assertions"]) for t in tests)} assertions')
 
