@@ -2,7 +2,7 @@
   "esm": "1.2.0",
   "metadata": {
     "name": "EqAtmChemScmAerosol",
-    "description": "EqAtmChem-SCM with MOSAIC's aerosol as state (2026-12-02): couplings/eqatmchem_scm.esm -- the chem_opt = 170 CBM-Z + MOSAIC column on a prescribed meteorological column, mounted and wired exactly as there (the same mounts by reference, its EqAtmChemScm model by reference, its coupling imports and lib/eqatmchem_scm_met.esm) -- plus the model Aerosol, which holds the component mixing ratios r[lev, bin, comp] and the number mixing ratios n[lev, bin] of the eight sections as states and forms every aerosol input of MOSAIC from them. In couplings/eqatmchem_scm.esm those inputs are parameters held at WRF's values from two different moments of one step (the gas-particle column's at ASTEM's first semi-volatile sub-step, the aerosol-chemistry column's after ASTEM), so the condensing gases there are taken up by particles that never change.\n\nTHE STATE AND ITS TENDENCIES. D(r) = Aerosol.dr_dt = dr_astem + dr_secmove + dr_coag + dr_nuc + dr_mix and D(n) = Aerosol.dn_dt = dn_secmove + dn_coag + dn_nuc + dn_mix. dr_astem is ASTEM's condensation into each section, Rates.daer, mapped from the condensing gas to the component it becomes (H2SO4 -> SO4, HNO3 -> NO3, HCl -> Cl, NH3 -> NH4) and divided by conv1a, the nmol/m3 of one mol/mol -- the same rates, divided by the same conv1a, that Join turns into the gases' exchange (aerosol_<gas>_astem = dgas/conv1a factgas conv, with dgas = -sum over sections of daer, Rates.balance), so the moles the gases lose are the moles the sections gain. dr_coag, dr_nuc, dn_coag and dn_nuc are the aerosol-chemistry column's coagulation and nucleation (its increment over dt_nuc); nucleation's gas uptake is Join.aerosol_<gas>_nuc. dr_mix and dn_mix are VERTICAL MIXING (2026-12-02): dry_dep_driver.F mixes every chem species through vertmx, aerosol species included (chem_opt = 170 takes the CASE DEFAULT branch; only the aqueous-chemistry packages skip the aerosol there, since mixactivate mixes it), with the same ekmfull, dryrho_1d, zzfull and zz as the gases, and with each species' ddvel as the flux through the ground. So a second mount of components/gaschem/chem_transport/chem_vertical_mixing.esm, ParticleMix, mixes the 88 particle quantities on its species axis mixed_particle (the ten components and the number of each of the eight sections, packed by Aerosol.mixing_ratio), its K, density and face heights from the same sources as the gases' VertMix (EqAtmChemScm.exch_h, ChemMet.rho, Geo.z_w). Its lower boundary is the aerosol dry deposition: mosaic_drydep_driver assigns each section's velocity (DryDeposition.vdep, the mass-moment velocity) to every quantity of the section, number included, and dry_dep_driver caps it at 0.5 m/s (Aerosol.vdep_max) before vertmx. That flux replaces the aerosol-chemistry column's separate deposition sink (AerChem's dr_dep and dn_dep, v_d X / dz1, which is the same flux with the mixing off): AerChem's per-process parts are mapped here, not its sum dr_dt, so deposition is counted once, as the gases' Wesely flux is (couplings/cbmz_column.esm). The top layer's mixing is discarded, as dry_dep_driver discards it for every species. WRF also mixes the hysteresis water and the aerosol water of each section, and the SOA species chem_opt = 170 carries per section (aro1_a01 ... lim2_a08, with a zero ddvel); here the hysteresis water is held, the water is formed from the state, and the SOA species are not states, so none of them is mixed. Nor is dry_dep_driver's floor max(epsilc, chem) on the mixed field (the gases' mixing omits it too). dr_secmove and dn_secmove are section moving's transfer between sections (SecMove.dq_dt and dnum_dt, the dt -> 0 limit of MOSAIC's remap) driven by ASTEM's growth at the state (Join.dvdt, from the same Rates.daer): they belong with ASTEM's rates, so a schedule that integrates ASTEM integrates growth and transfer simultaneously (EarthSciIntegrator D168, the user's decision of 2026-12-02). MOSAIC instead remaps once after ASTEM by the growth of the whole step; the difference is splitting error, which shrinks with the step (a schedule feature for the sequential form is EarthSciIntegrator#111). Section moving's transfer of the hysteresis water (its eleventh quantity) is not applied, since the hysteresis water is held (below), and its transfer of the water (the twelfth) is not needed, since the water is formed from the state.\n\nWHAT IS FORMED FROM THE STATE, as map_mosaic_species (imap = 0) and calc_dry_n_wet_aerosol_props form it: the totals aer(:, jtotal) = r conv1a (Aerosol.aer_t -> GasParticle.aer_t), num_a = n cairclm, water_a_hyst = hysw conv2a, and the wet diameter dp_wet = (1.90985 (vol_dry + 1e-3 water)/num)^0.3333333 from the phase state's dry volume and water at the state; r and n go to the aerosol-chemistry column as they are, and its water is the phase state's water mapped back (water_a conv2b), as ASTEM leaves it. The hysteresis water hysw stays a parameter (ASTEM's end-of-call reset is a projection).\n\nWHAT STAYS GIVEN. The bin water activity GasParticle.ah2o_a (Kelvin) and MESA's solid GasParticle.elec_s_mesa are the unknowns of couplings/mosaic_kelvin_equilibrium.esm and couplings/mosaic_mesa_equilibrium.esm, given here as there; a run that solves them mounts those models' unknowns onto these two inputs (Aerosol.elec_s_insol carries the insoluble CaSO4 and CaCO3 MESA's solid holds beside its fifteen salts). The aerosol-chemistry column's carried dry diagnostics (mass_in, vol_in, rho_in) stay given.\n\nTESTS: at ASTEM's capture of couplings/eqatmchem_scm.esm's tests (steps 364 and 1026), with the state set to the gas-particle column's inputs there (r = aer_t/conv1a, n = num/cairclm, hysw = water_a_hyst/conv2a, cairclm from the MOSAIC dump); tools/fill_eqatmchem_scm_aerosol_tests.py writes them. Asserted: the inputs formed from the state against the ones WRF handed ASTEM (totals, number, hysteresis water at rel 1e-5; the wet diameter at rel 3e-3, since WRF forms it at the opening phase-state pass and the totals are those after ASTEM_non_volatiles), dr_astem against WRF's daer/conv1a on every section whose rates the eqatmchem_scm tests assert, and dr_mix and dn_mix on every level, section and component against the real64 vertmx kernel replayed at the test's state with WRF's K, density and geometry of the same call (data/eqwefic/chem170_full/replay_particle_vertmx.py), at the gases' vertmx bounds.",
+    "description": "EqAtmChem-SCM with MOSAIC's aerosol as state (2026-12-02): couplings/eqatmchem_scm.esm -- the chem_opt = 170 CBM-Z + MOSAIC column on a prescribed meteorological column, mounted and wired exactly as there (the same mounts by reference, its EqAtmChemScm model by reference, its coupling imports and lib/eqatmchem_scm_met.esm) -- plus the model Aerosol, which holds the component mixing ratios r[lev, bin, comp] and the number mixing ratios n[lev, bin] of the eight sections as states and forms every aerosol input of MOSAIC from them. In couplings/eqatmchem_scm.esm those inputs are parameters held at WRF's values from two different moments of one step (the gas-particle column's at ASTEM's first semi-volatile sub-step, the aerosol-chemistry column's after ASTEM), so the condensing gases there are taken up by particles that never change.\n\nTHE STATE AND ITS TENDENCIES. D(r) = Aerosol.dr_dt = dr_astem + dr_secmove + dr_coag + dr_nuc + dr_mix + dr_emis and D(n) = Aerosol.dn_dt = dn_secmove + dn_coag + dn_nuc + dn_mix + dn_emis. dr_astem is ASTEM's condensation into each section, Rates.daer, mapped from the condensing gas to the component it becomes (H2SO4 -> SO4, HNO3 -> NO3, HCl -> Cl, NH3 -> NH4) and divided by conv1a, the nmol/m3 of one mol/mol -- the same rates, divided by the same conv1a, that Join turns into the gases' exchange (aerosol_<gas>_astem = dgas/conv1a factgas conv, with dgas = -sum over sections of daer, Rates.balance), so the moles the gases lose are the moles the sections gain. dr_coag, dr_nuc, dn_coag and dn_nuc are the aerosol-chemistry column's coagulation and nucleation (its increment over dt_nuc); nucleation's gas uptake is Join.aerosol_<gas>_nuc. dr_mix and dn_mix are VERTICAL MIXING (2026-12-02): dry_dep_driver.F mixes every chem species through vertmx, aerosol species included (chem_opt = 170 takes the CASE DEFAULT branch; only the aqueous-chemistry packages skip the aerosol there, since mixactivate mixes it), with the same ekmfull, dryrho_1d, zzfull and zz as the gases, and with each species' ddvel as the flux through the ground. So a second mount of components/gaschem/chem_transport/chem_vertical_mixing.esm, ParticleMix, mixes the 88 particle quantities on its species axis mixed_particle (the ten components and the number of each of the eight sections, packed by Aerosol.mixing_ratio), its K, density and face heights from the same sources as the gases' VertMix (EqAtmChemScm.exch_h, ChemMet.rho, Geo.z_w). Its lower boundary is the aerosol dry deposition: mosaic_drydep_driver assigns each section's velocity (DryDeposition.vdep, the mass-moment velocity) to every quantity of the section, number included, and dry_dep_driver caps it at 0.5 m/s (Aerosol.vdep_max) before vertmx. That flux replaces the aerosol-chemistry column's separate deposition sink (AerChem's dr_dep and dn_dep, v_d X / dz1, which is the same flux with the mixing off): AerChem's per-process parts are mapped here, not its sum dr_dt, so deposition is counted once, as the gases' Wesely flux is (couplings/cbmz_column.esm). The top layer's mixing is discarded, as dry_dep_driver discards it for every species. WRF also mixes the hysteresis water and the aerosol water of each section, and the SOA species chem_opt = 170 carries per section (aro1_a01 ... lim2_a08, with a zero ddvel); here the hysteresis water is held, the water is formed from the state, and the SOA species are not states, so none of them is mixed. Nor is dry_dep_driver's floor max(epsilc, chem) on the mixed field (the gases' mixing omits it too). dr_emis and dn_emis are the PARTICLE EMISSIONS (2026-12-07): emissions_driver's MOSAIC half (mosaic_addemiss) adds aem_<x> (dtstep/dz8w) alt of each section's SO4, NO3, OC, BC, OIN and number to chem in the emission layer (kemit = 1) as the first process of the chemistry step, before dry_dep_driver mixes it; EmissionsColumn already forms those tendencies (dso4_dt ... dnum_dt, ug or particles per kg of air per second, layer 1 only), and Aerosol takes them to mol/mol and 1/mol with mapaer_tofrom_host's factors (factaernum 1.0e6 mw_<x>_aer for mass, factaernum for number). They are owned by EmissionsColumn, so a schedule runs them with the gases' emissions. Before this the emitted particles were computed and never reached the state. dr_secmove and dn_secmove are section moving's transfer between sections (SecMove.dq_dt and dnum_dt, the dt -> 0 limit of MOSAIC's remap) driven by ASTEM's growth at the state (Join.dvdt, from the same Rates.daer): they belong with ASTEM's rates, so a schedule that integrates ASTEM integrates growth and transfer simultaneously (EarthSciIntegrator D168, the user's decision of 2026-12-02). MOSAIC instead remaps once after ASTEM by the growth of the whole step; the difference is splitting error, which shrinks with the step (a schedule feature for the sequential form is EarthSciIntegrator#111). Section moving's transfer of the hysteresis water (its eleventh quantity) is not applied, since the hysteresis water is held (below), and its transfer of the water (the twelfth) is not needed, since the water is formed from the state.\n\nWHAT IS FORMED FROM THE STATE, as map_mosaic_species (imap = 0) and calc_dry_n_wet_aerosol_props form it: the totals aer(:, jtotal) = r conv1a (Aerosol.aer_t -> GasParticle.aer_t), num_a = n cairclm, water_a_hyst = hysw conv2a, and the wet diameter dp_wet = (1.90985 (vol_dry + 1e-3 water)/num)^0.3333333 from the phase state's dry volume and water at the state; r and n go to the aerosol-chemistry column as they are, and its water is the phase state's water mapped back (water_a conv2b), as ASTEM leaves it. The hysteresis water hysw stays a parameter (ASTEM's end-of-call reset is a projection).\n\nWHAT STAYS GIVEN. The bin water activity GasParticle.ah2o_a (Kelvin) and MESA's solid GasParticle.elec_s_mesa are the unknowns of couplings/mosaic_kelvin_equilibrium.esm and couplings/mosaic_mesa_equilibrium.esm, given here as there; a run that solves them mounts those models' unknowns onto these two inputs (Aerosol.elec_s_insol carries the insoluble CaSO4 and CaCO3 MESA's solid holds beside its fifteen salts). The aerosol-chemistry column's carried dry diagnostics (mass_in, vol_in, rho_in) stay given.\n\nTESTS: at ASTEM's capture of couplings/eqatmchem_scm.esm's tests (steps 364 and 1026), with the state set to the gas-particle column's inputs there (r = aer_t/conv1a, n = num/cairclm, hysw = water_a_hyst/conv2a, cairclm from the MOSAIC dump); tools/fill_eqatmchem_scm_aerosol_tests.py writes them. Asserted: the inputs formed from the state against the ones WRF handed ASTEM (totals, number, hysteresis water at rel 1e-5; the wet diameter at rel 3e-3, since WRF forms it at the opening phase-state pass and the totals are those after ASTEM_non_volatiles), dr_astem against WRF's daer/conv1a on every section whose rates the eqatmchem_scm tests assert, and dr_mix and dn_mix on every level, section and component against the real64 vertmx kernel replayed at the test's state with WRF's K, density and geometry of the same call (data/eqwefic/chem170_full/replay_particle_vertmx.py), at the gases' vertmx bounds.",
     "tags": [
       "wrf-chem",
       "chem_opt-170",
@@ -747,7 +747,7 @@
             "bin",
             "comp"
           ],
-          "description": "Tendency of each section's component mixing ratios from every MOSAIC process that is a rate and from vertical mixing: ASTEM's condensation (dr_astem), section moving driven by it (dr_secmove), the aerosol-chemistry column's coagulation and nucleation (dr_coag, dr_nuc), and vertmx with aerosol dry deposition as its lower boundary (dr_mix)."
+          "description": "Tendency of each section's component mixing ratios from every MOSAIC process that is a rate and from vertical mixing: ASTEM's condensation (dr_astem), section moving driven by it (dr_secmove), the aerosol-chemistry column's coagulation and nucleation (dr_coag, dr_nuc), and vertmx with aerosol dry deposition as its lower boundary (dr_mix), and the particle emissions (dr_emis)."
         },
         "dn_dt": {
           "type": "unknown",
@@ -756,7 +756,7 @@
             "lev",
             "bin"
           ],
-          "description": "Tendency of each section's number mixing ratio: section moving driven by ASTEM's growth (dn_secmove; ASTEM's condensation itself moves no number), the aerosol-chemistry column's coagulation and nucleation (dn_coag, dn_nuc), and vertmx with aerosol dry deposition as its lower boundary (dn_mix)."
+          "description": "Tendency of each section's number mixing ratio: section moving driven by ASTEM's growth (dn_secmove; ASTEM's condensation itself moves no number), the aerosol-chemistry column's coagulation and nucleation (dn_coag, dn_nuc), and vertmx with aerosol dry deposition as its lower boundary (dn_mix), and the particle emissions (dn_emis)."
         },
         "dr_astem": {
           "type": "unknown",
@@ -822,6 +822,87 @@
             "bin"
           ],
           "description": "Vertical mixing of each section's number mixing ratio, with its dry-deposition flux as the lower boundary, as dr_mix; zero in the top layer."
+        },
+        "e_so4": {
+          "type": "parameter",
+          "units": "ug/(kg*s)",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "description": "Coupling target: EmissionsColumn.dso4_dt, emissions_driver's SO4 mass tendency of each section (mosaic_addemiss: aem_so4 (dtstep/dz8w) alt in the emission layer, zero above), ug per kg of air per second."
+        },
+        "e_no3": {
+          "type": "parameter",
+          "units": "ug/(kg*s)",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "description": "Coupling target: EmissionsColumn.dno3_dt, emissions_driver's NO3 mass tendency of each section (mosaic_addemiss: aem_no3 (dtstep/dz8w) alt in the emission layer, zero above), ug per kg of air per second."
+        },
+        "e_oc": {
+          "type": "parameter",
+          "units": "ug/(kg*s)",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "description": "Coupling target: EmissionsColumn.doc_dt, emissions_driver's OC mass tendency of each section (mosaic_addemiss: aem_oc (dtstep/dz8w) alt in the emission layer, zero above), ug per kg of air per second."
+        },
+        "e_bc": {
+          "type": "parameter",
+          "units": "ug/(kg*s)",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "description": "Coupling target: EmissionsColumn.dbc_dt, emissions_driver's BC mass tendency of each section (mosaic_addemiss: aem_bc (dtstep/dz8w) alt in the emission layer, zero above), ug per kg of air per second."
+        },
+        "e_oin": {
+          "type": "parameter",
+          "units": "ug/(kg*s)",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "description": "Coupling target: EmissionsColumn.doin_dt, emissions_driver's OIN mass tendency of each section (mosaic_addemiss: aem_oin (dtstep/dz8w) alt in the emission layer, zero above), ug per kg of air per second."
+        },
+        "e_num": {
+          "type": "parameter",
+          "units": "1/(kg*s)",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "description": "Coupling target: EmissionsColumn.dnum_dt, emissions_driver's particle number tendency of each section (aem_num (dtstep/dz8w) alt in the emission layer, zero above), particles per kg of air per second."
+        },
+        "mw_aer": {
+          "type": "parameter",
+          "units": "g/mol",
+          "shape": [
+            "comp"
+          ],
+          "description": "Coupling target: AerChem.mw, MOSAIC's component molar masses mw_<x>_aer in MOSAIC's component order, the mw of mapaer_tofrom_host's factaer<x> = factaernum 1.0e6 mw_<x>_aer (module_mosaic_driver.F :815-828)."
+        },
+        "dr_emis": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "lev",
+            "bin",
+            "comp"
+          ],
+          "description": "Particle EMISSIONS into each section's components (emissions_driver -> mosaic_addemiss, which adds aem_<x> (dtstep/dz8w) alt to chem in the emission layer before dry_dep_driver mixes it): EmissionsColumn's mass tendency of SO4, NO3, OC, BC and OIN (ug per kg of air per second) in mol/mol per second, divided by factaer<x> = factaernum ug_per_g mw_aer as mapaer_tofrom_host divides chem to form rsub. mosaic_addemiss also adds aem_cl, aem_msa, aem_co3, aem_nh4, aem_na and aem_ca, which the anthropogenic scheme sets to zero (no sea-salt or dust scheme is active: seas_opt = dust_opt = 0), so those components get none."
+        },
+        "dn_emis": {
+          "type": "unknown",
+          "units": "1/(mol*s)",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "description": "Particle number EMISSIONS into each section: EmissionsColumn.dnum_dt (particles per kg of air per second) per mol of air, divided by factaernum as mapaer_tofrom_host divides num_aNN."
         },
         "conform_a": {
           "type": "parameter",
@@ -2483,6 +2564,172 @@
           }
         },
         {
+          "lhs": "dr_emis",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b",
+              "c"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "c": {
+                "from": "comp"
+              }
+            },
+            "expr": {
+              "op": "/",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "makearray",
+                      "args": [],
+                      "regions": [
+                        [
+                          [
+                            1,
+                            1
+                          ]
+                        ],
+                        [
+                          [
+                            2,
+                            2
+                          ]
+                        ],
+                        [
+                          [
+                            3,
+                            7
+                          ]
+                        ],
+                        [
+                          [
+                            8,
+                            8
+                          ]
+                        ],
+                        [
+                          [
+                            9,
+                            9
+                          ]
+                        ],
+                        [
+                          [
+                            10,
+                            10
+                          ]
+                        ]
+                      ],
+                      "values": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "e_so4",
+                            "k",
+                            "b"
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "e_no3",
+                            "k",
+                            "b"
+                          ]
+                        },
+                        0.0,
+                        {
+                          "op": "index",
+                          "args": [
+                            "e_oin",
+                            "k",
+                            "b"
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "e_oc",
+                            "k",
+                            "b"
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "e_bc",
+                            "k",
+                            "b"
+                          ]
+                        }
+                      ]
+                    },
+                    "c"
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    "hp.factaernum",
+                    "hp.ug_per_g",
+                    {
+                      "op": "index",
+                      "args": [
+                        "mw_aer",
+                        "c"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "dn_emis",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              }
+            },
+            "expr": {
+              "op": "/",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "e_num",
+                    "k",
+                    "b"
+                  ]
+                },
+                "hp.factaernum"
+              ]
+            }
+          }
+        },
+        {
           "lhs": "dr_dt",
           "rhs": {
             "op": "+",
@@ -2491,7 +2738,8 @@
               "dr_secmove",
               "dr_coag",
               "dr_nuc",
-              "dr_mix"
+              "dr_mix",
+              "dr_emis"
             ]
           }
         },
@@ -2503,7 +2751,8 @@
               "dn_secmove",
               "dn_coag",
               "dn_nuc",
-              "dn_mix"
+              "dn_mix",
+              "dn_emis"
             ]
           }
         },
@@ -3217,7 +3466,7 @@
       "tests": [
         {
           "id": "eqatmchem_scm_aerosol_step364",
-          "description": "couplings/eqatmchem_scm.esm test eqatmchem_scm_step364 with MOSAIC's aerosol as state, at ASTEM's capture: the state is the gas-particle column's inputs there turned back into what they are formed from (tools/fill_eqatmchem_scm_aerosol_tests.py; cairclm from dumps/chem170_full_mosaic call 364). Asserted: the totals, number and hysteresis water formed from the state against the ones WRF handed ASTEM (rel 1e-5); the wet diameter (rel 3e-3: WRF's is formed at ASTEM's opening phase-state pass); and ASTEM's component tendency dr_astem against WRF's daer/conv1a on the 1636 section rates the eqatmchem_scm test asserts (rel 0.006, set by the wet diameter's difference; measured worst 5.6e-3 at step 364, 1.5e-3 at 1026); and vertical mixing of every component and section number (5192 values of dr_mix and dn_mix) against the real64 vertmx kernel replayed at this state with WRF's K, density and geometry of the same call and this document's deposition velocity as the lower boundary (replay_mosaic/rom_particles_364.json), absolute bounds of 1e-5 of each layer's gross vertmx terms plus the replay's resolution, its last Richardson correction and the real32 density rounding, as the gases'. Real64 meteorology recomputed from real32 WRF, as in eqatmchem_scm.",
+          "description": "couplings/eqatmchem_scm.esm test eqatmchem_scm_step364 with MOSAIC's aerosol as state, at ASTEM's capture: the state is the gas-particle column's inputs there turned back into what they are formed from (tools/fill_eqatmchem_scm_aerosol_tests.py; cairclm from dumps/chem170_full_mosaic call 364). Asserted: the totals, number and hysteresis water formed from the state against the ones WRF handed ASTEM (rel 1e-5); the wet diameter (rel 3e-3: WRF's is formed at ASTEM's opening phase-state pass); and ASTEM's component tendency dr_astem against WRF's daer/conv1a on the 1636 section rates the eqatmchem_scm test asserts (rel 0.006, set by the wet diameter's difference; measured worst 5.6e-3 at step 364, 1.5e-3 at 1026); and vertical mixing of every component and section number (5192 values of dr_mix and dn_mix) against the real64 vertmx kernel replayed at this state with WRF's K, density and geometry of the same call and this document's deposition velocity as the lower boundary (replay_mosaic/rom_particles_364.json), absolute bounds of 1e-5 of each layer's gross vertmx terms plus the replay's resolution, its last Richardson correction and the real32 density rounding, as the gases'; and the particle emissions (176 values of dr_emis and dn_emis on the emission layer and the layer above) against WRF's increment over mosaic_addemiss (dumps/chem170_full_mosaic emissions call 364, chem_out - chem_in over dt) in rsub's units, at rel 1e-5 or two real32 ulps of chem. Real64 meteorology recomputed from real32 WRF, as in eqatmchem_scm.",
           "time_span": {
             "start": 0,
             "end": 0
@@ -192415,12 +192664,2460 @@
                 "lev": 59,
                 "bin": 8
               }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 3.4931778740124113e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.9953507599003893e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.733827793728709e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.625490014102292e-21
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.7747334695110722e-12,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.596892147100795e-18
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 5.687448729077975e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4387568588403178e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 7.022823644181093e-13,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.7984460735503974e-18
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 31699.278105600006,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.24717654287815094
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.6198834055093084e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.9953507599003893e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.0503703921103037e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.625490014102292e-21
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.3310514509677889e-12,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.19378429420159e-18
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 4.265582949916522e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.8775137176806357e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 5.267126725365718e-13,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.596892147100795e-18
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 2971.8034602666667,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.061794135719537735
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.426370980719722e-14,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.9953507599003893e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.1163133330029158e-14,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.250980028204584e-21
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 7.246830881635348e-12,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.877513717680636e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.322377895116806e-14,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1510054870722543e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.8676544867455963e-12,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.19378429420159e-18
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 2022.4795005333337,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.007724266964942217
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.328765280337583e-14,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.990701519800779e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.822552587583771e-14,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4501960056409168e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.183155886133512e-11,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.755027435361272e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 3.791630567709605e-14,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.3020109741445085e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 4.6818872253100085e-12,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.877513717680636e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 412.75101700000005,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0019310667412355542
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 5.8219132008439575e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4976753799501946e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 4.556381468959428e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.625490014102292e-21
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.95788971533378e-12,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 9.479076419274013e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.755027435361271e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.1704718063275021e-12,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.19378429420159e-18
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 12.898499454166668,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.00012069167132722214
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 8.732869801265936e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.488376899750973e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 6.834570755761681e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 9.06372503525573e-22
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 4.43683816989263e-12,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.877513717680636e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.421862901647886e-14,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.755027435361271e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.7557077094912532e-12,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.19378429420159e-18
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 2.418464876041667,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.5086458915902767e-05
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 4.141362384178275e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.7441884498754866e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 3.347544844486937e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 4.531862517627865e-22
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 3.251950020591418e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4387568588403178e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.2486869307855765e-13,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 8.992230367751987e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.05538474580078125,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 4.714518411219615e-07
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 9.663188256886611e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.7441884498754866e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 7.810936553510597e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4501960056409168e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 7.587873789668084e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.8775137176806357e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 5.246939169242979e-13,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.7984460735503974e-18
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.016153884191894532,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1786296028049037e-07
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.9953507599003893e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.625490014102292e-21
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.596892147100795e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4387568588403178e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.7984460735503974e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.24717654287815094
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.9953507599003893e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.625490014102292e-21
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.19378429420159e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.8775137176806357e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.596892147100795e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.061794135719537735
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.9953507599003893e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.625490014102292e-21
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.877513717680636e-17
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.755027435361271e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.19378429420159e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.007724266964942217
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.990701519800779e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.250980028204584e-21
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.755027435361272e-17
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.3020109741445085e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0019310667412355542
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4976753799501946e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.625490014102292e-21
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.755027435361271e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.19378429420159e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.00012069167132722214
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.488376899750973e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 6.915073421673378e-27
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.877513717680636e-17
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.755027435361271e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.19378429420159e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.5086458915902767e-05
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.8720942249377433e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.0804802221364653e-28
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4387568588403178e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 8.992230367751987e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 4.714518411219615e-07
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.7441884498754866e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4501960056409168e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.8775137176806357e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.7984460735503974e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1786296028049037e-07
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8
+              }
             }
           ]
         },
         {
           "id": "eqatmchem_scm_aerosol_step1026",
-          "description": "couplings/eqatmchem_scm.esm test eqatmchem_scm_step1026 with MOSAIC's aerosol as state, at ASTEM's capture: the state is the gas-particle column's inputs there turned back into what they are formed from (tools/fill_eqatmchem_scm_aerosol_tests.py; cairclm from dumps/chem170_full_mosaic call 1026). Asserted: the totals, number and hysteresis water formed from the state against the ones WRF handed ASTEM (rel 1e-5); the wet diameter (rel 3e-3: WRF's is formed at ASTEM's opening phase-state pass); and ASTEM's component tendency dr_astem against WRF's daer/conv1a on the 1572 section rates the eqatmchem_scm test asserts (rel 0.006, set by the wet diameter's difference; measured worst 5.6e-3 at step 364, 1.5e-3 at 1026); and vertical mixing of every component and section number (5192 values of dr_mix and dn_mix) against the real64 vertmx kernel replayed at this state with WRF's K, density and geometry of the same call and this document's deposition velocity as the lower boundary (replay_mosaic/rom_particles_1026.json), absolute bounds of 1e-5 of each layer's gross vertmx terms plus the replay's resolution, its last Richardson correction and the real32 density rounding, as the gases'. Real64 meteorology recomputed from real32 WRF, as in eqatmchem_scm.",
+          "description": "couplings/eqatmchem_scm.esm test eqatmchem_scm_step1026 with MOSAIC's aerosol as state, at ASTEM's capture: the state is the gas-particle column's inputs there turned back into what they are formed from (tools/fill_eqatmchem_scm_aerosol_tests.py; cairclm from dumps/chem170_full_mosaic call 1026). Asserted: the totals, number and hysteresis water formed from the state against the ones WRF handed ASTEM (rel 1e-5); the wet diameter (rel 3e-3: WRF's is formed at ASTEM's opening phase-state pass); and ASTEM's component tendency dr_astem against WRF's daer/conv1a on the 1572 section rates the eqatmchem_scm test asserts (rel 0.006, set by the wet diameter's difference; measured worst 5.6e-3 at step 364, 1.5e-3 at 1026); and vertical mixing of every component and section number (5192 values of dr_mix and dn_mix) against the real64 vertmx kernel replayed at this state with WRF's K, density and geometry of the same call and this document's deposition velocity as the lower boundary (replay_mosaic/rom_particles_1026.json), absolute bounds of 1e-5 of each layer's gross vertmx terms plus the replay's resolution, its last Richardson correction and the real32 density rounding, as the gases'; and the particle emissions (176 values of dr_emis and dn_emis on the emission layer and the layer above) against WRF's increment over mosaic_addemiss (dumps/chem170_full_mosaic emissions call 1026, chem_out - chem_in over dt) in rsub's units, at rel 1e-5 or two real32 ulps of chem. Real64 meteorology recomputed from real32 WRF, as in eqatmchem_scm.",
           "time_span": {
             "start": 0,
             "end": 0
@@ -384558,6 +387255,2454 @@
                 "lev": 59,
                 "bin": 8
               }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.7010596078302593e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4976753799501946e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.3312798637467061e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.800784022563667e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 8.642252311110497e-13,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.19378429420159e-18
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.7695636461178464e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.8775137176806357e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 3.419852937261264e-13,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.596892147100795e-18
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 15436.298094933334,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.24717654287815094
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.2760193571679705e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1981403039601557e-18
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 9.984308938914295e-16,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 4.640627218050934e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 6.481671248873076e-13,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.077190719048182e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.755027435361271e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.56487171848615e-13,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.19378429420159e-18
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 1447.0950144,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.24717654287815094
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 6.945918514875134e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.9953507599003893e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 5.436030439713783e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1601568045127334e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 3.5289250890413925e-12,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.755027435361272e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.1309088722864786e-14,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1510054870722543e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.39643575300773e-12,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 984.8671728000002,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.015448533929884434
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.1340097850474694e-14,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.990701519800779e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 8.875199091644708e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 4.640627218050934e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 5.761530315876007e-12,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1510054870722543e-16
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.8463738457361857e-14,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 4.604021948289017e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.279882774750392e-12,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.755027435361272e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 200.99314293333336,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.007724266964942217
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.8350993463837653e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.9953507599003893e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.218799772911177e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1601568045127334e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.4403825789690018e-12,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.877513717680636e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 4.615934614340464e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1510054870722543e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 5.69970693687598e-13,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 6.2810357166666675,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.00012069167132722214
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 4.252574135810556e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4976753799501946e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 3.3281706554481654e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.9003920112818336e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.160581062237422e-12,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.755027435361272e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 6.923930696646373e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1510054870722543e-19
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 8.549596374233565e-13,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 1.177694196875,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.0172917831805535e-05
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.016694677693111e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.7441884498754866e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.6301217390433117e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.9003920112818336e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.5835676540931066e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.8775137176806357e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 1.0950198036928972e-13,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.7984460735503974e-18
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.026970344433593755,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 9.42903682243923e-07
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 4.705620914617259e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.488376899750973e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 3.803625321860053e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 9.06372503525573e-22
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.19378429420159e-18
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 3.695015172163645e-15,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.755027435361271e-20
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 2.555052203436693e-13,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.596892147100795e-18
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.007866350459798178,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1786296028049037e-07
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4976753799501946e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4501960056409168e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.19378429420159e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4387568588403178e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.7984460735503974e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.24717654287815094
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1981403039601557e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.320313609025467e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.755027435361271e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.19378429420159e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.24717654287815094
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.9953507599003893e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.800784022563667e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.877513717680636e-17
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1510054870722543e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.015448533929884434
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.990701519800779e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 4.640627218050934e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1510054870722543e-16
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 4.604021948289017e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.877513717680636e-17
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0038621334824711084
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.9953507599003893e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.9003920112818336e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.877513717680636e-17
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1510054870722543e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.19378429420159e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.00012069167132722214
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4976753799501946e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.9003920112818336e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.877513717680636e-17
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1510054870722543e-19
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.0172917831805535e-05
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.7441884498754866e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.9003920112818336e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.438756858840318e-17
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 2.8775137176806357e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.7984460735503974e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 9.42903682243923e-07
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.488376899750973e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 1
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.4501960056409168e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 2
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 3
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 4
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 5
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 6
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 7
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 7.19378429420159e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 8
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 5.755027435361271e-20
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 9
+              }
+            },
+            {
+              "variable": "Aerosol.dr_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 3.596892147100795e-18
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8,
+                "comp": 10
+              }
+            },
+            {
+              "variable": "Aerosol.dn_emis",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-05,
+                "abs": 1.1786296028049037e-07
+              },
+              "coords": {
+                "lev": 2,
+                "bin": 8
+              }
             }
           ]
         },
@@ -507096,6 +512241,55 @@
       "to": "Aerosol.dC_mix",
       "transform": "param_to_var",
       "description": "vertmx's tendency of the packed particle quantities"
+    },
+    {
+      "type": "variable_map",
+      "from": "EmissionsColumn.dso4_dt",
+      "to": "Aerosol.e_so4",
+      "transform": "param_to_var",
+      "description": "the particle emissions: each section's SO4 mass tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "EmissionsColumn.dno3_dt",
+      "to": "Aerosol.e_no3",
+      "transform": "param_to_var",
+      "description": "the particle emissions: each section's NO3 mass tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "EmissionsColumn.doc_dt",
+      "to": "Aerosol.e_oc",
+      "transform": "param_to_var",
+      "description": "the particle emissions: each section's OC mass tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "EmissionsColumn.dbc_dt",
+      "to": "Aerosol.e_bc",
+      "transform": "param_to_var",
+      "description": "the particle emissions: each section's BC mass tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "EmissionsColumn.doin_dt",
+      "to": "Aerosol.e_oin",
+      "transform": "param_to_var",
+      "description": "the particle emissions: each section's OIN mass tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "EmissionsColumn.dnum_dt",
+      "to": "Aerosol.e_num",
+      "transform": "param_to_var",
+      "description": "the particle emissions: each section's number tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "AerChem.mw",
+      "to": "Aerosol.mw_aer",
+      "transform": "param_to_var",
+      "description": "the component molar masses that take the emitted mass to mixing ratios"
     },
     {
       "type": "variable_map",
