@@ -116,9 +116,9 @@ def build(step, what, calls_by, cz_states):
     dgas, daer = {}, {}
     for a in asr_m:
         c = a.get("coords", {})
-        if a["variable"] == "Rates.dgas":
+        if a["variable"] in ("Rates.dgas", "NonVol.dgas"):
             dgas[(c["lev"], c["gas"])] = (a["expected"], a.get("tolerance", {}).get("abs", 0.0))
-        elif a["variable"] == "Rates.daer":
+        elif a["variable"] in ("Rates.daer", "NonVol.daer"):
             daer[(c["lev"], c["bin"], c["gas"])] = (a["expected"], a.get("tolerance", {}).get("abs", 0.0))
     clean = sorted({k for (k, g) in dgas})
     nsec = len({(k, b) for (k, b, g) in daer})

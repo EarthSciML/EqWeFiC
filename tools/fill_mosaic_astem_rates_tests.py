@@ -146,7 +146,9 @@ def a(var, val, tol, b=None):
         if var.startswith(p):
             coords['gas'] = GAX[var[len(p):]]
             var = p[:-1]
-    d = {'variable': f'{MODEL}.{var}', 'time': 0.0, 'expected': float(val), 'tolerance': tol}
+    # H2SO4 and MSA condense in ASTEM's non-volatile stage (NonVol, astem_non_volatiles.esm)
+    owner = 'NonVol' if var in ('daer', 'dgas') and coords.get('gas') in (1, 5) else MODEL
+    d = {'variable': f'{owner}.{var}', 'time': 0.0, 'expected': float(val), 'tolerance': tol}
     d['coords'] = coords
     return d
 
