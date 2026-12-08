@@ -32,16 +32,29 @@ INTEGRATOR_REV := bc295750ce4da616ffa096c6b8998976eb563964
 ESD_REV := 725491f34f2b7f79a90123bb5a83a542439f7a96
 WRF_REV := 06d4240ae989cc3e50af412bb472df3d9048783c
 
-# The XLA build (make run-xla). These are commits on branches that are not yet
-# on main, branch xla-storm-perf of the ctessum-claude forks: EarthSciAST (the
-# XLA right-hand side and `esm run --compiler`; the fork is still named
-# EarthSciSerialization) and EarthSciIntegrator (the compiler choice at load
-# time).
+# The XLA build (make run-xla). These are commits on branches of the
+# ctessum-claude forks that are not yet on main: EarthSciAST xla-host-copy (the
+# XLA right-hand side, `esm run --compiler` and the XLA performance work,
+# EarthSciML/EarthSciAST #905, #906 and their follow-up; the fork is still
+# named EarthSciSerialization), EarthSciIntegrator xla-storm-combined (the
+# compiler choice at load time, the evaluation profile and the whole-block
+# layout copies of EarthSciML/EarthSciIntegrator #201, plus the linearized
+# acoustic step of D199), and EarthSciDiscretizations sedimentation-step-scan
+# (main plus the O(N) WSM6 fall distance, EarthSciML/EarthSciDiscretizations
+# #88; the fork is named EarthSciDiscretizations.jl). The XLA plan uses its
+# own discretization checkout, so the tape run above keeps the original pin.
 AST_XLA_URL := https://github.com/ctessum-claude/EarthSciSerialization.git
-AST_XLA_REV := 856e54b7b758a161e63ad855ea0fafdeeb881be6
+AST_XLA_REV := 04833b86b308eeddba8b7f4734667a771ed1d664
 DIFF_XLA_REV := 13213129fe5f0feab8c58b3b60d8e00520203278
 INTEGRATOR_XLA_URL := https://github.com/ctessum-claude/EarthSciIntegrator.git
-INTEGRATOR_XLA_REV := f62f6772b7fb24bf858a1fbdcb2f82b31f05a359
+INTEGRATOR_XLA_REV := fc3b6085c10d3ca7d86f3f882bee989e9ee73ede
+ESD_XLA_URL := https://github.com/ctessum-claude/EarthSciDiscretizations.jl.git
+ESD_XLA_REV := 2ecea9e3891a4a46c842dfbee5aecf1f89cdf6aa
+ESD_XLA_ROOT := $(SRC_XLA)/EarthSciDiscretizations
+# The XLA run takes WRF's linearized vertically implicit acoustic step
+# (EarthSciIntegrator D199): one linear solve per substep, as advance_w does,
+# instead of Newton iterations to convergence.
+CONFIG_XLA := $(CASE)/couplings/$(MODEL).xla.run.json
 
 .PHONY: run plan inputs build reference compare build-xla plan-xla run-xla compare-xla clean
 run: $(BUILD)/run.done
@@ -76,6 +89,8 @@ $(SRC_XLA)/EarthSciASTDiff/.pin-$(DIFF_XLA_REV):
 	./fetch.sh https://github.com/EarthSciML/EarthSciASTDiff.git $(DIFF_XLA_REV) $(SRC_XLA)/EarthSciASTDiff
 $(SRC_XLA)/EarthSciIntegrator/.pin-$(INTEGRATOR_XLA_REV):
 	./fetch.sh $(INTEGRATOR_XLA_URL) $(INTEGRATOR_XLA_REV) $(SRC_XLA)/EarthSciIntegrator
+$(ESD_XLA_ROOT)/.pin-$(ESD_XLA_REV):
+	./fetch.sh $(ESD_XLA_URL) $(ESD_XLA_REV) $(ESD_XLA_ROOT)
 
 $(ESM): build-cli.sh cli-cargo-lock.patch $(addprefix $(SRC)/,EarthSciAST/.pin-$(AST_REV) EarthSciASTDiff/.pin-$(DIFF_REV) EarthSciIntegrator/.pin-$(INTEGRATOR_REV))
 	CARGO_BUILD_JOBS=$(JOBS) ./build-cli.sh $(BUILD)
@@ -131,8 +146,14 @@ $(BUILD)/run.done: $(BUILD)/plan.done
 # by the XLA build's own planner. The plan names out.zarr as its output, so the
 # run replaces the tape run's output (and its marker) and moves the result to
 # out-xla.zarr.
-$(BUILD)/plan-xla.done: $(BUILD)/inputs.done $(ESM_XLA) $(ESD_ROOT)/.pin-$(ESD_REV)
-	$(ESM_XLA) plan $(CONFIG) --out $(BUILD)/plan-xla
+$(CONFIG_XLA): $(BUILD)/inputs.done
+	$(PY) -c 'import json, sys; c = json.load(open(sys.argv[1])); \
+	    [n["split_explicit"]["fast_alg"]["forward_backward"].update(implicit_solve="linearized") \
+	     for n in c["schedule"]["sequence"] if "split_explicit" in n]; \
+	    json.dump(c, open(sys.argv[2], "w"), indent=2)' $(CONFIG) $@
+
+$(BUILD)/plan-xla.done: $(CONFIG_XLA) $(ESM_XLA) $(ESD_XLA_ROOT)/.pin-$(ESD_XLA_REV)
+	ESD_ROOT=$(ESD_XLA_ROOT) $(ESM_XLA) plan $(CONFIG_XLA) --out $(BUILD)/plan-xla
 	touch $@
 
 $(BUILD)/run-xla.done: $(BUILD)/plan-xla.done

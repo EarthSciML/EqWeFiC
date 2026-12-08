@@ -55,7 +55,15 @@ The CLI prints plan loading and integration times separately. The shell timings 
 
 ## XLA compiler
 
-`make run-xla` runs the same plan with every operator's right-hand side compiled by XLA (`esm run --compiler xla`) instead of EarthSciAST's native tape. It uses a second CLI built in `.build/target-xla` from branches that are not yet on main: `xla-storm-perf` of the ctessum-claude forks of EarthSciAST and EarthSciIntegrator, pinned in the Makefile. The build downloads the prebuilt XLA CPU library (xla_extension 0.10.0, checksum-verified by EarthSciAST's `scripts/fetch-xla-extension.sh`) and generates its bindings with bindgen, so it also needs curl and libclang. On Ubuntu, install them with `sudo apt-get install curl libclang-dev`. If bindgen cannot find `stdbool.h`, export `BINDGEN_EXTRA_CLANG_ARGS="-I$(gcc -print-file-name=include)"`.
+`make run-xla` runs the same case with every operator's right-hand side compiled by XLA (`esm run --compiler xla`) instead of EarthSciAST's native tape. It uses a second CLI built in `.build/target-xla` from branches of the ctessum-claude forks that are not yet on main, pinned in the Makefile:
+
+- **EarthSciAST:** the XLA right-hand side, `esm run --compiler` and the XLA performance work.
+- **EarthSciIntegrator:** the compiler choice at load time, whole-block copies between the state layouts, and WRF's linearized vertically implicit acoustic step.
+- **EarthSciDiscretizations:** WSM6 sedimentation as an O(N) scan.
+
+The XLA plan uses its own EarthSciDiscretizations checkout, so the tape run keeps the original pin. It also uses its own run config, `couplings/eqweather_wsm6_ideal_split_open.xla.run.json` in the case, which adds `implicit_solve: "linearized"` to the acoustic step. That step does one linear solve per substep, as WRF's `advance_w` does, where the tape run iterates Newton to convergence.
+
+The build downloads the prebuilt XLA CPU library (xla_extension 0.10.0, checksum-verified by EarthSciAST's `scripts/fetch-xla-extension.sh`) and generates its bindings with bindgen, so it also needs curl and libclang. On Ubuntu, install them with `sudo apt-get install curl libclang-dev`. If bindgen cannot find `stdbool.h`, export `BINDGEN_EXTRA_CLANG_ARGS="-I$(gcc -print-file-name=include)"`.
 
 | Command | Result |
 | --- | --- |
@@ -66,15 +74,36 @@ The CLI prints plan loading and integration times separately. The shell timings 
 
 The tape run and the XLA run share the plan's output store, so `make` runs them one at a time. The Makefile sets `XLA_FLAGS=--xla_cpu_multi_thread_eigen=false`, which keeps XLA on one thread like the other runs.
 
-Single-threaded timings, one pinned core each, measured 2026-12-07 on an Intel Xeon Gold 6248 node at load average 5-9:
+Single-threaded timings, one pinned core each, measured 2026-12-07 on an Intel Xeon Gold 6248 node. The first two EarthSciML rows ran at load average 5–9 and the last two at 6–8:
 
 | Run | Load (s) | Integration (s) | Per step (ms) |
 | --- | --- | --- | --- |
 | WRF v4.8.0 (`wrf.exe`, whole run, CPU time) | – | 91 | 152 |
-| EarthSciML, native tape | 15 | 1560 | 2600 |
-| EarthSciML, XLA | 47 | 1220 | 2033 |
+| EarthSciML, native tape (main pins, Newton acoustic step) | 15 | 1560 | 2600 |
+| EarthSciML, XLA, first version | 47 | 1220 | 2033 |
+| EarthSciML, XLA build, native tape | 13 | 848 | 1413 |
+| EarthSciML, XLA build, XLA | 42 | 715 | 1192 |
 
-The XLA run integrates about 22 % faster than the native tape but is still about 13 times slower than WRF. Its final-state statistics agree with the native run's to five significant figures. Against WRF, its field errors are below 1e-5 for the first hour and grow chaotically to between 1e-3 and 3e-2 at two hours. Of the XLA run's 1220 s, 950 s are spent in document evaluations, and 648 s of those are inside XLA. The largest documents are WSM6 sedimentation at 380 ms per step and the acoustic substeps at about 0.7 s per step. The sedimentation step evaluates every layer pair in each column, so it costs O(N²) in the 40 layers where WRF's loop costs O(N).
+The last two rows use the XLA build's pins and its linearized acoustic step, once with the native tape (`esm run --compiler native`) and once with XLA. Those pins brought three changes:
+
+- **Sedimentation:** WSM6 sedimentation now evaluates each column as a scan instead of over every layer pair. It went from 380 to 74 ms per step.
+- **Acoustic step:** the linearized step makes one right-hand-side call per substep instead of three.
+- **Host copies:** the integrator copies whole blocks between its state layouts instead of single elements.
+
+The XLA run is still about 8 times slower than WRF. Of its 715 s, 503 s are spent in document evaluations, and 388 s of those are inside XLA. The largest documents per step are:
+
+| Document | ms per step |
+| --- | --- |
+| Slow dynamics tendencies (`dyn_slow`, three stages) | 134 |
+| Vertical acoustic step (right-hand side, Jacobian and held values) | 226 |
+| Horizontal acoustic step | 145 |
+| WSM6 microphysics (`mp_call`) | 106 |
+| Moist scalars | 108 |
+| WSM6 sedimentation (`mp_fallout`) | 74 |
+
+The remaining 212 s are the integrator's own work outside the documents: linear algebra and layout copies.
+
+**Accuracy:** against WRF, the field errors in the first hour are below 4e-5 for the dynamics fields and below 4e-4 for the hydrometeors. At two hours they have grown chaotically to between 1e-3 and 3e-2, the same as the first XLA version's. The XLA and native-tape runs of the XLA build agree to 1e-5 at one hour and 2e-3 at two.
 
 ## Animation
 
