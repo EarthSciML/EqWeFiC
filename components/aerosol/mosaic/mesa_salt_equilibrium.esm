@@ -171,6 +171,12 @@
           "default": 0.0,
           "description": "The electrolyte activities at this state (mtem_activities.esm `activity`)."
         },
+        "cp_liquid_floor": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1e-06,
+          "description": "eps of the complementarity residual g_cp: the fraction of each species' total below which the residual's liquid floor P(q) = max(0, 1 - q/eps)^2/eps acts on the salts that hold it."
+        },
         "elec_t_sum": {
           "type": "unknown",
           "units": "nmol/m^3",
@@ -427,6 +433,56 @@
             "salt"
           ],
           "description": "The most solid salt s the bin's totals can form: the total of the salt's limiting species divided by the species per formula unit, min over the species i the salt holds of a_t[i] / nu[s, i] (nu from tp.stoich and mp.ion_species, as a_s forms the solid's species; H+ is carried by no species and so limits nothing), clipped at zero. A solid above it would take more of a species than the bin holds, leaving a negative liquid that ions_to_electrolytes clips to zero, where S = 0 and the rate S - 1 = -1 no longer depends on the solid. The upper bound of MESA's solid salts (couplings/mosaic_mesa_equilibrium.esm, EarthSciIntegrator D171); it reads the totals only, not the solid, so it does not move during the solve. The 1e30 stands for a species the salt does not hold and is never the minimum (every salt holds one)."
+        },
+        "q_liquid": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin",
+            "sp"
+          ],
+          "description": "The fraction of each species left in the liquid by mass balance (a_l_state / a_t, before ions_to_electrolytes' clip; negative where the solid takes more than the total), 1 for a species the section does not hold."
+        },
+        "liquid_floor": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin",
+            "sp"
+          ],
+          "description": "P(q_liquid) = max(0, 1 - q/eps)^2 / eps, eps = cp_liquid_floor: zero while the liquid keeps at least eps of the species, rising to 1/eps at q = 0 and beyond it."
+        },
+        "cp_scale": {
+          "type": "unknown",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin",
+            "salt"
+          ],
+          "description": "The amount scale of g_cp's pinned branch: the salt's total electrolyte amount, floored at 1e-3 of the section's largest (as Mesa.salt_scale) and at 1e-30."
+        },
+        "g_cp": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin",
+            "salt"
+          ],
+          "description": "THE COMPLEMENTARITY RESIDUAL paired with the solid E_s for a converged solve (E_s >= 0, g_s <= 0, E_s g_s = 0 within 0 <= E_s <= e_salt_max): S_s - 1 - sum_i nu_si liquid_floor_i on a salt the section exchanges (its liquid holds water; not Na3H(SO4)2, Ca(NO3)2 or CaCl2), else -E_s/cp_scale_s, which pins the salt at no solid. Unlike g and flux it has none of MOSAIC's 1% switch-offs (model_off's frac_l and present tests), is never flat where the solid overdraws an ion (the liquid floor keeps falling), and keeps eps of every species in the liquid, so the liquid never runs dry; S <= 1 holds at every solution where the floor is inactive. MOSAIC's own relaxation (the WRF-Chem-rule solve) uses g and flux."
+        },
+        "cp_pull": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin",
+            "salt"
+          ],
+          "description": "-E_s / cp_scale_s: g_cp's pinned branch, for a section MESA does not decide (GasParticle.mesa_rate_cp)."
         },
         "solid_sum": {
           "type": "unknown",
@@ -2527,6 +2583,419 @@
                       1e+30
                     ]
                   }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "q_liquid",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b",
+              "i"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "i": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": ">",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "a_t",
+                        "k",
+                        "b",
+                        "i"
+                      ]
+                    },
+                    0.0
+                  ]
+                },
+                {
+                  "op": "/",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "a_l_state",
+                        "k",
+                        "b",
+                        "i"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "a_t",
+                        "k",
+                        "b",
+                        "i"
+                      ]
+                    }
+                  ]
+                },
+                1.0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "liquid_floor",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b",
+              "i"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "i": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "/",
+              "args": [
+                {
+                  "op": "^",
+                  "args": [
+                    {
+                      "op": "max",
+                      "args": [
+                        0.0,
+                        {
+                          "op": "-",
+                          "args": [
+                            1.0,
+                            {
+                              "op": "/",
+                              "args": [
+                                {
+                                  "op": "index",
+                                  "args": [
+                                    "q_liquid",
+                                    "k",
+                                    "b",
+                                    "i"
+                                  ]
+                                },
+                                "cp_liquid_floor"
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    2
+                  ]
+                },
+                "cp_liquid_floor"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "cp_scale",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b",
+              "s"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "s": {
+                "from": "salt"
+              }
+            },
+            "expr": {
+              "op": "max",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "elec_t",
+                    "k",
+                    "b",
+                    "s"
+                  ]
+                },
+                {
+                  "op": "max",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        0.001,
+                        {
+                          "op": "faq",
+                          "output_idx": [],
+                          "args": [],
+                          "ranges": {
+                            "e": {
+                              "from": "el"
+                            }
+                          },
+                          "expr": {
+                            "op": "index",
+                            "args": [
+                              "elec_t",
+                              "k",
+                              "b",
+                              "e"
+                            ]
+                          },
+                          "reduce": "max"
+                        }
+                      ]
+                    },
+                    1e-30
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "cp_pull",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b",
+              "s"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "s": {
+                "from": "salt"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "/",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "elec_s",
+                        "k",
+                        "b",
+                        "s"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "cp_scale",
+                        "k",
+                        "b",
+                        "s"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "g_cp",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b",
+              "s"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "s": {
+                "from": "salt"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "and",
+                  "args": [
+                    {
+                      "op": ">",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "wet",
+                            "k",
+                            "b"
+                          ]
+                        },
+                        0.5
+                      ]
+                    },
+                    {
+                      "op": "and",
+                      "args": [
+                        {
+                          "op": "!=",
+                          "args": [
+                            "s",
+                            8
+                          ]
+                        },
+                        {
+                          "op": "and",
+                          "args": [
+                            {
+                              "op": "!=",
+                              "args": [
+                                "s",
+                                13
+                              ]
+                            },
+                            {
+                              "op": "!=",
+                              "args": [
+                                "s",
+                                14
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "-",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "sat0",
+                            "k",
+                            "b",
+                            "s"
+                          ]
+                        },
+                        1.0
+                      ]
+                    },
+                    {
+                      "op": "faq",
+                      "output_idx": [],
+                      "args": [],
+                      "ranges": {
+                        "i": {
+                          "from": "sp"
+                        }
+                      },
+                      "expr": {
+                        "op": "*",
+                        "args": [
+                          {
+                            "op": "faq",
+                            "output_idx": [],
+                            "args": [],
+                            "ranges": {
+                              "j": {
+                                "from": "ion"
+                              }
+                            },
+                            "expr": {
+                              "op": "*",
+                              "args": [
+                                {
+                                  "op": "index",
+                                  "args": [
+                                    "tp.stoich",
+                                    "s",
+                                    "j"
+                                  ]
+                                },
+                                {
+                                  "op": "index",
+                                  "args": [
+                                    "mp.ion_species",
+                                    "j",
+                                    "i"
+                                  ]
+                                }
+                              ]
+                            },
+                            "reduce": "+"
+                          },
+                          {
+                            "op": "index",
+                            "args": [
+                              "liquid_floor",
+                              "k",
+                              "b",
+                              "i"
+                            ]
+                          }
+                        ]
+                      },
+                      "reduce": "+"
+                    }
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "cp_pull",
+                    "k",
+                    "b",
+                    "s"
+                  ]
                 }
               ]
             }
