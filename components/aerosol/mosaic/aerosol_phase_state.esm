@@ -457,6 +457,53 @@
           "default": 1.0,
           "description": "Read on path 6 only: the phase mesa_ptc's solid-liquid equilibrium gives the bin (jaerosolstate: 1 all solid, 2 all liquid, 3 mixed), supplied by the consumer from the MESA state (mesa_salt_equilibrium.esm all_solid / all_liquid at the equilibrium's solid electrolytes). mesa_ptc is a solver and is not written here (CLAUDE.md); the equilibrium it approaches is couplings/mosaic_mesa_equilibrium.esm."
         },
+        "path_held": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "default": 0.0,
+          "description": "A branch (1-6, as path) held by the run: the branch ASTEM's phase update after a sub-step decided (path_update at that moment), which WRF-Chem keeps as jaerosolstate for the next sub-step's fluxes and its own phase update. 0 holds none, and path is aerosol_phase_state's branch at the current state (path_phase_state). Written through a held state of the consumer by a run config's maps: path_update at each phase update, path_release where aerosol_phase_state decides afresh."
+        },
+        "path_phase_state": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "description": "aerosol_phase_state's branch at water activity ah2o_a (subroutine mesa, template mesa_path): The MESA branch at water activity ah2o_a (see mesa_path). 6 means mesa_ptc decides the phase: its solid-liquid partition is the consumer's (mesa_salt_equilibrium.esm, couplings/mosaic_mesa_equilibrium.esm), and this component takes the resulting phase and water (mesa_state, water_mesa) and forms the Kelvin factors, the water and the state from them; the partition outputs (elec_l/elec_s/aer_l/aer_s) are meaningful on the analytic paths only."
+        },
+        "path_update": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "description": "The branch of ASTEM's phase update after a sub-step (ASTEM_semi_volatiles and ASTEM_update_phase_eqblm, module_mosaic_therm.F): 2 on the stored upper hysteresis leg (jhyst_stored; do_full_deliquescence, all liquid); else 6 in the excess-sulfate domain 0 < X_T < 1 (MESA_PTC); else 4 with no salt above ptol_mol_astem (all solid, adjust_solid_aerosol); else 5 below the mutual deliquescence humidity at the AMBIENT water activity, aw0 100 < mdrh (all solid); else 6 (MESA_PTC). Unlike aerosol_phase_state it has no crystallization test, reads the stored leg rather than the hysteresis water, and tests the ambient water activity aH2O rather than the bin's Kelvin one."
+        },
+        "path_release": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "description": "0 on every bin: the value a run config maps into the consumer's held branch where aerosol_phase_state decides the phase afresh (ASTEM's entry), so path is path_phase_state again."
+        },
+        "jhyst_stored": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "default": 0.0,
+          "description": "The hysteresis leg jhyst_leg as the last aerosol_phase_state call stored it (1 upper, 0 lower), which ASTEM's phase update reads: aerosol_phase_state sets it to the upper leg only where it leaves the bin all liquid, and nothing in the sub-step loop moves it up (MESA_PTC and adjust_solid_aerosol set the lower leg; do_full_deliquescence leaves it). Written through a held state of the consumer by a run config's map from jhyst after the last aerosol_phase_state solve before the sub-steps."
+        },
         "water_mesa": {
           "type": "parameter",
           "units": "kg/m^3",
@@ -604,7 +651,7 @@
         "path": {
           "type": "unknown",
           "units": "1",
-          "description": "The MESA branch at water activity ah2o_a (see mesa_path). 6 means mesa_ptc decides the phase: its solid-liquid partition is the consumer's (mesa_salt_equilibrium.esm, couplings/mosaic_mesa_equilibrium.esm), and this component takes the resulting phase and water (mesa_state, water_mesa) and forms the Kelvin factors, the water and the state from them; the partition outputs (elec_l/elec_s/aer_l/aer_s) are meaningful on the analytic paths only.",
+          "description": "The MESA branch at water activity ah2o_a (see mesa_path). 6 means mesa_ptc decides the phase: its solid-liquid partition is the consumer's (mesa_salt_equilibrium.esm, couplings/mosaic_mesa_equilibrium.esm), and this component takes the resulting phase and water (mesa_state, water_mesa) and forms the Kelvin factors, the water and the state from them; the partition outputs (elec_l/elec_s/aer_l/aer_s) are meaningful on the analytic paths only. PATH IN EFFECT (2026-12-08): path_held where a branch is held (> 0.5), else path_phase_state. WRF-Chem keeps jaerosolstate from its last phase decision, aerosol_phase_state's before the first ASTEM sub-step and the phase update's after each one; a run config holds the update's (path_update) through path_held. With path_held = 0 this is aerosol_phase_state's branch at the current state, as before.",
           "shape": [
             "lev",
             "bin"
@@ -2133,7 +2180,7 @@
           }
         },
         {
-          "lhs": "path",
+          "lhs": "path_phase_state",
           "rhs": {
             "op": "apply_expression_template",
             "args": [],
@@ -2141,6 +2188,174 @@
             "bindings": {
               "x": "ah2o_a"
             }
+          }
+        },
+        {
+          "lhs": "path",
+          "rhs": {
+            "op": "ifelse",
+            "args": [
+              {
+                "op": ">",
+                "args": [
+                  "path_held",
+                  0.5
+                ]
+              },
+              "path_held",
+              "path_phase_state"
+            ]
+          }
+        },
+        {
+          "lhs": "path_update",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": ">",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "jhyst_stored",
+                        "k",
+                        "b"
+                      ]
+                    },
+                    0.5
+                  ]
+                },
+                2.0,
+                {
+                  "op": "ifelse",
+                  "args": [
+                    {
+                      "op": "and",
+                      "args": [
+                        {
+                          "op": "<",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "x_t",
+                                "k",
+                                "b"
+                              ]
+                            },
+                            1.0
+                          ]
+                        },
+                        {
+                          "op": ">",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "x_t",
+                                "k",
+                                "b"
+                              ]
+                            },
+                            0.0
+                          ]
+                        }
+                      ]
+                    },
+                    6.0,
+                    {
+                      "op": "ifelse",
+                      "args": [
+                        {
+                          "op": "==",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "salt_code",
+                                "k",
+                                "b"
+                              ]
+                            },
+                            0.0
+                          ]
+                        },
+                        4.0,
+                        {
+                          "op": "ifelse",
+                          "args": [
+                            {
+                              "op": "<",
+                              "args": [
+                                {
+                                  "op": "*",
+                                  "args": [
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "aw0",
+                                        "k"
+                                      ]
+                                    },
+                                    100.0
+                                  ]
+                                },
+                                {
+                                  "op": "index",
+                                  "args": [
+                                    "mdrh",
+                                    "k",
+                                    "b"
+                                  ]
+                                }
+                              ]
+                            },
+                            5.0,
+                            6.0
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "path_release",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              }
+            },
+            "expr": 0.0
           }
         },
         {
@@ -40124,6 +40339,6748 @@
               "tolerance": {
                 "rel": 1e-09,
                 "abs": 0.0
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b2_k01_sub1_b6",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 1, sub-step 1, section 6: below the mutual deliquescence humidity at the ambient water activity: all solid (path 5). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 38.269554138183594,
+            "t_k": 309.6741943359375,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  1.3797235763867295,
+                  0.0,
+                  0.0,
+                  2.647341072338488,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.11210608043496532,
+                  2.8091109732680703e-15,
+                  333.0267652721801,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  1.323670536169244,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.05605304021748266,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.8091109732680703e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.382695532827924,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 5.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 2.0,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "salt_code",
+              "time": 0.0,
+              "expected": 65.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "mdrh",
+              "time": 0.0,
+              "expected": 72.2511027325408,
+              "tolerance": {
+                "rel": 1e-06,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_held_b2_k01_sub1_b6",
+          "description": "The same state as upd_b2_k01_sub1_b6, with the update's branch held (path_held = 5): path is the held branch and the phase state follows it (PH3 jaerosolstate 1), whatever aerosol_phase_state's own branch here.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 38.269554138183594,
+            "t_k": 309.6741943359375,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  1.3797235763867295,
+                  0.0,
+                  0.0,
+                  2.647341072338488,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.11210608043496532,
+                  2.8091109732680703e-15,
+                  333.0267652721801,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  1.323670536169244,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.05605304021748266,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.8091109732680703e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.382695532827924,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ],
+            "path_held": [
+              [
+                5.0
+              ]
+            ],
+            "mesa_state": [
+              [
+                1.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path",
+              "time": 0.0,
+              "expected": 5.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "state",
+              "time": 0.0,
+              "expected": 1.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b2_k05_sub1_b6",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 5, sub-step 1, section 6: below the mutual deliquescence humidity at the ambient water activity: all solid (path 5). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 43.1433219909668,
+            "t_k": 306.6947326660156,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  1.3008037805553876,
+                  0.0,
+                  0.0,
+                  2.491751726267946,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.10985583484282371,
+                  2.7519144303310744e-15,
+                  300.96814992205185,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  1.245875863133973,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.054927917421411857,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.7519144303310744e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.43143321026638404,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 5.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 2.0,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "salt_code",
+              "time": 0.0,
+              "expected": 65.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "mdrh",
+              "time": 0.0,
+              "expected": 72.25537358917455,
+              "tolerance": {
+                "rel": 1e-06,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_held_b2_k05_sub1_b6",
+          "description": "The same state as upd_b2_k05_sub1_b6, with the update's branch held (path_held = 5): path is the held branch and the phase state follows it (PH3 jaerosolstate 1), whatever aerosol_phase_state's own branch here.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 43.1433219909668,
+            "t_k": 306.6947326660156,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  1.3008037805553876,
+                  0.0,
+                  0.0,
+                  2.491751726267946,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.10985583484282371,
+                  2.7519144303310744e-15,
+                  300.96814992205185,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  1.245875863133973,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.054927917421411857,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.7519144303310744e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.43143321026638404,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ],
+            "path_held": [
+              [
+                5.0
+              ]
+            ],
+            "mesa_state": [
+              [
+                1.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path",
+              "time": 0.0,
+              "expected": 5.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "state",
+              "time": 0.0,
+              "expected": 1.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b2_k26_sub1_b7",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 26, sub-step 1, section 7: below the mutual deliquescence humidity at the ambient water activity: all solid (path 5). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 70.26094055175781,
+            "t_k": 285.29827880859375,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.1176903035921432,
+                  0.0382500918811103,
+                  0.2461614599879339,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.5197921590533261,
+                  2.2811542124818696e-15,
+                  184.9609030552046,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.11769030359214093,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0382500918811103,
+                  0.2461614599879339,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.2811542124818696e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.7026093898130341,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 5.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 4.416609892134147,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "salt_code",
+              "time": 0.0,
+              "expected": 110.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "mdrh",
+              "time": 0.0,
+              "expected": 70.91190556647894,
+              "tolerance": {
+                "rel": 1e-06,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b2_k34_sub1_b7",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 34, sub-step 1, section 7: below the mutual deliquescence humidity at the ambient water activity: all solid (path 5). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 70.90699005126953,
+            "t_k": 274.07208251953125,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.1171477400522595,
+                  0.03917660775740722,
+                  0.24674970806629304,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.5202217959282153,
+                  2.0023620429176156e-15,
+                  185.14433208570324,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.1171477400522575,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.03917660775740722,
+                  0.24674970806629304,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.0023620429176156e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.709069884663748,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 5.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 4.440732665403095,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "salt_code",
+              "time": 0.0,
+              "expected": 110.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "mdrh",
+              "time": 0.0,
+              "expected": 73.46362333120115,
+              "tolerance": {
+                "rel": 1e-06,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b2_k45_sub1_b8",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 45, sub-step 1, section 8: below the mutual deliquescence humidity at the ambient water activity: all solid (path 5). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 60.521453857421875,
+            "t_k": 252.32110595703125,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.007421506272211887,
+                  0.008649392329151644,
+                  1.0301966760257597,
+                  0.005317406825861015,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.0483716740734712,
+                  1.4716065753350995e-15,
+                  148.67504328918312,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.005317406825861015,
+                  0.007421506272210415,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.008649392329151644,
+                  1.0248792691998987,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.4716065753350995e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.6052145250466197,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 5.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 141.97779295082321,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "salt_code",
+              "time": 0.0,
+              "expected": 111.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "mdrh",
+              "time": 0.0,
+              "expected": 74.73684818000902,
+              "tolerance": {
+                "rel": 1e-06,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b2_k51_sub1_b8",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 51, sub-step 1, section 8: below the mutual deliquescence humidity at the ambient water activity: all solid (path 5). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 42.74030685424805,
+            "t_k": 233.44747924804688,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.007378542687183718,
+                  0.006934777631623983,
+                  1.0340091812628063,
+                  0.007330310084993075,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.0483707341838024,
+                  1.0799217077852942e-15,
+                  148.6737785981352,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.007330310084993075,
+                  0.007378542687182638,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.006934777631623983,
+                  1.0266788711778132,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.0799217077852942e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.42740305898927744,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 5.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 143.07717513141384,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "salt_code",
+              "time": 0.0,
+              "expected": 111.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "mdrh",
+              "time": 0.0,
+              "expected": 81.75898725659454,
+              "tolerance": {
+                "rel": 1e-06,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b2_k55_sub1_b8",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 55, sub-step 1, section 8: below the mutual deliquescence humidity at the ambient water activity: all solid (path 5). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 23.84377670288086,
+            "t_k": 233.0,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.007397086242383521,
+                  0.005594974047632768,
+                  1.034264709694122,
+                  0.007309104887881392,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.047344751338639,
+                  7.460363343466774e-16,
+                  148.52542782759562,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.007309104887881392,
+                  0.007397086242382775,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.005594974047632768,
+                  1.0269556048062405,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.0928757898653885e-16,
+                  0.0,
+                  7.460363343466774e-16,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.2384377616993092,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 5.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 142.57693119536847,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "salt_code",
+              "time": 0.0,
+              "expected": 111.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "mdrh",
+              "time": 0.0,
+              "expected": 81.9485285325718,
+              "tolerance": {
+                "rel": 1e-06,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b2_k59_sub1_b8",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 59, sub-step 1, section 8: below the mutual deliquescence humidity at the ambient water activity: all solid (path 5). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 23.909330368041992,
+            "t_k": 233.0,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.007393093801693835,
+                  0.002642216155021275,
+                  1.0376369482648606,
+                  0.007318763163804309,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.0477465888594646,
+                  2.868645079982133e-16,
+                  148.5861261853465,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.007318763163804309,
+                  0.007393093801693548,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.002642216155021275,
+                  1.0303181851010563,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.868645079982133e-16,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.23909329833626813,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 5.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 142.7095855028301,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "salt_code",
+              "time": 0.0,
+              "expected": 111.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "mdrh",
+              "time": 0.0,
+              "expected": 81.9485285325718,
+              "tolerance": {
+                "rel": 1e-06,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b3_xt_k41_sub1_b4",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 41, sub-step 1, section 4: in the excess-sulfate domain 0 < X_T < 1: on to MESA_PTC (path 6) whatever the humidity. Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 66.72235870361328,
+            "t_k": 261.4411315917969,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  1.783586129978712,
+                  0.00022857365321500247,
+                  7.511530282186703e-05,
+                  1.7769129650721542,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0002393530778691595,
+                  1.6928724892275746e-15,
+                  1.413628053175434,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  1.7769129650721542,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0002393530778691595,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.006433811828686853,
+                  0.0,
+                  0.00022857365321500247,
+                  7.511530282186703e-05,
+                  0.0,
+                  1.6928724892275746e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.6672235721225235,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 6.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 0.9963927663931981,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b3_xt_k46_sub1_b3",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 46, sub-step 1, section 3: in the excess-sulfate domain 0 < X_T < 1: on to MESA_PTC (path 6) whatever the humidity. Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 58.469337463378906,
+            "t_k": 249.69964599609375,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.7247650485177427,
+                  4.695557771126064e-05,
+                  1.4070931341505281e-05,
+                  0.7181788449937607,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.749039562741049e-06,
+                  1.4225627934599797e-15,
+                  0.04236476940609032,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.7181788449937607,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.749039562741049e-06,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.006583454484417772,
+                  0.0,
+                  4.695557771126064e-05,
+                  1.4070931341505281e-05,
+                  0.0,
+                  1.4225627934599797e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.5846933615648737,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 6.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 0.9909164294030451,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b3_xt_k50_sub1_b3",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 50, sub-step 1, section 3: in the excess-sulfate domain 0 < X_T < 1: on to MESA_PTC (path 6) whatever the humidity. Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 46.63554000854492,
+            "t_k": 237.21490478515625,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.7214638055538463,
+                  1.612018644291293e-05,
+                  3.7032715773516185e-06,
+                  0.7176979892126762,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.749018611107926e-06,
+                  1.159951981805568e-15,
+                  0.04236627780393153,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.7176979892126762,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.749018611107926e-06,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0037630673225577116,
+                  0.0,
+                  1.612018644291293e-05,
+                  3.7032715773516185e-06,
+                  0.0,
+                  1.159951981805568e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.46635538966159373,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 6.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 0.9947841218179091,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b3_xt_k54_sub1_b1",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 54, sub-step 1, section 1: in the excess-sulfate domain 0 < X_T < 1: on to MESA_PTC (path 6) whatever the humidity. Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 26.99951171875,
+            "t_k": 233.0,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.5963085771728458,
+                  7.950717210489547e-06,
+                  8.287520116341539e-07,
+                  0.08125717841973891,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.8976432302511253e-11,
+                  8.442936688193402e-16,
+                  2.0432146409957558e-06,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.08125717841973891,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.8976432302511253e-11,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.5150513987341296,
+                  0.0,
+                  7.950717210489547e-06,
+                  8.287520116341539e-07,
+                  0.0,
+                  8.442936688193402e-16,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.26999511115263886,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 6.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 0.13626699589659577,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b3_xt_k57_sub1_b1",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 57, sub-step 1, section 1: in the excess-sulfate domain 0 < X_T < 1: on to MESA_PTC (path 6) whatever the humidity. Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 23.92960548400879,
+            "t_k": 233.0,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.3724463694356905,
+                  2.112680832740279e-06,
+                  1.9729970002858744e-07,
+                  0.0606418405533532,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.9144732056490764e-11,
+                  5.219549483451888e-16,
+                  2.061396166305757e-06,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0606418405533532,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.9144732056490764e-11,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.31180452886319204,
+                  0.0,
+                  2.112680832740279e-06,
+                  1.9729970002858744e-07,
+                  0.0,
+                  5.219549483451888e-16,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.23929604949140426,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 6.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 0.1628203294460355,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b3_xt_k59_sub1_b4",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 59, sub-step 1, section 4: in the excess-sulfate domain 0 < X_T < 1: on to MESA_PTC (path 6) whatever the humidity. Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 23.909330368041992,
+            "t_k": 233.0,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  1.772186188323166,
+                  2.0570805519881988e-07,
+                  2.179311934207666e-08,
+                  1.7692509779756382,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.00023911326116418614,
+                  2.8868627805558605e-16,
+                  1.4122050691948846,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  1.7692509779756382,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.00023911326116418614,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0026960970863632028,
+                  0.0,
+                  2.0570805519881988e-07,
+                  2.179311934207666e-08,
+                  0.0,
+                  2.8868627805558605e-16,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.23909329833626813,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 6.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 0.9984786603664291,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b3_mesa_k01_sub1_b8",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 1, sub-step 1, section 8: a salt mixture at or above its mutual deliquescence humidity: on to MESA_PTC (path 6). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 38.269554138183594,
+            "t_k": 309.6741943359375,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.507921578219608,
+                  0.16319482433097746,
+                  0.006711163875499649,
+                  0.13522491968568032,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.0505242249600073,
+                  2.797656057161149e-15,
+                  148.98125813010697,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.12851375581018068,
+                  0.006711163875499637,
+                  0.5079215782196053,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.034681068520796776,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.214306433183765e-17,
+                  0.0,
+                  2.797656057161149e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.382695532827924,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 6.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 2.3345122465598727,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b3_mesa_k08_sub1_b7",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 8, sub-step 1, section 7: a salt mixture at or above its mutual deliquescence humidity: on to MESA_PTC (path 6). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 47.682682037353516,
+            "t_k": 304.41741943359375,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.3181244079574704,
+                  0.016983684099016055,
+                  0.0007951229975999679,
+                  0.12685151393513894,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.519703975080786,
+                  2.6897543491335128e-15,
+                  184.66819864541893,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0582724204170747,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.010306673100989538,
+                  0.0,
+                  0.259851987540393,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.006677010998026516,
+                  0.0007951229975999679,
+                  0.0,
+                  2.6897543491335128e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.4768268097156252,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 6.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 2.0323982468593464,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b3_mesa_k12_sub1_b6",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 12, sub-step 1, section 6: a salt mixture at or above its mutual deliquescence humidity: on to MESA_PTC (path 6). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 55.46351623535156,
+            "t_k": 301.0407409667969,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  1.2039081784307113,
+                  0.054932338187304065,
+                  0.0020734681064185044,
+                  2.317781256854866,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.1050174217869651,
+                  2.6284389348287576e-15,
+                  269.65759602394485,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  1.151399467537226,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.014982321780413699,
+                  0.0,
+                  0.05250871089348255,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.03995001640689037,
+                  0.0020734681064185044,
+                  0.0,
+                  2.6284389348287576e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.5546351499564537,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 6.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 2.0124447379366948,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b3_mesa_k15_sub1_b7",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 15, sub-step 1, section 7: a salt mixture at or above its mutual deliquescence humidity: on to MESA_PTC (path 6). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 62.83045959472656,
+            "t_k": 298.2008361816406,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.275283306079396,
+                  0.08820239407264115,
+                  0.0007604026930772979,
+                  0.14190758833606182,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.4976218205884435,
+                  2.5559323246942265e-15,
+                  176.84534470290848,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.026472395785171687,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.08820239407264115,
+                  0.0007604026930772972,
+                  0.24881091029422175,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  6.505213034913027e-19,
+                  0.0,
+                  2.5559323246942265e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.6283045819035635,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 6.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 2.3231681500514245,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b3_mesa_k18_sub2_b6",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 18, sub-step 2, section 6: a salt mixture at or above its mutual deliquescence humidity: on to MESA_PTC (path 6). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 68.38208770751953,
+            "t_k": 295.0173645019531,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.8632791198998171,
+                  0.005468965076422733,
+                  0.00015994648229002812,
+                  1.381742133554595,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.10442927972746417,
+                  2.501334674915199e-15,
+                  138.60043115051627,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.3302908270009426,
+                  0.24038682651756993,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.052214639863732086,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.005468965076422733,
+                  0.00015994648229002812,
+                  0.0,
+                  2.501334674915199e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.6838208617906076,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 6.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 1.7215421745107578,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b3_mesa_k25_sub1_b6",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 25, sub-step 1, section 6: a salt mixture at or above its mutual deliquescence humidity: on to MESA_PTC (path 6). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 70.01121520996094,
+            "t_k": 286.53021240234375,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.7350177726020757,
+                  3.4971739716579996e-05,
+                  1.585756112035779e-05,
+                  0.7196990574027209,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.10526104748045545,
+                  2.320736840915724e-15,
+                  93.33326518884292,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.037311808540875235,
+                  0.6077636317800952,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.052630523740227725,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  3.4971739716579996e-05,
+                  1.585756112035779e-05,
+                  0.0,
+                  2.320736840915724e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.7001121364508833,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 6.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 1.1223675612124258,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b3_mesa_k38_sub1_b7",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 38, sub-step 1, section 7: a salt mixture at or above its mutual deliquescence humidity: on to MESA_PTC (path 6). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 69.51681518554688,
+            "t_k": 267.2738952636719,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.11697189454952138,
+                  0.03212844756073445,
+                  0.264147679332531,
+                  0.009550330184504685,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.5206695858077999,
+                  1.8323571335966786e-15,
+                  185.28456574003528,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.009550330184504685,
+                  0.11697189454951955,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.03212844756073445,
+                  0.2545973491480263,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  5.551115123125783e-17,
+                  0.0,
+                  1.8323571335966786e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.6951681363172497,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 6.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 4.532883031725485,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_b3_mesa_k49_sub1_b6",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 49, sub-step 1, section 6: a salt mixture at or above its mutual deliquescence humidity: on to MESA_PTC (path 6). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 0) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 50.10664367675781,
+            "t_k": 240.68472290039062,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.728866155293829,
+                  3.3334963821843025e-05,
+                  6.8315550131312005e-06,
+                  0.7283839258258089,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.1030336613893499,
+                  1.221018663390359e-15,
+                  92.54075277739581,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.05103460122665604,
+                  0.5752801221458408,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.05151683069467495,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  3.3334963821843025e-05,
+                  6.8315550131312005e-06,
+                  0.0,
+                  1.221018663390359e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.5010664255678705,
+            "jhyst_stored": [
+              [
+                0.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 6.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "x_t",
+              "time": 0.0,
+              "expected": 1.1406999504319013,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_upper_k01_sub1_b1",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 1, sub-step 1, section 1: on the stored upper hysteresis leg: do_full_deliquescence, all liquid (path 2). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 1) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 38.269554138183594,
+            "t_k": 309.6741943359375,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  3.795737292797976,
+                  0.07114488718147649,
+                  0.0002690729362090003,
+                  5.870559261252505,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.8122364012622202e-08,
+                  2.797656057161149e-15,
+                  60.477240010245836,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.35390667129463615,
+                  1.7209153062210776,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  9.061182006311101e-09,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.07114488718147649,
+                  0.0002690729362090003,
+                  0.0,
+                  2.797656057161149e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.382695532827924,
+            "jhyst_stored": [
+              [
+                1.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 2.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_held_upper_k01_sub1_b1",
+          "description": "The same state as upd_upper_k01_sub1_b1, with the update's branch held (path_held = 2): path is the held branch and the phase state follows it (PH3 jaerosolstate 2), whatever aerosol_phase_state's own branch here.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 38.269554138183594,
+            "t_k": 309.6741943359375,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  3.795737292797976,
+                  0.07114488718147649,
+                  0.0002690729362090003,
+                  5.870559261252505,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.8122364012622202e-08,
+                  2.797656057161149e-15,
+                  60.477240010245836,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.35390667129463615,
+                  1.7209153062210776,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  9.061182006311101e-09,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.07114488718147649,
+                  0.0002690729362090003,
+                  0.0,
+                  2.797656057161149e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.382695532827924,
+            "jhyst_stored": [
+              [
+                1.0
+              ]
+            ],
+            "path_held": [
+              [
+                2.0
+              ]
+            ],
+            "mesa_state": [
+              [
+                2.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path",
+              "time": 0.0,
+              "expected": 2.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "state",
+              "time": 0.0,
+              "expected": 2.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_upper_k07_sub1_b3",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 7, sub-step 1, section 3: on the stored upper hysteresis leg: do_full_deliquescence, all liquid (path 2). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 1) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 46.068641662597656,
+            "t_k": 305.1979675292969,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  2.9209436887313505,
+                  0.12384595307687313,
+                  0.0008388563919627059,
+                  5.212391070667859,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.2487129505598163e-06,
+                  2.7068154181495655e-15,
+                  258.0087222918232,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  1.6619544482111017,
+                  0.6294940580818853,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.1243564752799081e-06,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.12384595307687313,
+                  0.0008388563919627059,
+                  0.0,
+                  2.7068154181495655e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.46068640632883273,
+            "jhyst_stored": [
+              [
+                1.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 2.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_held_upper_k07_sub1_b3",
+          "description": "The same state as upd_upper_k07_sub1_b3, with the update's branch held (path_held = 2): path is the held branch and the phase state follows it (PH3 jaerosolstate 2), whatever aerosol_phase_state's own branch here.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 46.068641662597656,
+            "t_k": 305.1979675292969,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  2.9209436887313505,
+                  0.12384595307687313,
+                  0.0008388563919627059,
+                  5.212391070667859,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  2.2487129505598163e-06,
+                  2.7068154181495655e-15,
+                  258.0087222918232,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  1.6619544482111017,
+                  0.6294940580818853,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.1243564752799081e-06,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.12384595307687313,
+                  0.0008388563919627059,
+                  0.0,
+                  2.7068154181495655e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.46068640632883273,
+            "jhyst_stored": [
+              [
+                1.0
+              ]
+            ],
+            "path_held": [
+              [
+                2.0
+              ]
+            ],
+            "mesa_state": [
+              [
+                2.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path",
+              "time": 0.0,
+              "expected": 2.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "state",
+              "time": 0.0,
+              "expected": 2.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_upper_k13_sub1_b4",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 13, sub-step 1, section 4: on the stored upper hysteresis leg: do_full_deliquescence, all liquid (path 2). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 1) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 57.768516540527344,
+            "t_k": 300.1255187988281,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  5.272804353647036,
+                  0.36670119767817905,
+                  0.004396626891518911,
+                  10.030505430750448,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.00023436769324868415,
+                  3.3532956663520467e-15,
+                  517.2949034051985,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  4.242949352099673,
+                  0.5148689088503673,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.00011718384662434208,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.36670119767817905,
+                  0.004396626891518911,
+                  0.0,
+                  3.3532956663520467e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.5776851524930038,
+            "jhyst_stored": [
+              [
+                1.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 2.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_upper_k20_sub1_b1",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 20, sub-step 1, section 1: on the stored upper hysteresis leg: do_full_deliquescence, all liquid (path 2). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 1) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 70.33292388916016,
+            "t_k": 292.6524658203125,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  2.011386012755347,
+                  0.004598502609421172,
+                  0.00034706119068604125,
+                  2.9289575793395333,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.4181869657745817e-09,
+                  2.4448915147700757e-15,
+                  2.8543839719479864,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.9175715672932823,
+                  0.17624287745968648,
+                  0.0,
+                  0.0,
+                  0.0,
+                  7.090934828872909e-10,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.004598502609421172,
+                  0.00034706119068604125,
+                  0.0,
+                  2.4448915147700757e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.703329223170968,
+            "jhyst_stored": [
+              [
+                1.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 2.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_upper_k32_sub1_b2",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 32, sub-step 1, section 2: on the stored upper hysteresis leg: do_full_deliquescence, all liquid (path 2). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 1) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 71.065673828125,
+            "t_k": 277.1401672363281,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.23154094791849825,
+                  6.875715977745171e-06,
+                  2.9503851941924125e-06,
+                  0.16086629201667602,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.1933277605280568e-08,
+                  2.176376371546574e-15,
+                  0.00048439749872082014,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.16086629201667602,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.1933277605280568e-08,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.07067464396854245,
+                  0.0,
+                  6.875715977745171e-06,
+                  2.9503851941924125e-06,
+                  0.0,
+                  2.176376371546574e-15,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.7106567223968341,
+            "jhyst_stored": [
+              [
+                1.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 2.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "upd_upper_k53_sub1_b1",
+          "description": "ASTEM's post-sub-step phase update, model step 364, level 53, sub-step 1, section 1: on the stored upper hysteresis leg: do_full_deliquescence, all liquid (path 2). Input the tape's PH2 record (after form_electrolytes(jtotal): total ions and electrolytes, the stored hysteresis leg jhyst_leg = 1) with the level's temperature and relative humidity; asserted: path_update against WRF-Chem's branch (PUB record; upper leg: no PUB, PH3 all liquid), and X_T, the salt code and MDRH against PUX/PUB where WRF-Chem forms them. Source: data/eqwefic/chem170_full/mosaic/astem_ph363.tape.gz, tools/fill_update_phase_tests.py.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "rh_pc": 32.99092102050781,
+            "t_k": 233.0,
+            "num": 1.0,
+            "aer_t": [
+              [
+                [
+                  0.6551296341064383,
+                  1.8122310308859348e-05,
+                  2.64793105743108e-06,
+                  0.08651821791038371,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.8951311835491998e-11,
+                  9.265054376735393e-16,
+                  2.040443902185393e-06,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.08651821791038371,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.8951311835491998e-11,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.5686114161771023,
+                  0.0,
+                  1.8122310308859348e-05,
+                  2.64793105743108e-06,
+                  0.0,
+                  9.265054376735393e-16,
+                  0.0
+                ]
+              ]
+            ],
+            "water_hyst": 0.0,
+            "ah2o_a": 0.32990920283103264,
+            "jhyst_stored": [
+              [
+                1.0
+              ]
+            ]
+          },
+          "assertions": [
+            {
+              "variable": "path_update",
+              "time": 0.0,
+              "expected": 2.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
+              }
+            },
+            {
+              "variable": "path_release",
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 0.0,
+                "abs": 0.0
+              },
+              "coords": {
+                "lev": 1,
+                "bin": 1
               }
             }
           ]
