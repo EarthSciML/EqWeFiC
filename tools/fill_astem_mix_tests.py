@@ -198,6 +198,8 @@ def mix_test(name, why, c, fx, case):
     big = max(abs(fs[i] + kg[i] * fx['df_l'][i]) for i in (1, 2, 3)) or 1.0
     for gname, i in (('hno3', 1), ('hcl', 2), ('nh3', 3)):
         asr.append(a(f'cond_{gname}', fs[i] + kg[i] * fx['df_l'][i], {'rel': REL, 'abs': 1e-12 * big}))
+        # the solid surface's share, which ASTEM adds to aer(jsolid) and counts in the solid-evaporation cap
+        asr.append(a(f'cond_s_{gname}', fs[i], {'rel': REL, 'abs': 1e-12 * big}))
     skipped = [n for n, i in (('HNO3', 1), ('HCl', 2), ('NH3', 3)) if fx['df_l'][i] != 0 and not fx['int_l'][i]]
     note = ('' if not skipped else
             f" ASTEM's signed liquid equilibrium test skipped the evaporating liquid ({', '.join(skipped)}: "
@@ -209,7 +211,7 @@ def mix_test(name, why, c, fx, case):
                         'absorptions/degassings), kg (BIN record), the solution products kel kel a kp (AIN/FXO); the '
                         "solid half enters as the solid fluxes ASTEM formed (the solid component's astemmix_dry_* tests "
                         'check those). Expected: the case flags, the liquid single-salt surface (sfc_a, kg df_gas_l) '
-                        'and the bin rates flux_s + kg df_gas_l. rel 1e-9, absolute floor 1e-12 of the largest rate.'
+                        'and the bin rates flux_s + kg df_gas_l, and their solid share flux_s. rel 1e-9, absolute floor 1e-12 of the largest rate.'
                         + note),
         'parameter_overrides': over, 'time_span': {'start': 0, 'end': 1}, 'assertions': asr}
 
