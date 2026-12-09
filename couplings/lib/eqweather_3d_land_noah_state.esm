@@ -200,6 +200,16 @@
      ],
      "description": "Grid-scale precipitation reaching the ground since Noah last read it, WRF RAINBL (mm): the run config's `mp_fallout` map adds the microphysics call's surface precipitation to it in every minor loop (rainbl := rainbl_acc, WRF's RAINNCV of the previous step), and the `rain_reset` map empties it after the step's Noah call reads it, as module_surface_driver.F does after the land surface."
     },
+    "rainbl_frz": {
+     "type": "unknown",
+     "units": "kg/m^2",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "The frozen part of rainbl: snow, graupel and cloud ice reaching the ground since Noah last read it, WRF's SNOWNCV + GRAUPELNCV of the previous step (WSM6 counts the cloud-ice fallout in SNOWNCV). Accumulated and emptied by the same `mp_fallout` and `rain_reset` maps as rainbl; with rainbl it forms WRF's SR, which Noah reads as FFROZP."
+    },
     "vegfra_in": {
      "type": "parameter",
      "units": "1",
@@ -438,16 +448,6 @@
      ],
      "description": "Coupling target: the held downward shortwave at the ground, WRF SWDOWN of the last radiation call (Rad.swdown)."
     },
-    "t_air_in": {
-     "type": "parameter",
-     "units": "K",
-     "default": 295.0,
-     "shape": [
-      "x",
-      "y"
-     ],
-     "description": "Coupling target: temperature of the lowest model layer (Phys.t1), which decides the frozen fraction of the precipitation."
-    },
     "qsfc_noah_in": {
      "type": "parameter",
      "units": "kg/kg",
@@ -537,6 +537,22 @@
       "y"
      ],
      "description": "Coupling target: the microphysics' surface precipitation rate, liquid-water equivalent (the lifted WSM6 sedimentation's P_total)."
+    },
+    "P_frozen_in": {
+     "type": "parameter",
+     "units": "kg/(m^2*s)",
+     "default": 0.0,
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "Coupling target: the microphysics' frozen surface precipitation rate (snow, graupel and cloud ice), liquid-water equivalent (the lifted WSM6 sedimentation's P_frozen)."
+    },
+    "sr_eps": {
+     "type": "parameter",
+     "units": "kg/m^2",
+     "default": 1e-12,
+     "description": "WSM6's guard in its snow ratio, SR = (SNOWNCV + GRAUPELNCV)/(RAINNCV + 1.E-12) with the amounts in mm (phys/physics_mmm/mp_wsm6.F90, WRF 4.8, line 770). It makes a trace of precipitation count as liquid: 1e-34 mm of snow gives SR of order 1e-22."
     },
     "dt": {
      "type": "parameter",
@@ -720,7 +736,7 @@
       "x",
       "y"
      ],
-     "description": "Frozen fraction of the precipitation: with WSM6 (no FRPCPN) module_sf_noahdrv.F sets FFROZP = 1 when the lowest layer is at or below 273.15 K and 0 otherwise."
+     "description": "Frozen fraction of the precipitation Noah reads, FFROZP. WRF passes SR to the Noah driver, which sets FRPCPN = .true. (module_surface_driver.F, WRF 4.8, lines 2691-2693), so FFROZP = SR (module_sf_noahdrv.F 879-880) rather than the fallback 'SFCTMP <= 273.15'. SR is WSM6's frozen fraction of the step's surface precipitation, (SNOWNCV + GRAUPELNCV)/(RAINNCV + 1e-12) (mp_wsm6.F90 line 770), and rainbl and rainbl_frz hold exactly those step totals when Noah reads them."
     },
     "dstc_dt": {
      "type": "unknown",
@@ -832,6 +848,15 @@
       "y"
      ],
      "description": "rainbl plus the surface precipitation of one microphysics minor loop, dt_mp P_total (WRF's RAINNCV is the sum over the loops): the source of the `mp_fallout` map's rainbl."
+    },
+    "rainbl_frz_acc": {
+     "type": "unknown",
+     "units": "kg/m^2",
+     "shape": [
+      "x",
+      "y"
+     ],
+     "description": "rainbl_frz plus the frozen surface precipitation of one microphysics minor loop, dt_mp P_frozen: the source of the `mp_fallout` map's rainbl_frz."
     },
     "rainbl_zero": {
      "type": "unknown",
@@ -1506,6 +1531,32 @@
      }
     },
     {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "rainbl_frz"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": 0.0
+     }
+    },
+    {
      "lhs": "land",
      "rhs": {
       "op": "faq",
@@ -2026,24 +2077,30 @@
        }
       },
       "expr": {
-       "op": "ifelse",
+       "op": "/",
        "args": [
         {
-         "op": "<=",
+         "op": "index",
+         "args": [
+          "rainbl_frz",
+          "i",
+          "j"
+         ]
+        },
+        {
+         "op": "+",
          "args": [
           {
            "op": "index",
            "args": [
-            "t_air_in",
+            "rainbl",
             "i",
             "j"
            ]
           },
-          "par.t0"
+          "sr_eps"
          ]
-        },
-        1.0,
-        0.0
+        }
        ]
       }
      }
@@ -2693,6 +2750,52 @@
            "op": "index",
            "args": [
             "P_total_in",
+            "i",
+            "j"
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "rainbl_frz_acc",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "args": [],
+      "ranges": {
+       "i": {
+        "from": "x"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "+",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "rainbl_frz",
+          "i",
+          "j"
+         ]
+        },
+        {
+         "op": "*",
+         "args": [
+          "dt_mp",
+          {
+           "op": "index",
+           "args": [
+            "P_frozen_in",
             "i",
             "j"
            ]
