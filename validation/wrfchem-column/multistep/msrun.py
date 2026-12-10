@@ -34,7 +34,8 @@ CARRY_WATER = os.environ.get("MSRUN_CARRY_WATER") == "1"
 # MSRUN_CARRY_HYSW=1: start each step's hysteresis water -- the parameter ASTEM reads (Aerosol.hysw) and the case-only
 # stored state section moving and coagulation carry (Aerosol.hysw_out, add_hysw_carry_diag.py) -- from the carried
 # value: WRF-Chem's start-of-step value in a reset run and at a free run's first step, then our end value
-# (Aerosol.hysw_out) plus WRF-Chem's between-step increment. Off: every step takes WRF-Chem's start-of-step value.
+# (Aerosol.hysw_out) plus WRF-Chem's between-step increment. Off: every step takes WRF-Chem's start-of-step value
+# (Aerosol.hysw_out too, when the case has it: with add_water_mixing.py ASTEM reads it).
 CARRY_HYSW = os.environ.get("MSRUN_CARRY_HYSW") == "1"
 
 
@@ -43,8 +44,9 @@ def case_mw(case):
     return np.asarray(d["models"]["Column"]["variables"]["mw"]["default"], dtype=float)
 
 
-def start_values(K, state, mw):
-    """Defaults for step K: forcing + the start state {'gas' ppmv, 'r', 'n', 'hysw'}."""
+def start_values(K, state, mw, set_hysw_out=CARRY_HYSW):
+    """Defaults for step K: forcing + the start state {'gas' ppmv, 'r', 'n', 'hysw'}. set_hysw_out: also start the
+    case's stored hysteresis water Aerosol.hysw_out from state['hysw'] (run() sets it whenever the case has it)."""
     po = sd.step_forcing(K)
     conv = sd.conv_of(K)
     for sp, x in state["gas"].items():
@@ -54,12 +56,20 @@ def start_values(K, state, mw):
     po["Aerosol.hysw"] = np.asarray(state["hysw"]).tolist()
     if CARRY_WATER:
         po["Aerosol.water_out"] = np.asarray(state["water"]).tolist()
-    if CARRY_HYSW:
+    if set_hysw_out:
         po["Aerosol.hysw_out"] = np.asarray(state["hysw"]).tolist()
     return po
 
 
+def case_has_hysw_out(case):
+    """True for a case whose Aerosol.hysw_out is a state (add_hysw_carry_diag.py). With add_water_mixing.py ASTEM
+    reads it, so the driver starts it from the step's hysteresis water even without MSRUN_CARRY_HYSW."""
+    d = json.load(open(Path(case) / "couplings/eqatmchem_scm_aerosol.esm"))
+    return "hysw_out" in d["models"]["Aerosol"]["variables"]
+
+
 # ---------------------------------------------------------------- case defaults
+
 def set_case_default(case, path, value):
     top_f = Path(case) / "couplings/eqatmchem_scm_aerosol.esm"
     top = json.loads(top_f.read_text())
@@ -144,6 +154,11 @@ def end_state(outjson, K, mw):
     if "Aerosol.hysw_out" in st:
         out["hysw"] = np.asarray(st["Aerosol.hysw_out"][-1]).reshape((nl, 8), order="F")
         out["hysw0"] = np.asarray(st["Aerosol.hysw_out"][0]).reshape((nl, 8), order="F")
+    # case-only stage snapshots (case/add_stage_snapshots.py): Aerosol.snap_<stage>_<r|n>, written by maps mid-step
+    for k, v in st.items():
+        if k.startswith("Aerosol.snap_"):
+            x = np.asarray(v[-1])
+            out[k.split(".", 1)[1]] = x.reshape({nl * 80: (nl, 8, 10), nl * 8: (nl, 8), nl: (nl,)}[x.size], order="F")
     return out
 
 
@@ -183,6 +198,7 @@ def run(case, plan, K0, N, mode, outdir):
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     mw = case_mw(case)
+    set_hysw_out = CARRY_HYSW or case_has_hysw_out(case)
     prev = None
     clips = {}
     for K in range(K0, K0 + N):
@@ -223,7 +239,7 @@ def run(case, plan, K0, N, mode, outdir):
         clips[K] = neg
         if neg["count"]:
             print(f"step {K} {mode}: START has {neg['count']} negative values, most negative {neg['min']:.3e} ({neg['where']})", flush=True)
-        vals = start_values(K, st, mw)
+        vals = start_values(K, st, mw, set_hysw_out)
         pdir = outdir / f"plan_{K}"
         edit_plan(plan, pdir, vals)
         oj = outdir / f"out_{K}.json"
@@ -237,7 +253,7 @@ def run(case, plan, K0, N, mode, outdir):
             assert "hysw" in prev, "MSRUN_CARRY_HYSW needs a case with Aerosol.hysw_out (add_hysw_carry_diag.py)"
             assert np.allclose(prev["hysw0"], np.asarray(st["hysw"]), rtol=1e-14, atol=0), K
         # keep the end state compactly, drop the bulky json and the plan copy
-        extra = {k: prev[k] for k in ("water", "hysw") if k in prev}
+        extra = {k: prev[k] for k in prev if k in ("water", "hysw") or k.startswith("snap_")}
         np.savez_compressed(outdir / f"end_{K}.npz", r=prev["r"], n=prev["n"], **extra,
                             **{f"gas_{k}": v for k, v in prev["gas"].items()})
         shutil.rmtree(pdir)

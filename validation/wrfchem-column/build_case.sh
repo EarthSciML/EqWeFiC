@@ -3,8 +3,9 @@
 #
 # usage: build_case.sh wrf-chem|tolerance <eqwefic checkout> <case dir> [step]
 #
-#   <eqwefic checkout>  a checkout holding the MOSAIC stack (EqWeFiC #61-#76; e.g. branch section-moving-remap,
-#                       which carries all of them). Its components/, couplings/ and lib/ are copied into the case.
+#   <eqwefic checkout>  a checkout holding the MOSAIC stack (EqWeFiC #61-#76, #78, #81 and #82; branch
+#                       wrfrule-mtc-per-call carries all of them). Its components/, couplings/ and lib/ are copied
+#                       into the case.
 #   <case dir>          the case to write (replaced if it exists); <case dir>.base is the intermediate case of
 #                       make_aerosol_case.py (removed at the end).
 #   step                the chemistry step (ktau) whose WRF-Chem start and forcing become the case's defaults
@@ -13,7 +14,7 @@
 # Needs WRFCHEM_COLUMN_RUN (the WRF-Chem run of jobs/wrf_span.sh) for the step's defaults, and python3 with numpy
 # and netCDF4. Runs in a few minutes on a login node (no solver runs); see README.md for what each script does.
 #
-# wrf-chem   the WRF-Chem-rule (validation) case and run config couplings/mx_w_r8.run.json: every ASTEM, MESA,
+# wrf-chem   the WRF-Chem-rule (validation) case and run config couplings/mx_w_r11.run.json: every ASTEM, MESA,
 #            Kelvin and section-moving procedure as WRF-Chem does it, so a step reproduces WRF-Chem's.
 # tolerance  the converged (science) case and run configs couplings/t_h75_{4,5,6}.run.json ("held") and
 #            t_l75_{4,5,6}.run.json ("located"): ASTEM sub-steps by step-doubling error control at reltol 1e-4..1e-6.
@@ -56,7 +57,11 @@ if [ $MODE = wrf-chem ]; then
   $PY "$R/mk_r7_growth.py" mx_w_upd.run.json mx_w_r7.run.json        # section moving reads the whole ASTEM growth
   $PY "$H/case/apply_secmove_finite.py" "$CASE" "$SRC" mx_w_r7.run.json mx_w_r8s.run.json   # finite remap (#76)
   $PY "$H/case/add_hysw_carry_diag.py" "$CASE" mx_w_r8s.run.json mx_w_r8.run.json           # carried hysteresis water
-  echo "WRF-Chem-rule run config: $C/mx_w_r8.run.json (run with MSRUN_CARRY_WATER=1 MSRUN_CARRY_HYSW=1)"
+  $PY "$H/case/add_water_mixing.py" "$CASE"                          # stored water and hysteresis water mixed
+  $PY "$H/case/apply_secmove_gasclip.py" "$CASE" "$SRC"              # host gases clipped at section moving (#78)
+  $PY "$H/case/apply_mix_fidelity_case.py" "$CASE" mx_w_r8.run.json mx_w_r10.run.json  # epsilc floor, carbonate (#81)
+  $PY "$R/add_mtc_hold.py" mx_w_r10.run.json mx_w_r11.run.json         # kg once per ASTEM call (#82)
+  echo "WRF-Chem-rule run config: $C/mx_w_r11.run.json (run with MSRUN_CARRY_WATER=1 MSRUN_CARRY_HYSW=1)"
 else
   $PY "$R/wrf_to_tolerance.py" mx_w_upd.run.json r6_tol.run.json --reltol 1e-4
   $PY "$R/set_astem_abstol.py" r6_tol.run.json

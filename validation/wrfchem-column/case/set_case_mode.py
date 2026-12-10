@@ -16,6 +16,10 @@ the repository has them.
   Aerosol.substep_phase_held           1          0          the maps after an ASTEM sub-step read the phase held
                                                              from the sub-step's start (the run config writes it with
                                                              phase_jsolid), not the state's
+  Aerosol.mtc_per_call                 1          0          ASTEM's mass-transfer coefficients from the wet diameter
+                                                             at the ASTEM call's entry (the run config writes it with
+                                                             the map mtc_hold, run_configs/add_mtc_hold.py; EqWeFiC
+                                                             #82), not the state's
 
   Mesa.g (where the case mounts MESA)  GasParticle.mesa_rate  GasParticle.mesa_rate_cp   MOSAIC's rate for its relaxation,
                                                              or the complementarity residual for a converged solve
@@ -47,6 +51,10 @@ SWITCHES = [
     ("substep_phase_held", "Aerosol", "substep_phase_held",
      "1: the maps after an ASTEM sub-step read the phase held from the sub-step's start (WRF-Chem's bookkeeping, "
      "written by the run config's phase_jsolid map); 0: the phase at the current state."),
+    ("mtc_per_call", "Aerosol", "mtc_per_call",
+     "1: ASTEM's mass-transfer coefficients from the wet diameter at the ASTEM call's entry (Aerosol.dp_wet_call, "
+     "written by the run config's mtc_hold map), as WRF-Chem calls aerosolmtc once per ASTEM call; 0: from the "
+     "state's wet diameter."),
 ]
 
 

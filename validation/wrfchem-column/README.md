@@ -23,23 +23,25 @@ Everything here edits copies: a case is a directory holding copies of an EqWeFiC
 |---|---|
 | `build_case.sh` | builds a case of either mode from an EqWeFiC checkout, end to end (the order below) |
 | `wrfchem_paths.py`, `config.example.json` | where the data, the WRF-Chem run, the cases and `run_plan` are (environment variables or a git-ignored `config.json`) |
-| `case/` | the case builder (`make_aerosol_case.py` with `make_chem_case.py`, `set_case_mode.py`) and the case-only model edits of the multi-step comparison (stored-water diagnostics, `apply_secmove_finite.py`, `add_hysw_carry_diag.py`) |
+| `case/` | the case builder (`make_aerosol_case.py` with `make_chem_case.py`, `set_case_mode.py`) and the case-only model edits of the multi-step comparison (stored-water diagnostics, `apply_secmove_finite.py`, `add_hysw_carry_diag.py`, `add_water_mixing.py`, `apply_secmove_gasclip.py`, `apply_mix_fidelity_case.py`; the diagnostic `add_stage_snapshots.py`) |
 | `run_configs/` | the seed run config (`seeds/mx_w.run.json`) and the scripts that turn it into the WRF-Chem-rule and tolerance configs |
-| `model_edits/` | the scripts that wrote the model edits of EqWeFiC #61-#76 (and generated some of their tests). A case built from a checkout that carries those PRs does not need them; they apply the same edits to a case built from an older checkout |
-| `multistep/` | the multi-step driver `msrun.py` (with `stepdata.py`, WRF-Chem's per-step forcing and state) and the run statistics (`metrics.py`, `stats.py`, `summary.py`, `compare_runs.py`, `section_errors.py`, ...) |
-| `analysis/` | single-step comparisons, `compare_cases.py` (two cases, document by document), the free-run drift investigation (`drift/`) and the tolerance-convergence studies (`tolerance/`) |
+| `model_edits/` | the scripts that wrote the model edits of EqWeFiC #61-#76 and #81 (and generated some of their tests). A case built from a checkout that carries those PRs does not need them; they apply the same edits to a case built from an older checkout |
+| `multistep/` | the multi-step driver `msrun.py` (with `stepdata.py`, WRF-Chem's per-step forcing and state), the run statistics (`metrics.py`, `stats.py`, `summary.py`, `compare_runs.py`, `section_errors.py`, ...) and the perturbed single steps of the free-run study (`lam.py`, `attrib.py`) |
+| `analysis/` | single-step comparisons, `compare_cases.py` (two cases, document by document), the free-run drift investigation (`drift/`), the free-run ammonium study (`free_run/`, see `free-run-noise.md`), the reset-run bias study (`reset_bias/`) and the tolerance-convergence studies (`tolerance/`) |
 | `jobs/` | example Slurm scripts: the WRF-Chem run, the integrator build, planning, multi-step runs |
 | `obsolete/` | a script kept for the record only (see the end) |
 | `design-history.md` | the working notes of December 2026 that explain the round 3-8 decisions |
+| `free-run-noise.md` | why WRF-Chem-rule free runs are judged by the reset runs and the gas-plus-particle totals (round 9) |
 
 ## Dependencies
 
 The scripts are plain Python 3 (numpy; netCDF4 for anything that reads the WRF-Chem history) and need nothing that
 is not merged to be committed. To **run** them:
 
-**EqWeFiC.** The model the cases are built from is EqWeFiC's MOSAIC stack, draft PRs #61-#76 (#61 is based on
-main; the others are stacked on it). Branch `section-moving-remap` (#76) carries all of them; build cases from a
-checkout of it until they are merged.
+**EqWeFiC.** The model the cases are built from is EqWeFiC's MOSAIC stack, draft PRs #61-#76, #78, #81 and #82 (#61 is
+based on main; the others are stacked on it in that order). Branch `wrfrule-mtc-per-call` (#82) carries all of them;
+build cases from a checkout of it until they are merged. #80 is a separate line (stacked on #79 and #76, not on #78
+or #81 and #82): it changes only tolerance mode, so WRF-Chem-rule cases do not need it.
 
 | PR | what | model-edit script (`model_edits/`) | run-config script (`run_configs/`) |
 |---|---|---|---|
@@ -55,6 +57,9 @@ checkout of it until they are merged.
 | #74 | re-form each phase after a sub-step on mixed-route sections | `add_mixed_solid_reform.py` | `add_form_elec_map.py` (again) |
 | #75 | sub-step phase from the state; MESA complementarity residual | `add_state_phase.py`, `add_mesa_complementarity.py` | `set_case_mode.py`, `tolerance_schedule.py` |
 | #76 | section moving: WRF-Chem's finite remap over a whole step | `add_secmove_finite_step.py` | `case/apply_secmove_finite.py` |
+| #78 | section moving clips the sixteen host gases at 0 on entry, as `move_sections_initial_conform` does | `case/apply_secmove_gasclip.py` (copies from a checkout of #78) | none (the `secmove` operator already selects the new terms) |
+| #81 | WRF-Chem-rule mixing fidelity: conform's carbonate written back; `dry_dep_driver`'s `epsilc` floor on the mixed values (`r_mixfloor`, `n_mixfloor`, `CBMZColumn.<G>_mixfloor`, switch `mix_floor`) | `model_edits/apply_mix_fidelity.py` | `case/apply_mix_fidelity_case.py` |
+| #82 | ASTEM's mass-transfer coefficients from the wet diameter at the ASTEM call's entry (`dp_wet_call`, switch `mtc_per_call`), as WRF-Chem calls `aerosolmtc` once per call | `model_edits/apply_mtc_per_call.py` | `run_configs/add_mtc_hold.py`; `set_case_mode.py` sets `mtc_per_call` |
 | #80 | one sulfate-poor threshold, X_T >= 2, in every MOSAIC component in tolerance mode | the branch's components (`xt_poor`) | `set_case_mode.py` |
 
 **EarthSciIntegrator.** `plan_one` and `run_plan` from a build that carries these open PRs (on top of main, which
@@ -125,6 +130,7 @@ Each takes a few minutes (no solver runs). What it does, in order:
    | `Rates.skip_evaporating_liquid` (ASTEM_flux_wet's signed equilibrium test, FORTRAN_BUGS B31) | 1 | 0 |
    | `Aerosol.substep_phase_held` (the maps after a sub-step read the phase held from its start) | 1 | 0 |
    | `Mesa.g` | `GasParticle.mesa_rate` (MOSAIC's relaxation) | `GasParticle.mesa_rate_cp` (complementarity residual) |
+   | `Aerosol.mtc_per_call` (ASTEM's kg from the wet diameter at the call's entry, held by the run config's `mtc_hold` map) | 1 | 0 |
    | `xt_poor` of every MOSAIC component that has it (`Ps`, `Conform`, `FormElec*`, `I2E`, `Act`, `Eq`, `Tiny`, `Liq`, `Sol`, `Mix`): the sulfate ratio X_T from which a section is sulfate-poor | each component's default, MOSAIC's own literal (1.9999, > 2 or 2) | 2 in every component (`Aerosol.mode_xt_poor`) |
 
    `--start mosaic-entry` and `--start frame` start from MOSAIC's entry dump or a wrfout frame instead of the test
@@ -139,7 +145,11 @@ Each takes a few minutes (no solver runs). What it does, in order:
    2026-12-07: WRF-Chem's process order, emissions split before mixing, vertmx's theta 0.75 mixing, the ASTEM
    subcycle grouped by level with its sub-step from `ASTEM_calculate_dtmax`, section moving as its own leaf; it was
    written by hand from `couplings/eqatmchem_aerosol_mosaic_order_frzkg_tiny.run.json` and then `mk_runcfg.py` and
-   `mk_mix.py wrf`). Each script edits the previous output; the order matters:
+   `mk_mix.py wrf`). The seed solves the particle-mixing leaf with `banded` (one band solve per column) and the
+   implicit section-moving leaf of the tolerance configs with `block_lu`, not `dense_lu` over the whole column, which
+   spec/run-config.md keeps for toy problems (2026-12-10: a WRF-Chem-rule reset step 364 is bit for bit the same; a
+   tolerance step went from 208 s to 133 s, results within 1e-9 relative). Each script edits the previous output; the
+   order matters:
 
    | step | script | config written |
    |---|---|---|
@@ -160,8 +170,21 @@ Each takes a few minutes (no solver runs). What it does, in order:
    | j | `mk_r7_growth.py mx_w_upd.run.json mx_w_r7.run.json` | section moving reads the growth over the whole ASTEM call, the non-volatile stage included. Must follow d: d moves the non-volatile stage out of the subcycle whose increment section moving read |
    | k | `case/apply_secmove_finite.py <case> <checkout> mx_w_r7.run.json mx_w_r8s.run.json` | section moving as WRF-Chem's finite `move_sections` (one ForwardEuler step, `SecMoveStep.dt_step` bound). With a checkout that has #76 it only checks the documents and rewrites the leaf; with an older one it copies #76's section-moving documents in |
    | l | `case/add_hysw_carry_diag.py <case> mx_w_r8s.run.json mx_w_r8.run.json` | our own stored hysteresis water, carried by section moving and coagulation and between steps (after `add_water_transfer_diag.py`) |
+   | m | `case/add_water_mixing.py <case>` | the stored water and the stored hysteresis water mixed with the other particle quantities (WRF-Chem's vertmx mixes every chem species, `water_a0b` and `hysw_a0b` included), and ASTEM reads the mixed hysteresis water (model, case only; the run config is unchanged, the working case's copy is `mx_w_r9w`) |
+   | n | `case/apply_secmove_gasclip.py <case> <checkout with #78>` | section moving clips the host gases at 0 on entry (#78; with a checkout that has #78 it only checks the documents). No run-config change (`mx_w_r9`); in the 50-step column it changes nothing bit for bit, because no host gas reaches section moving negative |
+   | o | `case/apply_mix_fidelity_case.py <case> mx_w_r8.run.json mx_w_r10.run.json` | #81's edits (idempotent), the same `epsilc` floor on the case-only stored water and hysteresis water, `mix_floor` = 1; the run config gets the map `mix_floor` before gas mixing and after particle mixing (`dry_dep_driver`'s `pblst = max(epsilc, chem)` and `chem = max(epsilc, pblst)`), and the particle mixing leaf freezes `Aerosol.vd_mixed` (`dry_dep_driver` computes the deposition velocity once, before vertmx). Needs m first |
+   | p | `run_configs/add_mtc_hold.py mx_w_r10.run.json mx_w_r11.run.json` | the map `mtc_hold` (`Aerosol.dp_wet_call` <- `Aerosol.dp_wet`) right after the entry MESA solve, where WRF-Chem's ASTEM calls `aerosolmtc`; with `mtc_per_call` = 1 (`set_case_mode.py`, #82) the non-volatile stage and every sub-step use those kg. For a case from a checkout without #82, run `model_edits/apply_mtc_per_call.py <case>/couplings` and `case/set_case_mode.py <case> wrf-chem` first |
 
-   `mx_w_r8.run.json` is the WRF-Chem-rule config; run it with `MSRUN_CARRY_WATER=1 MSRUN_CARRY_HYSW=1`.
+   `mx_w_r11.run.json` is the WRF-Chem-rule config; run it with `MSRUN_CARRY_WATER=1 MSRUN_CARRY_HYSW=1`. A case
+   with `Aerosol.hysw_out` always has it started from the step's hysteresis water by `msrun.py` (ASTEM reads it
+   after step m), whether or not `MSRUN_CARRY_HYSW` is set.
+
+   The diagnostic `case/add_stage_snapshots.py <case> <in> <out>` adds zero-tendency states that copy the aerosol
+   state right after particle mixing, after the ASTEM call and after section moving (`msrun.py` saves them in
+   `end_<K>.npz`) for `analysis/reset_bias/stage_compare.py`; `case/add_astem_snapshots.py <case> <in> <out>` (after
+   it) adds snapshots inside the ASTEM call: the wet diameter, kg of NH3 and HNO3, the gases and the state after the
+   entry MESA solve (to compare with the MOSAIC dump's `mtc_dpwet` and `mtc_kg`), the state after the non-volatile
+   stage, and the diameter and kg the last sub-step used. Neither changes any other state of a WRF-Chem-rule run.
 
    **Tolerance**, continuing from `mx_w_upd`:
 
@@ -192,11 +215,11 @@ of the stack and got the rest from `model_edits/` (each is idempotent and says w
 
 ```bash
 # plan (about a minute and 2 GB for these configs); writes <case>/<plan dir>
-PLAN_ONE=.../plan_one ESD_ROOT=.../EarthSciDiscretizations sbatch jobs/plan.sh <case> mx_w_r8.run.json plan_r8
+PLAN_ONE=.../plan_one ESD_ROOT=.../EarthSciDiscretizations sbatch jobs/plan.sh <case> mx_w_r11.run.json plan_r11
 # 50 steps, free and reset, WRF-Chem rule (about a minute a step)
 RUN_PLAN=.../run_plan WRFCHEM_COLUMN_RUN=... ESD_ROOT=... WRFCHEM_COLUMN_HOME=$PWD/validation/wrfchem-column \
-  sbatch jobs/ms.sh <case> plan_r8 364 50 free  free_r8  1 1
-  sbatch jobs/ms.sh <case> plan_r8 364 25 reset reset_r8 1 1     # and 389 25 into the same outdir
+  sbatch jobs/ms.sh <case> plan_r11 364 50 free  free_r11  1 1
+  sbatch jobs/ms.sh <case> plan_r11 364 25 reset reset_r11 1 1    # and 389 25 into the same outdir
 # tolerance (about 5 minutes a step on 16 threads; a few steps)
   sbatch --cpus-per-task=16 jobs/ms.sh <case> plan_l75_5 364 3 reset reset_l75_5 0 0 16
 ```
@@ -210,7 +233,7 @@ forcing and start state into the derived documents' defaults and runs `run_plan`
   (dynamics) increment, unclipped (a negative is passed on and counted in `negatives.json`); errors accumulate.
 
 `MSRUN_CARRY_WATER=1` also carries the stored aerosol water (`Aerosol.water_out`), `MSRUN_CARRY_HYSW=1` the stored
-hysteresis water (`Aerosol.hysw_out`), both needed by the `mx_w_r8` config. Each step keeps `end_<K>.npz` (the end
+hysteresis water (`Aerosol.hysw_out`), both needed by the `mx_w_r8` and later configs. Each step keeps `end_<K>.npz` (the end
 state in WRF-Chem's units); a job that stops resumes from the steps already written. `MSRUN_KEEP_JSON=1` keeps
 `run_plan`'s full output.
 
@@ -233,7 +256,18 @@ sections, the gas-plus-particle totals, and the particles without the oscillatin
 | `analysis/section34_share.py <case> <K> <outdir> ...` | sections 3 and 4 at levels 8-17 (the section-moving check of #76) |
 | `analysis/compare_cases.py <case A> <case B>` | two cases document by document |
 | `analysis/drift/` | the round 7 free-run drift study: `decomp.py`, `perlev.py`, `ts.py`, `lev1.py`, `colsec.py`, `colerr.py`, `lamcmp.py`, `l1cmp.py`, `na.py`, `vdep.py` (dry deposition velocity replayed from the dumps). They name the working cases and run directories of that study (under `WRFCHEM_COLUMN_CASES` and `WRFCHEM_COLUMN_RUNS`); `perlev.py` takes the case and run as arguments |
+| `multistep/lam.py <case> <plan> <free> <outdir> K:lam,...` | one step from WRF-Chem's start plus lam times the free run's start error (lam = 0 is the reset step, 1 the free step) |
+| `multistep/attrib.py <case> <plan> <free> <outdir> K:group,...` | one step from WRF-Chem's start with one group of start quantities (gases, small sections, section 6, other sections, water, carbonate) taken from the free run |
+| `analysis/free_run/` | the round 9 free-run ammonium study: `nh4map.py` (time-mean error per level and section), `nh4ts.py`, `decomp_ms.py` (start error, reset error, amplification), `lamresp.py` (`lam.py`'s linear and rectified response), `neut.py` (neutralization ratio), `attrib_an.py` (`attrib.py`'s steps) |
+| `analysis/reset_bias/` | the reset run's small signed bias outside the mid-level small sections (round 10: ASTEM's mass-transfer coefficients followed the state from sub-step to sub-step instead of being formed once per ASTEM call; fixed by #82 and step p): `resetbias.py <case> <run> 4\|1\|water` (per level and section), `stage_compare.py <case> <run> [comp] [--cells]` (which stage carries it, with `add_stage_snapshots.py`, against the MOSAIC dump's `chem_in`, `ms_rsub_bef` and `rsub_therm`) |
 | `analysis/tolerance/` | tolerance convergence: `conv.py`, `conv_loc.py` (column differences between 1e-4, 1e-5, 1e-6 runs over WRF-Chem's one-step change), `order.py`, `endcmp.py`, `flags.py` (the regime flags a planned ASTEM document has, for `set_tolerance_mode.py --hold-from`) |
+
+**Judging a WRF-Chem-rule run.** The reset run measures the chemistry step itself and is the acceptance test. A
+free run's gas/particle split is not: the step map reverses and rectifies start errors near the neutralization limit
+of the mid-level small sections, so a free run's ammonium split oscillates around WRF-Chem's by a few tenths of the
+step change, and a slightly drifted coarse section takes up nitrate faster for tens of steps, while the
+gas-plus-particle totals (NH3 + ammonium, HNO3 + nitrate, HCl + chloride) stay matched. Free runs are therefore judged by the reset runs plus the gas-plus-particle totals; `free-run-noise.md`
+has the evidence (`multistep/lam.py`, `attrib.py`, `analysis/free_run/`).
 
 ## Checking a rebuild
 
