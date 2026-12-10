@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Set a MOSAIC column case's mode in its coupled document (idempotent).
+
+usage: set_case_mode.py <case dir> wrf-chem|tolerance
+
+A run config cannot set a model parameter, so the model switches that differ between the two modes are couplings
+of the case's couplings/eqatmchem_scm_aerosol.esm, written here (make_aerosol_case.py --mode calls this): a switch of
+the coupled document's own Aerosol model takes the mode's value as its default; a switch of a mounted component is
+bound by a variable_map entry to an Aerosol parameter mode_<switch> holding the value. The components stay as
+the repository has them.
+
+  switch                               wrf-chem   tolerance
+  Rates.skip_evaporating_liquid        1          0          ASTEM_flux_wet's signed equilibrium test (FORTRAN_BUGS
+                                                             B31): stop all exchange of a liquid section from which
+                                                             every gas would evaporate
+  Aerosol.substep_phase_held           1          0          the maps after an ASTEM sub-step read the phase held
+                                                             from the sub-step's start (the run config writes it with
+                                                             phase_jsolid), not the state's
+
+  Mesa.g (where the case mounts MESA)  GasParticle.mesa_rate  GasParticle.mesa_rate_cp   MOSAIC's rate for its relaxation,
+                                                             or the complementarity residual for a converged solve
+
+A switch the case's model does not have is skipped (a case built from an older checkout).
+"""
+import json
+import sys
+from pathlib import Path
+
+MODES = {"wrf-chem": 1.0, "tolerance": 0.0}
+SWITCHES = [
+    ("skip_evaporating_liquid", "Rates", "skip_evaporating_liquid",
+     "ASTEM_flux_wet's signed equilibrium test (FORTRAN_BUGS B31): 1 stops all exchange of a liquid section from which "
+     "every gas would evaporate, as WRF-Chem does; 0 evaporates it."),
+    ("substep_phase_held", "Aerosol", "substep_phase_held",
+     "1: the maps after an ASTEM sub-step read the phase held from the sub-step's start (WRF-Chem's bookkeeping, "
+     "written by the run config's phase_jsolid map); 0: the phase at the current state."),
+]
+
+
+def has_var(case, top, model, var):
+    ent = top["models"].get(model)
+    if ent is None:
+        return False
+    if "ref" in ent:
+        f = (case / "couplings" / ent["ref"]).resolve()
+        d = json.loads(f.read_text())
+        m = d["models"][ent["model"]] if "model" in ent else next(iter(d["models"].values()))
+    else:
+        m = ent
+    return var in m.get("variables", {})
+
+
+def main():
+    case, mode = Path(sys.argv[1]), sys.argv[2]
+    if mode not in MODES:
+        raise SystemExit(f"mode {mode!r}: wrf-chem or tolerance")
+    val = MODES[mode]
+    p = case / "couplings/eqatmchem_scm_aerosol.esm"
+    doc = json.loads(p.read_text())
+    present = [s for s in SWITCHES if has_var(case, doc, s[1], s[2])]
+    # The values live as parameters of the coupled document's own Aerosol model (inlined into its readers, so no
+    # operator advances it), bound into each switch by variable_map entries.
+    doc["models"].pop("CaseMode", None)
+    aer = doc["models"]["Aerosol"]["variables"]
+    targets = {f"{m}.{v}" for _, m, v, _ in present}
+    doc["coupling"] = [c for c in doc["coupling"] if c.get("to") not in targets]
+    for name, m, v, desc in present:
+        if m == "Aerosol":
+            aer[v]["default"] = val
+            continue
+        aer[f"mode_{name}"] = {"type": "parameter", "units": "1", "default": val,
+                               "description": f"{mode} mode (set_case_mode.py). " + desc}
+        doc["coupling"].append({"type": "variable_map", "from": f"Aerosol.mode_{name}", "to": f"{m}.{v}",
+                                "transform": "param_to_var", "description": f"the {mode} mode's value"})
+    # MESA's residual: MOSAIC's rate for its relaxation (wrf-chem), the complementarity residual for a converged
+    # semismooth Newton solve (tolerance), where the case mounts MESA's unknown and the column has it
+    if "Mesa" in doc["models"] and has_var(case, doc, "GasParticle", "mesa_rate_cp"):
+        src = "GasParticle.mesa_rate" if mode == "wrf-chem" else "GasParticle.mesa_rate_cp"
+        for c in doc["coupling"]:
+            if c.get("to") == "Mesa.g":
+                c["from"] = src
+                c["description"] = ("MOSAIC's MESA rates S - 1 on the bins mesa_ptc decides, for its relaxation"
+                                    if mode == "wrf-chem" else
+                                    "MESA's complementarity residual (S - 1 with the liquid floor; -E/scale where "
+                                    "MESA does not decide), for the semismooth Newton solve")
+    p.write_text(json.dumps(doc, indent=1))
+    print(case, mode, {f"{m}.{v}": val for _, m, v, _ in present})
+
+
+main()

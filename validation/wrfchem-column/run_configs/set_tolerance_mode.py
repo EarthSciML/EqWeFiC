@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Tolerance mode for the ASTEM subcycle (EarthSciIntegrator D209-D211), in place and idempotent.
+
+usage: set_tolerance_mode.py [--hold-from <derived/astem.rhs.esm>] [--drop NAME ...] [--mesa-previous] <run config> [...]
+
+On a config whose `astem_substeps` subcycle has a `tolerance` (WRF-rule configs, `limits` without
+`tolerance`, are refused and left alone):
+  - the ASTEM leaf is ROS2 (second order, a W-method) without `freeze`, without `implicit_solve` and
+    without WRF's per-gas semi-implicit form (a `Rates.dt_semi` binding is dropped):
+    the frozen mass-transfer coefficients lag and make the sub-step first order (D210);
+  - `tolerance.hold` lists the regime flags the ASTEM leaf reads (phase, path and case flags decided
+    from the state), held over each step-doubling trial so the whole sub-step and both halves use the
+    same regime (D209), plus CBMZColumn.conv (already held per step; listing it lets the runtime keep
+    the trial's first sample instead of re-evaluating the held document at every step);
+  - MESA is left as the config has it (MOSAIC's relaxation at residual 0.01, accepted at maxiter). With
+    --mesa-previous every MESA solve node of the subcycle warm-starts from its previous solution instead.
+    A tighter MESA residual is not set: MOSAIC's relaxation converges only like 1/iterations and stalls on
+    supersaturated salts with no liquid to form them, and Newton fails on dry bins (2026-12-08 study, D209-D211
+    report); at 0.01 the starting guess moves the gases and aerosol by under 1e-4 of the step's change.
+The first sub-step is estimated by the runtime (D211); nothing in the config sets it.
+
+The model must have the evaporating-liquid shortcut off (Rates.skip_evaporating_liquid = 0, EqWeFiC's
+default; WRF-rule cases set it to 1 in components/aerosol/mosaic/astem_rate_assembly.esm), so a
+tolerance-mode case must not be a copy of a WRF-rule case's components without resetting it.
+
+The hold list depends on the model version: an entry the ASTEM leaf does not read (directly, not only
+through another entry) is refused by the planner (subcycle_hold_invalid); drop it with --drop, or
+derive the list from a planned derived/astem.rhs.esm with --hold-from (the observeds whose value is a
+finite set of codes decided by comparing a continuous value, or MOSAIC's phase-path template).
+"""
+import json
+import sys
+
+HOLD = ["Act.poor", "Conform.poor", "Conform.regime", "Eq.all_liquid", "Eq.all_solid", "I2E.msa_short",
+        "I2E.poor", "Liq.case1", "Liq.case2", "Liq.eq4_on", "Liq.has_nh3", "Liq.mc_h_from_cl",
+        "Liq.mc_h_from_no3", "Mix.case3", "Mix.case4", "Mix.case4a", "Mix.case4b", "Mix.on_l_nh4cl",
+        "Mix.on_l_nh4no3", "Mix.wet", "NonVol.nh3_ok", "Ps.path", "Rates.liquid_skip", "Rates.n_evap_s",
+        "Rates.route_mix", "Rates.semi_on", "Sol.case1", "Sol.case2", "Sol.case3", "Sol.dry_case3a",
+        "Sol.on_nh4cl", "Sol.on_nh4no3", "Sol.prod_nh4cl", "Sol.prod_nh4no3", "CBMZColumn.conv"]
+NOTE = (" 2026-12-08 tolerance mode (EarthSciIntegrator D209-D211): ASTEM leaf ROS2 without freeze, regime "
+        "flags held over each step-doubling trial (tolerance.hold){mesa}.")
+
+
+def regime_flags(path):
+    """flags.py's selection on a derived ASTEM right-hand-side document."""
+    d = json.load(open(path))
+    CMP = {'<', '<=', '>', '>=', '==', '!='}
+    TEMPLATES = {'mesa_path'}
+    eqs, states = {}, set()
+    for m in d['models'].values():
+        for eq in m.get('equations', []):
+            if isinstance(eq['lhs'], str):
+                eqs[eq['lhs']] = eq['rhs']
+            elif eq['lhs'].get('op') == 'D':
+                states.add(eq['lhs']['args'][0])
+    varying = lambda v: v in states or v in eqs
+
+    def names(e, out):
+        if isinstance(e, str):
+            out.add(e)
+        elif isinstance(e, dict):
+            for k, v in e.items():
+                if k not in ('op', 'output_idx', 'ranges', 'name', 'wrt'):
+                    names(v, out)
+        elif isinstance(e, list):
+            for v in e:
+                names(v, out)
+        return out
+    finite = set()
+
+    def fin(e, idx=()):
+        if isinstance(e, (int, float)):
+            return True
+        if isinstance(e, str):
+            return e in finite or e in idx or not varying(e)
+        if isinstance(e, dict):
+            op = e.get('op')
+            if op == 'const' or op in CMP | {'and', 'or', 'not'}:
+                return True
+            if op == 'ifelse':
+                return fin(e['args'][1], idx) and fin(e['args'][2], idx)
+            if op in ('+', '-', '*'):
+                return all(fin(a, idx) for a in e['args'])
+            if op == 'faq':
+                return fin(e['expr'], tuple(e.get('output_idx', ())) + tuple(idx))
+            if op == 'makearray':
+                return all(fin(v, idx) for v in e.get('values', []))
+            if op == 'index':
+                return fin(e['args'][0], idx)
+            if op == 'apply_operator':
+                return e['name'] in TEMPLATES
+        return False
+    changed = True
+    while changed:
+        changed = False
+        for k, r in eqs.items():
+            if k not in finite and isinstance(r, dict) and r.get('op') != 'const' and fin(r):
+                finite.add(k)
+                changed = True
+
+    def decides(e):
+        if isinstance(e, dict):
+            op = e.get('op')
+            if op == 'faq':
+                return decides(e['expr'])
+            if op in CMP:
+                return any(varying(v) and v not in finite for v in names(e['args'], set()))
+            if op == 'apply_operator' and e['name'] in TEMPLATES:
+                return True
+            return any(decides(v) for k, v in e.items() if k != 'op')
+        if isinstance(e, list):
+            return any(decides(v) for v in e)
+        return False
+    return sorted(k for k in finite if decides(eqs[k])) + ["CBMZColumn.conv"]
+
+
+def find(n, key):
+    if isinstance(n, dict):
+        if n.get("id") == key or n.get("leaf") == key:
+            return n
+        for v in n.values():
+            r = find(v, key)
+            if r is not None:
+                return r
+    elif isinstance(n, list):
+        for v in n:
+            r = find(v, key)
+            if r is not None:
+                return r
+    return None
+
+
+args = sys.argv[1:]
+hold, drop, files, mesa_previous = list(HOLD), set(), [], False
+while args:
+    a = args.pop(0)
+    if a == "--hold-from":
+        hold = regime_flags(args.pop(0))
+    elif a == "--mesa-previous":
+        mesa_previous = True
+    elif a == "--drop":
+        drop.add(args.pop(0))
+    else:
+        files.append(a)
+hold = [h for h in hold if h not in drop]
+for p in files:
+    d = json.load(open(p))
+    sub = find(d["schedule"], "astem_substeps")
+    if sub is None or "tolerance" not in sub:
+        raise SystemExit(f"{p}: no astem_substeps subcycle with a tolerance (a WRF-rule config?)")
+    leaf = find(sub["subcycle"], "astem")
+    leaf["alg"] = "ROS2"
+    for k in ("freeze", "implicit_solve"):
+        leaf.pop(k, None)
+    # WRF-Chem's per-gas semi-implicit update (Rates.dt_semi bound to the sub-step) is WRF's scheme;
+    # tolerance mode integrates the instantaneous rates (dt_semi = 0, the default).
+    leaf.get("bind_dt", {}).pop("Rates.dt_semi", None)
+    sub["tolerance"]["hold"] = list(hold)
+    mesas = [n for n in sub["subcycle"]["sequence"] if n.get("solve") == "mesa"]
+    if mesa_previous:
+        for mesa in mesas:
+            mesa["warm_start"] = "previous"
+    note = NOTE.format(mesa=", MESA warm start previous" if mesa_previous else "")
+    if note not in d.get("description", ""):
+        d["description"] = d.get("description", "") + note
+    json.dump(d, open(p, "w"), indent=1, ensure_ascii=False)
+    print("ok", p, len(hold), "held; MESA nodes", [m.get("id") for m in mesas])
