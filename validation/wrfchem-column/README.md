@@ -55,6 +55,7 @@ checkout of it until they are merged.
 | #74 | re-form each phase after a sub-step on mixed-route sections | `add_mixed_solid_reform.py` | `add_form_elec_map.py` (again) |
 | #75 | sub-step phase from the state; MESA complementarity residual | `add_state_phase.py`, `add_mesa_complementarity.py` | `set_case_mode.py`, `tolerance_schedule.py` |
 | #76 | section moving: WRF-Chem's finite remap over a whole step | `add_secmove_finite_step.py` | `case/apply_secmove_finite.py` |
+| #80 | one sulfate-poor threshold, X_T >= 2, in every MOSAIC component in tolerance mode | the branch's components (`xt_poor`) | `set_case_mode.py` |
 
 **EarthSciIntegrator.** `plan_one` and `run_plan` from a build that carries these open PRs (on top of main, which
 has the grouped subcycles of D196, map nodes, `uses_increment` and leaf `bind_dt` the seed uses):
@@ -124,6 +125,7 @@ Each takes a few minutes (no solver runs). What it does, in order:
    | `Rates.skip_evaporating_liquid` (ASTEM_flux_wet's signed equilibrium test, FORTRAN_BUGS B31) | 1 | 0 |
    | `Aerosol.substep_phase_held` (the maps after a sub-step read the phase held from its start) | 1 | 0 |
    | `Mesa.g` | `GasParticle.mesa_rate` (MOSAIC's relaxation) | `GasParticle.mesa_rate_cp` (complementarity residual) |
+   | `xt_poor` of every MOSAIC component that has it (`Ps`, `Conform`, `FormElec*`, `I2E`, `Act`, `Eq`, `Tiny`, `Liq`, `Sol`, `Mix`): the sulfate ratio X_T from which a section is sulfate-poor | each component's default, MOSAIC's own literal (1.9999, > 2 or 2) | 2 in every component (`Aerosol.mode_xt_poor`) |
 
    `--start mosaic-entry` and `--start frame` start from MOSAIC's entry dump or a wrfout frame instead of the test
    (single-step checks against `analysis/compare_mosaic_step.py`, `compare_aerosol_frame.py`).

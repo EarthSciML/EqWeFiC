@@ -4,8 +4,8 @@
 usage: make_aerosol_case.py <eqwefic checkout> <case dir> --test <id> [--start test|mosaic-entry|frame] --mode wrf-chem|tolerance
                             [--frame S] [--run-config <run.json>]...
   --mode sets the couplings that differ between the WRF-Chem-rule (validation) and converged tolerance (science)
-  runs, via set_case_mode.py: skip_evaporating_liquid, Aerosol.substep_phase_held and the residual coupled into
-  Mesa.g.
+  runs, via set_case_mode.py: skip_evaporating_liquid, Aerosol.substep_phase_held, the residual coupled into
+  Mesa.g and the sulfate-poor threshold xt_poor of the MOSAIC components (2 in all of them in tolerance mode).
 
 1. make_chem_case.py --doc couplings/eqatmchem_scm_aerosol.esm --kelvin (the test's values as the
    document's defaults; Kelvin.aw -> GasParticle.ah2o_a).
@@ -160,5 +160,5 @@ elif a.start == "frame":
     (case / "frame_ref.json").write_text(json.dumps(ref))
 docp.write_text(json.dumps(doc, indent=1))
 print("start", a.start, "; MESA mounted; given elec_s_mesa dropped:", given_mesa is not None)
-# 4. The mode's model switches (Rates.skip_evaporating_liquid, Aerosol.substep_phase_held) as couplings
+# 4. The mode's model switches (Rates.skip_evaporating_liquid, Aerosol.substep_phase_held, the components' xt_poor) as couplings
 subprocess.run([sys.executable, str(HERE / "set_case_mode.py"), a.case, a.mode], check=True)
