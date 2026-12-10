@@ -14,7 +14,7 @@
 # Needs WRFCHEM_COLUMN_RUN (the WRF-Chem run of jobs/wrf_span.sh) for the step's defaults, and python3 with numpy
 # and netCDF4. Runs in a few minutes on a login node (no solver runs); see README.md for what each script does.
 #
-# wrf-chem   the WRF-Chem-rule (validation) case and run config couplings/mx_w_r11.run.json: every ASTEM, MESA,
+# wrf-chem   the WRF-Chem-rule (validation) case and run config couplings/mx_w_r12.run.json: every ASTEM, MESA,
 #            Kelvin and section-moving procedure as WRF-Chem does it, so a step reproduces WRF-Chem's.
 # tolerance  the converged (science) case and run configs couplings/t_h75_{4,5,6}.run.json ("held") and
 #            t_l75_{4,5,6}.run.json ("located"): ASTEM sub-steps by step-doubling error control at reltol 1e-4..1e-6.
@@ -37,6 +37,7 @@ $PY "$H/case/add_water_out_diag.py" "$CASE"
 $PY "$H/case/add_water_phase_diag.py" "$CASE"
 $PY "$H/case/add_water_transfer_diag.py" "$CASE"
 $PY "$H/case/add_water_update_diag.py" "$CASE"
+$PY "$H/case/add_water_nuc_diag.py" "$CASE"
 
 # 4. run configs, from the seed (the WRF-Chem-rule multi-step config of 2026-12-07)
 C=$CASE/couplings
@@ -61,7 +62,9 @@ if [ $MODE = wrf-chem ]; then
   $PY "$H/case/apply_secmove_gasclip.py" "$CASE" "$SRC"              # host gases clipped at section moving (#78)
   $PY "$H/case/apply_mix_fidelity_case.py" "$CASE" mx_w_r8.run.json mx_w_r10.run.json  # epsilc floor, carbonate (#81)
   $PY "$R/add_mtc_hold.py" mx_w_r10.run.json mx_w_r11.run.json         # kg once per ASTEM call (#82)
-  echo "WRF-Chem-rule run config: $C/mx_w_r11.run.json (run with MSRUN_CARRY_WATER=1 MSRUN_CARRY_HYSW=1)"
+  $PY "$R/add_mesa_lag_water.py" "$CASE" mx_w_r11.run.json mx_w_r12.run.json  # stored water at MESA's last evaluation
+  $PY "$R/set_astem_dtmax.py" --check mx_w_r12.run.json               # the sub-step limit is module_mosaic_therm.F's
+  echo "WRF-Chem-rule run config: $C/mx_w_r12.run.json (run with MSRUN_CARRY_WATER=1 MSRUN_CARRY_HYSW=1)"
 else
   $PY "$R/wrf_to_tolerance.py" mx_w_upd.run.json r6_tol.run.json --reltol 1e-4
   $PY "$R/set_astem_abstol.py" r6_tol.run.json
