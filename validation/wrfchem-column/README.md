@@ -175,6 +175,10 @@ Each takes a few minutes (no solver runs). What it does, in order:
    Other tolerance experiments: `tolerance_variants.py` (leaf algorithm, freeze, fixed sub-steps, MESA warm start
    and residual), `mk_mix.py ... retol` (tolerance-mode mixing: banded Rodas4, `Aerosol.vd_mixed` frozen).
 
+In tolerance mode every state of the ASTEM leaf takes part in the step-doubling error control, diagnostic states
+included: adding or removing a case-only diagnostic state changes the step sizes, so results then agree only to the
+tolerance, not bit for bit (the working case `t75` had a hand-added mixed-route time diagnostic that no script makes).
+
 A case's mode is in its model, not in its run configs: a run config of one mode planned on a case of the other mode
 mixes the two. `python3 case/set_case_mode.py <case> wrf-chem|tolerance` switches a case (idempotent).
 
