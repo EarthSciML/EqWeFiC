@@ -12,6 +12,10 @@ On a config whose `astem_substeps` subcycle has a `tolerance` (WRF-rule configs,
     from the state), held over each step-doubling trial so the whole sub-step and both halves use the
     same regime (D209), plus CBMZColumn.conv (already held per step; listing it lets the runtime keep
     the trial's first sample instead of re-evaluating the held document at every step);
+  - `tolerance.reuse_jacobian` is true: the ROS2 leaf forms its Jacobian once per start point and reuses it for
+    every later step of a step-doubling trial from that point (EarthSciIntegrator draft PR #219, decision D219;
+    ROS2 only, the Julia runtime refuses it). On this column the results are bit-identical, about 6% faster;
+    a planner without #219 refuses the key;
   - MESA is left as the config has it (MOSAIC's relaxation at residual 0.01, accepted at maxiter). With
     --mesa-previous every MESA solve node of the subcycle warm-starts from its previous solution instead.
     A tighter MESA residual is not set: MOSAIC's relaxation converges only like 1/iterations and stalls on
@@ -39,6 +43,8 @@ HOLD = ["Act.poor", "Conform.poor", "Conform.regime", "Eq.all_liquid", "Eq.all_s
         "Sol.on_nh4cl", "Sol.on_nh4no3", "Sol.prod_nh4cl", "Sol.prod_nh4no3", "CBMZColumn.conv"]
 NOTE = (" 2026-12-08 tolerance mode (EarthSciIntegrator D209-D211): ASTEM leaf ROS2 without freeze, regime "
         "flags held over each step-doubling trial (tolerance.hold){mesa}.")
+NOTE_REUSE = (" 2026-12-10: tolerance.reuse_jacobian (EarthSciIntegrator D219, ROS2 only): the Jacobian reused per "
+              "start point of a step-doubling trial.")
 
 
 def regime_flags(path):
@@ -156,6 +162,7 @@ for p in files:
     # tolerance mode integrates the instantaneous rates (dt_semi = 0, the default).
     leaf.get("bind_dt", {}).pop("Rates.dt_semi", None)
     sub["tolerance"]["hold"] = list(hold)
+    sub["tolerance"]["reuse_jacobian"] = True   # EarthSciIntegrator #219 (D219), ROS2 only
     mesas = [n for n in sub["subcycle"]["sequence"] if n.get("solve") == "mesa"]
     if mesa_previous:
         for mesa in mesas:
@@ -163,5 +170,7 @@ for p in files:
     note = NOTE.format(mesa=", MESA warm start previous" if mesa_previous else "")
     if note not in d.get("description", ""):
         d["description"] = d.get("description", "") + note
+    if NOTE_REUSE not in d.get("description", ""):
+        d["description"] = d.get("description", "") + NOTE_REUSE
     json.dump(d, open(p, "w"), indent=1, ensure_ascii=False)
     print("ok", p, len(hold), "held; MESA nodes", [m.get("id") for m in mesas])
