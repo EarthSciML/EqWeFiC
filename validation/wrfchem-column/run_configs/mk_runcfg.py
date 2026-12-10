@@ -11,7 +11,7 @@ for k, v in ops.items():
 d['operators'] = new
 seq = d['schedule']['sequence']
 i = next(n for n, x in enumerate(seq) if x.get('id') == 'astem_substeps')
-seq.insert(i + 1, {"id": "section_moving", "leaf": "secmove", "alg": "BackwardEuler", "dt": "step", "linsolve": "dense_lu",
+seq.insert(i + 1, {"id": "section_moving", "leaf": "secmove", "alg": "BackwardEuler", "dt": "step", "linsolve": "block_lu",
                    "jacobian": "symbolic", "uses_increment": [{"from": "astem_substeps", "states": {"Aerosol.r_grown": "Aerosol.r"}}]})
 if theta:
     pm = next(x for x in seq if x.get('leaf') == 'particle_mix')
