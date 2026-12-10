@@ -8,6 +8,9 @@
         mode = reset : every step starts from WRF's chemistry start of that step
      Every step: the plan's derived documents get that step's forcing and start state as defaults
      (a copy of the plan directory per step), run_plan runs it over the 60 s chemistry step.
+     MSRUN_SERVE=1: one run_plan process for all the steps (run_plan --serve, EarthSciIntegrator D218):
+     the plan is loaded once and each step's forcing and start state are sent to it as the run's
+     values, with the same results as a plan copy per step.
 """
 import json
 import os
@@ -37,6 +40,7 @@ CARRY_WATER = os.environ.get("MSRUN_CARRY_WATER") == "1"
 # (Aerosol.hysw_out) plus WRF-Chem's between-step increment. Off: every step takes WRF-Chem's start-of-step value
 # (Aerosol.hysw_out too, when the case has it: with add_water_mixing.py ASTEM reads it).
 CARRY_HYSW = os.environ.get("MSRUN_CARRY_HYSW") == "1"
+SERVE = os.environ.get("MSRUN_SERVE") == "1"
 
 
 def case_mw(case):
@@ -136,6 +140,33 @@ def run_step(pdir, outjson, log):
     return time.time() - t
 
 
+class Server:
+    """One `run_plan --serve` process (EarthSciIntegrator D218): the plan loaded once, one run per step."""
+
+    def __init__(self, plan, log):
+        self.log_path = log
+        self.log = open(log, "a")
+        self.proc = subprocess.Popen([P.get("run_plan"), "--serve", str(plan)], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1)
+
+    def run(self, vals, outjson):
+        t = time.time()
+        self.proc.stdin.write(json.dumps({"values": vals, "json": str(outjson)}) + "\n")
+        self.proc.stdin.flush()
+        line = self.proc.stdout.readline()
+        if not line:
+            raise SystemExit(f"run_plan --serve ended ({self.proc.wait()}), see {self.log_path}")
+        r = json.loads(line)
+        if not r["ok"]:
+            raise SystemExit(f"run_plan --serve: {r['error']}")
+        return time.time() - t
+
+    def close(self):
+        self.proc.stdin.close()
+        self.proc.wait()
+        self.log.close()
+
+
 def end_state(outjson, K, mw):
     """Our state at the end of step K in WRF's units (gas ppmv, aerosol mol/mol, 1/mol)."""
     r = json.load(open(outjson))
@@ -201,6 +232,7 @@ def run(case, plan, K0, N, mode, outdir):
     set_hysw_out = CARRY_HYSW or case_has_hysw_out(case)
     prev = None
     clips = {}
+    server = Server(plan, outdir / "serve_log.txt") if SERVE else None
     for K in range(K0, K0 + N):
         done = outdir / f"end_{K}.npz"
         if done.exists():   # resume: a step already run
@@ -241,9 +273,12 @@ def run(case, plan, K0, N, mode, outdir):
             print(f"step {K} {mode}: START has {neg['count']} negative values, most negative {neg['min']:.3e} ({neg['where']})", flush=True)
         vals = start_values(K, st, mw, set_hysw_out)
         pdir = outdir / f"plan_{K}"
-        edit_plan(plan, pdir, vals)
         oj = outdir / f"out_{K}.json"
-        dt = run_step(pdir, oj, outdir / f"log_{K}.txt")
+        if server:
+            dt = server.run(vals, oj)
+        else:
+            edit_plan(plan, pdir, vals)
+            dt = run_step(pdir, oj, outdir / f"log_{K}.txt")
         prev = end_state(oj, K, mw)
         # check the start the run used is the one we meant
         assert np.allclose(prev["r0"], np.asarray(st["r"]), rtol=1e-14, atol=0), K
@@ -256,13 +291,16 @@ def run(case, plan, K0, N, mode, outdir):
         extra = {k: prev[k] for k in prev if k in ("water", "hysw") or k.startswith("snap_")}
         np.savez_compressed(outdir / f"end_{K}.npz", r=prev["r"], n=prev["n"], **extra,
                             **{f"gas_{k}": v for k, v in prev["gas"].items()})
-        shutil.rmtree(pdir)
+        if not server:
+            shutil.rmtree(pdir)
         if not os.environ.get("MSRUN_KEEP_JSON"):
             os.remove(oj)
         eneg = negatives(prev)
         clips[K]["end"] = eneg
         print(f"step {K} {mode}: {dt:.1f} s, negative at start {clips[K]['count']}, at end {eneg['count']}"
               + (f" (most negative {eneg['min']:.3e}, {eneg['where']})" if eneg["count"] else ""), flush=True)
+    if server:
+        server.close()
     cf = outdir / "negatives.json"
     old = json.load(open(cf))["negatives"] if cf.exists() else {}
     old.update({str(k): v for k, v in clips.items()})
