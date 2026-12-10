@@ -11,7 +11,14 @@ replays (wrf-chem170/kernels/movesect_driver) at growth fractions d1 and d2,
 Richardson-extrapolated:  R = (d2 R(d1) - d1 R(d2))/(d2 - d1),
 R(d) = (rsub_exit - rsub_entry)/(d dtchem).
 
-usage: fill_mosaic_movesect_tests.py <dump_dir> <replay_dir> <component.esm> step [step ...]
+FINITE-STEP tests (steps given after --finite): the same component with dt_step = dtchem, which makes dnum_dt and
+dq_dt WRF's own move_sections over the step's whole growth, written as a rate. Inputs are move_sections' entry state
+(the POST-growth rsub it is called with, ms_rsub_bef), drymass_aftgrow and drydens_aftgrow as the state's dry mass and
+density, and the step's growth dvdt = (drymass_aftgrow/drydens_aftgrow - drymass_pregrow/drydens_pregrow)/dtchem,
+dmdt = (drymass_aftgrow - drymass_pregrow)/dtchem. Expected: (exit - entry)/dtchem of the REAL64 replay at the
+full growth (r_<step>_1.json, ESM_MS_DELTA=1).
+
+usage: fill_mosaic_movesect_tests.py <dump_dir> <replay_dir> <component.esm> step [step ...] [--finite step ...]
 The numbers are extracted mechanically; the component and the test structure
 are hand-written (CLAUDE.md).
 """
@@ -27,6 +34,10 @@ from esm_compact_json import dumps  # noqa: E402
 D1, D2 = '1e-2', '2e-2'
 REL = 1.0e-5          # relative bound
 FLOOR = 1.0e-6        # absolute floor, as a fraction of the largest |rate| of that quantity in the test
+FREL = 1.0e-9         # finite-step tests: relative bound (real64 against real64)
+FFLOOR = 1.0e-12      # finite-step tests: absolute floor, as a fraction of the largest |rate| or |content|/dt of that
+                      # quantity on the level
+TINY = 1.0e-250       # finite-step tests: a level-scale below this counts as this (all-zero rows)
 
 
 def limit(rep_dir, step, dt):
@@ -68,8 +79,73 @@ HAND = (
     "in real64 on these inputs exactly as for the capture steps, is the reference; same extraction and tolerance."
 )
 
+FDESC = (
+    "FINITE STEP, model step {step}, the whole 59-level column x 8 sections, dt_step = dtchem = {dt:g} s: dnum_dt and dq_dt "
+    "are WRF-Chem's own move_sections over the step's whole growth written as a rate, (exit - entry)/dtchem, so that one "
+    "ForwardEuler step of dtchem from move_sections' entry state reproduces its exit state. Inputs: move_sections' entry "
+    "state (rsub after the step's growth, ms_rsub_bef: the number and the ten components, the hysteresis water, the "
+    "water), drymass_aftgrow and drydens_aftgrow, and the growth over the step as rates, dvdt = (drymass_aftgrow/"
+    "drydens_aftgrow - drymass_pregrow/drydens_pregrow)/dtchem and dmdt = (drymass_aftgrow - drymass_pregrow)/dtchem. "
+    "Reference: the REAL64 replay of move_sections at the full growth (wrf-chem170/kernels/movesect_driver, "
+    "chem170_scm/movesect64/r_{step}_1.json, ESM_MS_DELTA=1), whose real32 build reproduces the in-model exit state bit "
+    "for bit. Real64 because WRF's real32 call forms each section's second share as 1 minus a number close to 1 "
+    "(FORTRAN_BUGS N125). Tolerance rel 1e-9 or 1e-12 of the largest rate of the quantity in the step: real64 against "
+    "real64; the pre-growth volume is formed here as the post-growth one less the growth, a round-off of order 1e-16.")
+
+
+def finite_test(dump_dir, rep_dir, step):
+    src = (f'{rep_dir}/{step}.json' if step.startswith('hand')
+           else f'{dump_dir}/esm_dump_mosaic_{step}.json')
+    v = esm_dump.load(src)['vars']
+    r = esm_dump.load(f'{rep_dir}/r_{step}_1.json')['vars']
+    dt = float(v['dtchem'])
+    nb, nc = int(v['nsize_aer']), int(v['ncomp_plustracer_aer'])
+    mp = np.asarray(v['massptr_aer']).reshape(nc, nb, order='F') - 1
+    npt = np.asarray(v['numptr_aer']) - 1
+    rows = np.vstack([mp, (np.asarray(v['hyswptr_aer']) - 1)[None, :],
+                      (np.asarray(v['waterptr_aer']) - 1)[None, :]])
+    bef, aft, grow = r['ms_rsub_bef_replay'], r['ms_rsub_aft_replay'], r['ms_grow_replay']
+    nk = bef.shape[1]
+    num = bef[npt, :].T
+    q = np.transpose(bef[rows, :], (2, 1, 0))
+    mpre, dpre, maft, daft = (grow[i].T for i in range(4))
+    dvdt = (maft/daft - mpre/dpre)/dt
+    dmdt = (maft - mpre)/dt
+    assert np.all(np.isfinite(dvdt)) and np.all(np.isfinite(dmdt)), step
+    R = (aft - bef)/dt
+    dnum = R[npt, :].T
+    dq = np.transpose(R[rows, :], (2, 1, 0))
+    asserts = []
+    # absolute floor per level: FFLOOR times that level's largest |rate| or |content|/dt of the quantity (rounding in
+    # a transfer scales with the content it moves, which can be a neighbouring section's), so a level whose sections
+    # are all small (the empty level of the perturbed tests) is checked at its own scale
+    for k in range(nk):
+        fl = FFLOOR*max(np.abs(dnum[k]).max(), np.abs(num[k]).max()/dt, TINY)
+        for j in range(nb):
+            asserts.append({'variable': f'dnum_dt[{k+1},{j+1}]', 'time': 0.0, 'expected': float(dnum[k, j]),
+                            'tolerance': {'rel': FREL, 'abs': float(fl)}})
+    for s_ in range(q.shape[2]):
+        for k in range(nk):
+            fl = FFLOOR*max(np.abs(dq[k, :, s_]).max(), np.abs(q[k, :, s_]).max()/dt, TINY)
+            for j in range(nb):
+                asserts.append({'variable': f'dq_dt[{k+1},{j+1},{s_+1}]', 'time': 0.0,
+                                'expected': float(dq[k, j, s_]), 'tolerance': {'rel': FREL, 'abs': float(fl)}})
+    return {
+        'id': f'movesect_finite_s{step}',
+        'description': FDESC.format(step=step, dt=dt),
+        'time_span': {'start': 0.0, 'end': 0.0},
+        'parameter_overrides': {
+            'num': num.tolist(), 'q': q.tolist(), 'drymass': maft.tolist(), 'drydens': daft.tolist(),
+            'dvdt': dvdt.tolist(), 'dmdt': dmdt.tolist(), 'dt_step': dt},
+        'assertions': asserts}
+
+
 def main():
     dump_dir, rep_dir, comp, steps = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+    finite = []
+    if '--finite' in steps:
+        i = steps.index('--finite')
+        steps, finite = steps[:i], steps[i + 1:]
     doc = json.load(open(comp))
     model = doc['models']['MosaicSectionMoving']
     tests = []
@@ -113,6 +189,8 @@ def main():
                 'num': num.tolist(), 'q': q.tolist(),
                 'drymass': mpre.tolist(), 'drydens': dpre.tolist(), 'dvdt': dvdt.tolist()},
             'assertions': asserts})
+    for step in finite:
+        tests.append(finite_test(dump_dir, rep_dir, step))
     model['tests'] = tests
     with open(comp, 'w') as f:
         f.write(dumps(doc) + '\n')
