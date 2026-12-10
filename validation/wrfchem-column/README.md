@@ -74,8 +74,13 @@ has the grouped subcycles of D196, map nodes, `uses_increment` and leaf `bind_dt
 | #211 | D208: a grouped subcycle's groups on threads, bit for bit | `run_plan --threads` (speed only; tolerance runs) |
 | #212 | D209-D211: regime flags held per step-doubling trial, order-matched controller, estimated first step | `set_tolerance_mode.py` (`tolerance.hold`, ROS2) |
 | #214 | D212: regime switches located in step-doubling subcycles | `set_tolerance_locate.py --locate` (the `t_l75_*` configs) |
+| #215 | D213: a run's pure-output states (diagnostics nothing reads) left out of error control | tolerance runs of cases with case-only diagnostic states (see the end of section 2) |
+| #218 | D216-D218: faster tolerance-mode runs, bit for bit; `run_plan --serve` (one resident process, the plan loaded once) | `MSRUN_SERVE=1` (`multistep/msrun.py`, section 3) |
+| #219 | D219: `tolerance.reuse_jacobian`, a Rosenbrock (ROS2 only) leaf's Jacobian reused per start point of a step-doubling trial | `set_tolerance_mode.py` (writes `reuse_jacobian: true`) |
 
-The WRF-Chem-rule configs need #203, #204, #205 and #210; the tolerance configs also #211, #212 and #214.
+The WRF-Chem-rule configs need #203, #204, #205 and #210; the tolerance configs also #211, #212, #214 and #219
+(#219 is stacked on #218, which is on #216), and #215 for tolerance step sizes independent of case-only
+diagnostics. `MSRUN_SERVE=1` needs #218.
 `jobs/build_integrator.sh` builds both binaries. The planner also reads EarthSciDiscretizations' rules from
 `ESD_ROOT` (the December 2026 runs used main at f233e91).
 
@@ -140,7 +145,8 @@ Each takes a few minutes (no solver runs). What it does, in order:
 3. Case-only diagnostics of the comparison, all on `couplings/eqatmchem_scm_aerosol.esm` and its neighbours:
    `add_water_out_diag.py` (the state `Aerosol.water_out` the run configs' maps write), `add_water_phase_diag.py`,
    `add_water_transfer_diag.py` (section moving and coagulation carry the stored water, as WRF-Chem carries its rsub
-   water), `add_water_update_diag.py`. These four must run in this order.
+   water), `add_water_update_diag.py`, `add_water_nuc_diag.py` (nucleation adds water to the stored water, as
+   `mosaic_newnuc_1clm` does). These five must run in this order.
 4. Run configs, from the seed `run_configs/seeds/mx_w.run.json` (the WRF-Chem-rule multi-step config of
    2026-12-07: WRF-Chem's process order, emissions split before mixing, vertmx's theta 0.75 mixing, the ASTEM
    subcycle grouped by level with its sub-step from `ASTEM_calculate_dtmax`, section moving as its own leaf; it was
@@ -175,7 +181,10 @@ Each takes a few minutes (no solver runs). What it does, in order:
    | o | `case/apply_mix_fidelity_case.py <case> mx_w_r8.run.json mx_w_r10.run.json` | #81's edits (idempotent), the same `epsilc` floor on the case-only stored water and hysteresis water, `mix_floor` = 1; the run config gets the map `mix_floor` before gas mixing and after particle mixing (`dry_dep_driver`'s `pblst = max(epsilc, chem)` and `chem = max(epsilc, pblst)`), and the particle mixing leaf freezes `Aerosol.vd_mixed` (`dry_dep_driver` computes the deposition velocity once, before vertmx). Needs m first |
    | p | `run_configs/add_mtc_hold.py mx_w_r10.run.json mx_w_r11.run.json` | the map `mtc_hold` (`Aerosol.dp_wet_call` <- `Aerosol.dp_wet`) right after the entry MESA solve, where WRF-Chem's ASTEM calls `aerosolmtc`; with `mtc_per_call` = 1 (`set_case_mode.py`, #82) the non-volatile stage and every sub-step use those kg. For a case from a checkout without #82, run `model_edits/apply_mtc_per_call.py <case>/couplings` and `case/set_case_mode.py <case> wrf-chem` first |
 
-   `mx_w_r11.run.json` is the WRF-Chem-rule config; run it with `MSRUN_CARRY_WATER=1 MSRUN_CARRY_HYSW=1`. A case
+   | q | `run_configs/add_mesa_lag_water.py <case> mx_w_r11.run.json mx_w_r12.run.json` | the stored water after a sub-step's MESA update formed at the salts of MESA's last evaluation, as `mesa_ptc` leaves `water_a` when it stops at `nmax_mesa` = 80 (one salt update behind the salts it returns): the salts saved (map `salt_hold`, case-only `Aerosol.e_salt_hold`), MESA run 79 passes (`mesa_phase_last`), `water_phase`, the salts restored (`salt_restore`), MESA run 80 passes from the same start (identical passes), `water_solid` (0 where the section ends all solid). Only the stored-water diagnostic changes; it costs a second MESA solve per sub-step (a reset step went from about 85 s to 145 s) |
+   | r | `run_configs/set_astem_dtmax.py --check mx_w_r12.run.json` | checks that the sub-step limit is `ASTEM_calculate_dtmax` of `module_mosaic_therm.F`, the routine `chem_opt = 170` runs (`h_sub_max` = 100 s; `h_gas_l` over the sum of all liquid-integrated sections' \|phi\| kg). The seed already has it; without `--check` the script writes it. `module_mosaic_astem.F` in the same tree (MOSAIC-2, `dtchem/5` and the larger of the condensing and evaporating sums) is not called by `chem_opt = 170`; `analysis/reset_bias/tape_dtmax.py <astem.tape>` recomputes WRF-Chem's first sub-step at every level from the ASTEM tape under both rules: the first matches to 1.5e-8, the second would give 12 s everywhere |
+
+   `mx_w_r12.run.json` is the WRF-Chem-rule config; run it with `MSRUN_CARRY_WATER=1 MSRUN_CARRY_HYSW=1`. A case
    with `Aerosol.hysw_out` always has it started from the step's hysteresis water by `msrun.py` (ASTEM reads it
    after step m), whether or not `MSRUN_CARRY_HYSW` is set.
 
@@ -192,7 +201,7 @@ Each takes a few minutes (no solver runs). What it does, in order:
    |---|---|---|
    | i | `wrf_to_tolerance.py mx_w_upd.run.json r6_tol.run.json --reltol 1e-4` | the ASTEM subcycle by step doubling (`tolerance`), with a 100 s ceiling instead of `ASTEM_calculate_dtmax` |
    | j | `set_astem_abstol.py r6_tol.run.json` | per-state absolute tolerances (gases 1 molecule cm-3, `Aerosol.r` 1e-20, `Aerosol.n` 1e-2) |
-   | k | `set_tolerance_mode.py --drop NonVol.nh3_ok r6_tol.run.json` | ROS2 ASTEM leaf without freeze or the per-gas update; regime flags held per trial. `NonVol.nh3_ok` is dropped from the held flags because the non-volatile stage is its own leaf here, not in the ASTEM leaf |
+   | k | `set_tolerance_mode.py --drop NonVol.nh3_ok r6_tol.run.json` | ROS2 ASTEM leaf without freeze or the per-gas update; regime flags held per trial; `tolerance.reuse_jacobian` (EarthSciIntegrator #219, D219; bit-identical on this column, about 6% faster). `NonVol.nh3_ok` is dropped from the held flags because the non-volatile stage is its own leaf here, not in the ASTEM leaf |
    | l | `tolerance_schedule.py r6_tol.run.json t_newton.run.json --mesa newton` | no WRF-Chem phase bookkeeping (`phase_jsolid`, `mesa_restart`, `phase_update`, `phase_release`, `jhyst_store` dropped); every MESA solve by semismooth Newton to residual 1e-10 |
    | m | `set_tolerance_locate.py t_newton.run.json t_h75_N.run.json --reltol 1e-N` | the "held" configs at 1e-4, 1e-5, 1e-6 |
    | n | `set_tolerance_locate.py t_newton.run.json t_l75_N.run.json --reltol 1e-N --locate` | the "located" configs: switches located, `Rates.route_solid` held too |
@@ -200,9 +209,14 @@ Each takes a few minutes (no solver runs). What it does, in order:
    Other tolerance experiments: `tolerance_variants.py` (leaf algorithm, freeze, fixed sub-steps, MESA warm start
    and residual), `mk_mix.py ... retol` (tolerance-mode mixing: banded Rodas4, `Aerosol.vd_mixed` frozen).
 
-In tolerance mode every state of the ASTEM leaf takes part in the step-doubling error control, diagnostic states
-included: adding or removing a case-only diagnostic state changes the step sizes, so results then agree only to the
-tolerance, not bit for bit (the working case `t75` had a hand-added mixed-route time diagnostic that no script makes).
+With EarthSciIntegrator #215 (decision D213), a run's pure-output states, the case-only diagnostics that no other
+equation reads (the stage and ASTEM snapshots, for example), are left out of the step-doubling error control, so
+adding or removing one no longer changes the tolerance-mode step sizes, and results stay bit for bit. Without #215
+every state of the ASTEM leaf takes part in the error control, diagnostic states included: adding or removing one
+changes the step sizes, and results then agree only to the tolerance (the working case `t75` had a hand-added
+mixed-route time diagnostic that no script makes). A diagnostic that another equation reads (the stored water
+`Aerosol.water_out`, which coagulation, section moving and dry deposition read) is not a pure output and is
+controlled either way.
 
 A case's mode is in its model, not in its run configs: a run config of one mode planned on a case of the other mode
 mixes the two. `python3 case/set_case_mode.py <case> wrf-chem|tolerance` switches a case (idempotent).
@@ -215,11 +229,11 @@ of the stack and got the rest from `model_edits/` (each is idempotent and says w
 
 ```bash
 # plan (about a minute and 2 GB for these configs); writes <case>/<plan dir>
-PLAN_ONE=.../plan_one ESD_ROOT=.../EarthSciDiscretizations sbatch jobs/plan.sh <case> mx_w_r11.run.json plan_r11
-# 50 steps, free and reset, WRF-Chem rule (about a minute a step)
+PLAN_ONE=.../plan_one ESD_ROOT=.../EarthSciDiscretizations sbatch jobs/plan.sh <case> mx_w_r12.run.json plan_r12
+# 50 steps, free and reset, WRF-Chem rule (about 2.5 minutes a step with mx_w_r12; 1.5 with mx_w_r11)
 RUN_PLAN=.../run_plan WRFCHEM_COLUMN_RUN=... ESD_ROOT=... WRFCHEM_COLUMN_HOME=$PWD/validation/wrfchem-column \
-  sbatch jobs/ms.sh <case> plan_r11 364 50 free  free_r11  1 1
-  sbatch jobs/ms.sh <case> plan_r11 364 25 reset reset_r11 1 1    # and 389 25 into the same outdir
+  sbatch jobs/ms.sh <case> plan_r12 364 50 free  free_r12  1 1
+  sbatch jobs/ms.sh <case> plan_r12 364 25 reset reset_r12 1 1    # and 389 25 into the same outdir
 # tolerance (about 5 minutes a step on 16 threads; a few steps)
   sbatch --cpus-per-task=16 jobs/ms.sh <case> plan_l75_5 364 3 reset reset_l75_5 0 0 16
 ```
@@ -234,7 +248,9 @@ forcing and start state into the derived documents' defaults and runs `run_plan`
 
 `MSRUN_CARRY_WATER=1` also carries the stored aerosol water (`Aerosol.water_out`), `MSRUN_CARRY_HYSW=1` the stored
 hysteresis water (`Aerosol.hysw_out`), both needed by the `mx_w_r8` and later configs. Each step keeps `end_<K>.npz` (the end
-state in WRF-Chem's units); a job that stops resumes from the steps already written. `MSRUN_KEEP_JSON=1` keeps
+state in WRF-Chem's units); a job that stops resumes from the steps already written. `MSRUN_SERVE=1` runs every step in one `run_plan --serve` process (EarthSciIntegrator #218, D218): the plan
+is loaded once and each step's forcing and start state are sent to it as the run's values, with the same results as
+a plan copy per step (its log is `serve_log.txt` in the output directory). `MSRUN_KEEP_JSON=1` keeps
 `run_plan`'s full output.
 
 ## 4. Analysis
