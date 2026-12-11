@@ -38,10 +38,10 @@ Everything here edits copies: a case is a directory holding copies of an EqWeFiC
 The scripts are plain Python 3 (numpy; netCDF4 for anything that reads the WRF-Chem history) and need nothing that
 is not merged to be committed. To **run** them:
 
-**EqWeFiC.** The model the cases are built from is EqWeFiC's MOSAIC stack, draft PRs #61-#76, #78, #81 and #82 (#61 is
-based on main; the others are stacked on it in that order). Branch `wrfrule-mtc-per-call` (#82) carries all of them;
+**EqWeFiC.** The model the cases are built from is EqWeFiC's MOSAIC stack, draft PRs #61-#76, #78, #81, #82 and #83 (#61 is
+based on main; the others are stacked on it in that order). Branch `wrfrule-peroxy-per-call` (#83) carries all of them;
 build cases from a checkout of it until they are merged. #80 is a separate line (stacked on #79 and #76, not on #78
-or #81 and #82): it changes only tolerance mode, so WRF-Chem-rule cases do not need it.
+or #81 to #83): it changes only tolerance mode, so WRF-Chem-rule cases do not need it.
 
 | PR | what | model-edit script (`model_edits/`) | run-config script (`run_configs/`) |
 |---|---|---|---|
@@ -60,6 +60,7 @@ or #81 and #82): it changes only tolerance mode, so WRF-Chem-rule cases do not n
 | #78 | section moving clips the sixteen host gases at 0 on entry, as `move_sections_initial_conform` does | `case/apply_secmove_gasclip.py` (copies from a checkout of #78) | none (the `secmove` operator already selects the new terms) |
 | #81 | WRF-Chem-rule mixing fidelity: conform's carbonate written back; `dry_dep_driver`'s `epsilc` floor on the mixed values (`r_mixfloor`, `n_mixfloor`, `CBMZColumn.<G>_mixfloor`, switch `mix_floor`) | `model_edits/apply_mix_fidelity.py` | `case/apply_mix_fidelity_case.py` |
 | #82 | ASTEM's mass-transfer coefficients from the wet diameter at the ASTEM call's entry (`dp_wet_call`, switch `mtc_per_call`), as WRF-Chem calls `aerosolmtc` once per call | `model_edits/apply_mtc_per_call.py` | `run_configs/add_mtc_hold.py`; `set_case_mode.py` sets `mtc_per_call` |
+| #83 | CBM-Z's ten peroxy-dependent rate coefficients from the peroxy radicals at the gas-chemistry call's entry (`CBMZColumn.<X>_call`, switch `peroxy_per_call`), as WRF-Chem calls `Update_RCONST` once per chemistry step | the branch's documents | `run_configs/add_peroxy_hold.py`; `set_case_mode.py` sets `peroxy_per_call` |
 | #80 | one sulfate-poor threshold, X_T >= 2, in every MOSAIC component in tolerance mode | the branch's components (`xt_poor`) | `set_case_mode.py` |
 
 **EarthSciIntegrator.** `plan_one` and `run_plan` from a build that carries these open PRs (on top of main, which
@@ -79,6 +80,7 @@ has the grouped subcycles of D196, map nodes, `uses_increment` and leaf `bind_dt
 | #219 | D219: `tolerance.reuse_jacobian`, a Rosenbrock (ROS2 only) leaf's Jacobian reused per start point of a step-doubling trial | `set_tolerance_mode.py` (writes `reuse_jacobian: true`) |
 | #222 | D221: a `relax` solve's `last_pass`, states set after the solve from observeds at the iterate each section's last pass started from | `add_mesa_lag_water.py` (`mesa_phase`'s `last_pass`; with #203 it needs the adaptation on the reference branch `relax-last-pass-on-seeded`) |
 | #221 | D220: `newton.chord`, a solve's Newton iteration keeping its last formed Jacobian while each full step at least halves the residual | `tolerance_schedule.py --mesa newton` (writes `newton.chord: true` on every MESA solve node) |
+| #223 | D222: `controller: "KPP"`, KPP's own step-size rule restarted every invocation | `run_configs/set_gaschem_kpp.py` (`mx_w_r15`, step t) |
 
 The WRF-Chem-rule configs need #203, #204, #205, #210 and #222 (the runs used the reference branch `relax-last-pass-on-seeded`, #222's change on #210's stack); the tolerance configs also #211, #212, #214, #219
 and #221 (#219 is stacked on #218, which is on #216; #221 is stacked on #217 and supersedes the closed #220), and #215 for tolerance step sizes independent of case-only
@@ -182,11 +184,12 @@ Each takes a few minutes (no solver runs). What it does, in order:
    | n | `case/apply_secmove_gasclip.py <case> <checkout with #78>` | section moving clips the host gases at 0 on entry (#78; with a checkout that has #78 it only checks the documents). No run-config change (`mx_w_r9`); in the 50-step column it changes nothing bit for bit, because no host gas reaches section moving negative |
    | o | `case/apply_mix_fidelity_case.py <case> mx_w_r8.run.json mx_w_r10.run.json` | #81's edits (idempotent), the same `epsilc` floor on the case-only stored water and hysteresis water, `mix_floor` = 1; the run config gets the map `mix_floor` before gas mixing and after particle mixing (`dry_dep_driver`'s `pblst = max(epsilc, chem)` and `chem = max(epsilc, pblst)`), and the particle mixing leaf freezes `Aerosol.vd_mixed` (`dry_dep_driver` computes the deposition velocity once, before vertmx). Needs m first |
    | p | `run_configs/add_mtc_hold.py mx_w_r10.run.json mx_w_r11.run.json` | the map `mtc_hold` (`Aerosol.dp_wet_call` <- `Aerosol.dp_wet`) right after the entry MESA solve, where WRF-Chem's ASTEM calls `aerosolmtc`; with `mtc_per_call` = 1 (`set_case_mode.py`, #82) the non-volatile stage and every sub-step use those kg. For a case from a checkout without #82, run `model_edits/apply_mtc_per_call.py <case>/couplings` and `case/set_case_mode.py <case> wrf-chem` first |
-
    | q | `run_configs/add_mesa_lag_water.py <case> mx_w_r11.run.json mx_w_r13.run.json` | the stored water after a sub-step's MESA update formed at the salts of MESA's last evaluation, as `mesa_ptc` leaves `water_a`: formed at the start of each pass, before small salts dissolve, so one salt update behind the salts it returns when it stops at `nmax_mesa` = 80. `mesa_phase` gets `"last_pass": {"Aerosol.water_out": "Aerosol.water_out_update"}` (EarthSciIntegrator #222, D221) in place of the map `water_phase`, then `water_solid` (0 where the section ends all solid). One MESA solve, as WRF-Chem takes; only the stored-water diagnostic changes. (Until 2026-12-10 this was a second MESA solve with 79 passes and maps saving and restoring the salts, `mx_w_r12`, which made a reset step about 70% slower and took the water after a small salt dissolved in a pass the 80-pass solve stops on: up to 5.5% high at six cells, levels 9 to 12 in sections 6 and 7 and level 19 section 8.) |
-   | r | `run_configs/set_astem_dtmax.py --check mx_w_r13.run.json` | checks that the sub-step limit is `ASTEM_calculate_dtmax` of `module_mosaic_therm.F`, the routine `chem_opt = 170` runs (`h_sub_max` = 100 s; `h_gas_l` over the sum of all liquid-integrated sections' \|phi\| kg). The seed already has it; without `--check` the script writes it. `module_mosaic_astem.F` in the same tree (MOSAIC-2, `dtchem/5` and the larger of the condensing and evaporating sums) is not called by `chem_opt = 170`; `analysis/reset_bias/tape_dtmax.py <astem.tape>` recomputes WRF-Chem's first sub-step at every level from the ASTEM tape under both rules: the first matches to 1.5e-8, the second would give 12 s everywhere |
+   | r | `run_configs/set_astem_dtmax.py --check mx_w_r13.run.json` (`build_case.sh` checks `mx_w_r15` after step t) | checks that the sub-step limit is `ASTEM_calculate_dtmax` of `module_mosaic_therm.F`, the routine `chem_opt = 170` runs (`h_sub_max` = 100 s; `h_gas_l` over the sum of all liquid-integrated sections' \|phi\| kg). The seed already has it; without `--check` the script writes it. `module_mosaic_astem.F` in the same tree (MOSAIC-2, `dtchem/5` and the larger of the condensing and evaporating sums) is not called by `chem_opt = 170`; `analysis/reset_bias/tape_dtmax.py <astem.tape>` recomputes WRF-Chem's first sub-step at every level from the ASTEM tape under both rules: the first matches to 1.5e-8, the second would give 12 s everywhere |
+   | s | `run_configs/add_peroxy_hold.py mx_w_r13.run.json mx_w_r14.run.json` | the map `peroxy_hold` (`CBMZColumn.<X>_call` <- `CBMZColumn.<X>_now` for the ten peroxy radicals) right before the gas-chemistry leaf; with `peroxy_per_call` = 1 (`set_case_mode.py`, #83) CBM-Z's peroxy-dependent coefficients stay at the step's entry values, as WRF-Chem's `Update_RCONST` before `INTEGRATE` leaves them (section "Gas-phase chemistry" below) |
+   | t | `run_configs/set_gaschem_kpp.py mx_w_r14.run.json mx_w_r15.run.json` | the gas-chemistry leaf with WRF-Chem's KPP settings: a subcycle grouped by level (one integration per level, as KPP's one per grid cell; `dense_lu` on each level's block), controller `"KPP"` (KPP's own step-size rule, restarted every call; EarthSciIntegrator #223, D222), `dt0` 0.6 s (`Hstart`), atol 1 and WRF-Chem's real*4 rtol 0.0010000000474974513. Needs an EarthSciIntegrator build with #223 |
 
-   `mx_w_r13.run.json` is the WRF-Chem-rule config; run it with `MSRUN_CARRY_WATER=1 MSRUN_CARRY_HYSW=1`. A case
+   `mx_w_r15.run.json` is the WRF-Chem-rule config (`mx_w_r14` with a build without #223); run it with `MSRUN_CARRY_WATER=1 MSRUN_CARRY_HYSW=1`. A case
    with `Aerosol.hysw_out` always has it started from the step's hysteresis water by `msrun.py` (ASTEM reads it
    after step m), whether or not `MSRUN_CARRY_HYSW` is set.
 
@@ -231,11 +234,11 @@ of the stack and got the rest from `model_edits/` (each is idempotent and says w
 
 ```bash
 # plan (about a minute and 2 GB for these configs); writes <case>/<plan dir>
-PLAN_ONE=.../plan_one ESD_ROOT=.../EarthSciDiscretizations sbatch jobs/plan.sh <case> mx_w_r13.run.json plan_r13
+PLAN_ONE=.../plan_one ESD_ROOT=.../EarthSciDiscretizations sbatch jobs/plan.sh <case> mx_w_r15.run.json plan_r15
 # 50 steps, free and reset, WRF-Chem rule (about 1.5 minutes a step)
 RUN_PLAN=.../run_plan WRFCHEM_COLUMN_RUN=... ESD_ROOT=... WRFCHEM_COLUMN_HOME=$PWD/validation/wrfchem-column \
-  sbatch jobs/ms.sh <case> plan_r13 364 50 free  free_r13  1 1
-  sbatch jobs/ms.sh <case> plan_r13 364 25 reset reset_r13 1 1    # and 389 25 into the same outdir
+  sbatch jobs/ms.sh <case> plan_r15 364 50 free  free_r15  1 1
+  sbatch jobs/ms.sh <case> plan_r15 364 25 reset reset_r15 1 1    # and 389 25 into the same outdir
 # tolerance (about 5 minutes a step on 16 threads; a few steps)
   sbatch --cpus-per-task=16 jobs/ms.sh <case> plan_l75_5 364 3 reset reset_l75_5 0 0 16
 ```
@@ -286,6 +289,46 @@ of the mid-level small sections, so a free run's ammonium split oscillates aroun
 step change, and a slightly drifted coarse section takes up nitrate faster for tens of steps, while the
 gas-plus-particle totals (NH3 + ammonium, HNO3 + nitrate, HCl + chloride) stay matched. Free runs are therefore judged by the reset runs plus the gas-plus-particle totals; `free-run-noise.md`
 has the evidence (`multistep/lam.py`, `attrib.py`, `analysis/free_run/`).
+
+## Gas-phase chemistry
+
+WRF-Chem's CBM-Z step (`module_kpp_cbmz_mosaic_interface.F`) per grid cell: the 66 KPP variables from `chem`
+(clipped at 0) in molecules cm-3, `Update_RCONST` once, `INTEGRATE` over the 60 s step (Rodas3, rtol real*4 1e-3,
+atol 1, `Hstart` 0.6 s, `Hmin` 0, `Hmax` 60 s, KPP's own step-size rule restarted every call; `ICNTRL` = 1, 0, 2:
+autonomous, vector tolerances, Rodas3), then `chem = max(real(var, 4), 0)`. The dump `cbmz_kpp` holds the input and
+output of that call (`var_in`, `var_out`), the rate coefficients, photolysis rates and settings.
+
+| script | |
+|---|---|
+| `multistep/gasscore.py <case> <outdir> [--steps K0-K1] [--csv f]` | every CBM-Z gas of a run against WRF-Chem: column absolute and signed error in units of WRF-Chem's own step change, level 1 and levels 2-59 apart, relative errors, the most-often-worst level, and the step change in single-precision spacings (bootstrap intervals as `metrics.py`) |
+| `multistep/kppref.py <K0> <K1> wrf\|tight\|cont` | WRF-Chem's KPP step replayed in the Fortran from `var_in` (`cbmz_driver`): `wrf` with WRF-Chem's settings (asserted equal to `var_out`), `tight` converged (rtol 1e-10), `cont` converged with the coefficients updated 600 times in the step |
+| `multistep/gasiso.py <plan> <K0> <N> <outdir>` | the gas-chemistry leaf alone (a run config whose other nodes sit in a never-firing `every` node) from `var_in` with the step's forcing |
+| `multistep/kppcmp.py <a> <b> [K0-K1]` | two 66 x 59 KPP states (`wrf`, `tight`, `cont`, `var_out`, or a `gasiso.py` output) in units of WRF-Chem's KPP change and of its whole chemistry step change |
+| `multistep/runpair.py <case> <A> <B> K0-K1` | two runs' gases against each other in units of WRF-Chem's step change (tolerance convergence) |
+
+Findings (2026-12-11, steps 364-413, local noon to 13:00, full photolysis):
+
+- **Peroxy-dependent coefficients** (#83, step s). With the coefficients following the state, the reset runs' worst
+  gases were the lumped peroxy radical RO2 (0.09 of WRF-Chem's step change), the PAR loss operator (0.05),
+  acetylperoxy (0.03), acetone peroxy and methylperoxy (0.02). The leaf alone from `var_in` gives the same numbers, and
+  so does the Fortran with the coefficients continuous (`tight` against `cont`). The mechanism, rate constants and
+  photolysis agree to within 8e-4 (the leaf alone against `cont`). With #83 the worst gas is at 3e-3 to 7e-3.
+- **Tolerance.** WRF-Chem's own step (`wrf` against `tight`) is off its converged solution by up to 7e-3 of its KPP
+  change (dinitrogen pentoxide, isoprene products, pernitric acid). Ours at rtol 1e-3 differs from rtol 1e-5 and 1e-7
+  by at most 1.2e-3 of WRF-Chem's step change (`runpair.py`, full reset steps 364-366; 1e-5 against 1e-7: 1e-4).
+  The converged leaf against the converged Fortran: 2e-4 (input rounding of temperature, air density, photolysis).
+- **Step-size rule** (step t). Under one PI controller over the column, the leaf alone with #83 was 3e-3 to 6e-3 off
+  `var_out`. With WRF-Chem's settings per level it is 1e-3 to 3e-3 off (10 steps), and the reset run's gases improve
+  by about half with the signed bias gone (isoprene products' signed error -3e-3 to -4e-4); the aerosol metrics do
+  not change beyond their noise. The remaining difference is in the step sequence: from the same `var_in` and the
+  same first step of 0.6 s, our first Rodas3 step's error estimate is 3 to 5 times smaller than KPP's at level 1
+  and up to 1000 times smaller at the top (KPP's is dominated there by atomic oxygen; KPP's analytic Jacobian
+  agrees with finite differences), so KPP rejects first steps that we accept. Not yet explained.
+- **Methane** stays at 0.04 of WRF-Chem's step change in the reset runs (signed -0.01) and drifts to 0.6 in free
+  runs: its step change is about 25 single-precision spacings, and WRF-Chem stores `chem` in real*4, so the error
+  is about one spacing per step.
+- Not modelled: WRF-Chem's clip at 0 and real*4 rounding at KPP's exit (our end states have negatives of order
+  1e-25 molecules cm-3); WRF-Chem's O1D and O3P carried between steps (lifetimes of microseconds).
 
 ## Checking a rebuild
 

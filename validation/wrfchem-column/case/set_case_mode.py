@@ -20,6 +20,10 @@ the repository has them.
                                                              at the ASTEM call's entry (the run config writes it with
                                                              the map mtc_hold, run_configs/add_mtc_hold.py; EqWeFiC
                                                              #82), not the state's
+  CBMZRateConstants.peroxy_per_call    1          0          CBM-Z's peroxy-dependent rate coefficients from the
+                                                             peroxy radicals at the gas-chemistry call's entry (the
+                                                             run config writes them with the map peroxy_hold,
+                                                             run_configs/add_peroxy_hold.py), not the current ones
 
   Mesa.g (where the case mounts MESA)  GasParticle.mesa_rate  GasParticle.mesa_rate_cp   MOSAIC's rate for its relaxation,
                                                              or the complementarity residual for a converged solve
@@ -55,6 +59,10 @@ SWITCHES = [
      "1: ASTEM's mass-transfer coefficients from the wet diameter at the ASTEM call's entry (Aerosol.dp_wet_call, "
      "written by the run config's mtc_hold map), as WRF-Chem calls aerosolmtc once per ASTEM call; 0: from the "
      "state's wet diameter."),
+    ("peroxy_per_call", "CBMZRateConstants", "peroxy_per_call",
+     "1: CBM-Z's ten peroxy-dependent rate coefficients from the peroxy radicals at the gas-chemistry call's entry "
+     "(CBMZColumn.<X>_call, written by the run config's peroxy_hold map), as WRF-Chem's KPP interface calls "
+     "Update_RCONST once per chemistry step; 0: from the current concentrations."),
 ]
 
 

@@ -3,8 +3,8 @@
 #
 # usage: build_case.sh wrf-chem|tolerance <eqwefic checkout> <case dir> [step]
 #
-#   <eqwefic checkout>  a checkout holding the MOSAIC stack (EqWeFiC #61-#76, #78, #81 and #82; branch
-#                       wrfrule-mtc-per-call carries all of them). Its components/, couplings/ and lib/ are copied
+#   <eqwefic checkout>  a checkout holding the MOSAIC stack (EqWeFiC #61-#76, #78, #81, #82 and #83;
+#                       branch wrfrule-peroxy-per-call carries all of them). Its components/, couplings/ and lib/ are copied
 #                       into the case.
 #   <case dir>          the case to write (replaced if it exists); <case dir>.base is the intermediate case of
 #                       make_aerosol_case.py (removed at the end).
@@ -63,8 +63,11 @@ if [ $MODE = wrf-chem ]; then
   $PY "$H/case/apply_mix_fidelity_case.py" "$CASE" mx_w_r8.run.json mx_w_r10.run.json  # epsilc floor, carbonate (#81)
   $PY "$R/add_mtc_hold.py" mx_w_r10.run.json mx_w_r11.run.json         # kg once per ASTEM call (#82)
   $PY "$R/add_mesa_lag_water.py" "$CASE" mx_w_r11.run.json mx_w_r13.run.json  # stored water at MESA's last evaluation
-  $PY "$R/set_astem_dtmax.py" --check mx_w_r13.run.json               # the sub-step limit is module_mosaic_therm.F's
-  echo "WRF-Chem-rule run config: $C/mx_w_r13.run.json (run with MSRUN_CARRY_WATER=1 MSRUN_CARRY_HYSW=1)"
+  $PY "$R/add_peroxy_hold.py" mx_w_r13.run.json mx_w_r14.run.json       # CBM-Z's RCONST once per chemistry step
+  $PY "$R/set_gaschem_kpp.py" mx_w_r14.run.json mx_w_r15.run.json       # WRF-Chem's KPP settings per level (D222)
+  $PY "$R/set_astem_dtmax.py" --check mx_w_r15.run.json               # the sub-step limit is module_mosaic_therm.F's
+  echo "WRF-Chem-rule run config: $C/mx_w_r15.run.json (run with MSRUN_CARRY_WATER=1 MSRUN_CARRY_HYSW=1;"
+  echo "  mx_w_r14.run.json with an EarthSciIntegrator build without controller \"KPP\", #223)"
 else
   $PY "$R/wrf_to_tolerance.py" mx_w_upd.run.json r6_tol.run.json --reltol 1e-4
   $PY "$R/set_astem_abstol.py" r6_tol.run.json

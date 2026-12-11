@@ -68,7 +68,7 @@ def find(seq):
     for n in seq:
         if n.get("id") == "astem_substeps":
             return n
-        for sub in ([n["sequence"]] if "sequence" in n else []) + ([n["subcycle"]["sequence"]] if "subcycle" in n else []):
+        for sub in ([n["sequence"]] if "sequence" in n else []) + ([n["subcycle"]["sequence"]] if "sequence" in n.get("subcycle", {}) else []):
             r = find(sub)
             if r:
                 return r
