@@ -11,7 +11,11 @@ has Aerosol.substep_phase_held = 0 (set_case_mode.py tolerance):
     phase_update. The phase is then the state's at every evaluation (Ps.path = aerosol_phase_state's decision).
   - --mesa newton: every MESA solve node is the bounded semismooth Newton of the complementarity problem
     (0 <= e_salt <= e_salt_max, S - 1 <= 0 off the bound, one of them active), per section (block_lu, step_scope
-    block), scaled by Mesa.salt_scale, converged to --mesa-residual (default 1e-10), warm start previous.
+    block), scaled by Mesa.salt_scale, converged to --mesa-residual (default 1e-10), warm start previous,
+    with `newton.chord` (EarthSciIntegrator draft PR #221, decision D220): the Newton iteration keeps its last
+    formed Jacobian while each full step at least halves the residual, so every attempt still converges to the
+    same residual. On this column the results move by at most 1.7e-6 of WRF-Chem's one-step change and runs are
+    3-7% faster; a planner without #221 refuses the key, and the Julia runtime refuses it.
 """
 import json
 import sys
@@ -83,13 +87,13 @@ if sub.get("after") in DROP_SUB:
     raise SystemExit("subcycle after names a dropped node")
 if mesa == "newton":
     for n in solves(d["schedule"], []):
-        n["method"] = {"newton": {}, "linesearch": "backtracking", "linsolve": "block_lu", "step_scope": "block",
+        n["method"] = {"newton": {"chord": True}, "linesearch": "backtracking", "linsolve": "block_lu", "step_scope": "block",
                        "scale": {"Mesa.e_salt": "Mesa.salt_scale"}, "converged": {"residual": resid},
                        "maxiter": 200}
         n["warm_start"] = "previous"
 note = (" 2026-12-09 tolerance schedule (tolerance_schedule.py): no per-sub-step phase bookkeeping (phase_jsolid, "
         "mesa_restart, phase_update, phase_release, jhyst_store dropped; the model's Aerosol.substep_phase_held = 0)"
-        + (f"; MESA solves by semismooth Newton to residual {resid}" if mesa == "newton" else "") + ".")
+        + (f"; MESA solves by semismooth Newton to residual {resid}, newton.chord (EarthSciIntegrator D220)" if mesa == "newton" else "") + ".")
 if note not in d.get("description", ""):
     d["description"] = d.get("description", "") + note
 json.dump(d, open(dst, "w"), indent=1, ensure_ascii=False)

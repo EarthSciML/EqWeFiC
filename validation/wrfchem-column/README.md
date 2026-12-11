@@ -77,9 +77,10 @@ has the grouped subcycles of D196, map nodes, `uses_increment` and leaf `bind_dt
 | #215 | D213: a run's pure-output states (diagnostics nothing reads) left out of error control | tolerance runs of cases with case-only diagnostic states (see the end of section 2) |
 | #218 | D216-D218: faster tolerance-mode runs, bit for bit; `run_plan --serve` (one resident process, the plan loaded once) | `MSRUN_SERVE=1` (`multistep/msrun.py`, section 3) |
 | #219 | D219: `tolerance.reuse_jacobian`, a Rosenbrock (ROS2 only) leaf's Jacobian reused per start point of a step-doubling trial | `set_tolerance_mode.py` (writes `reuse_jacobian: true`) |
+| #221 | D220: `newton.chord`, a solve's Newton iteration keeping its last formed Jacobian while each full step at least halves the residual | `tolerance_schedule.py --mesa newton` (writes `newton.chord: true` on every MESA solve node) |
 
-The WRF-Chem-rule configs need #203, #204, #205 and #210; the tolerance configs also #211, #212, #214 and #219
-(#219 is stacked on #218, which is on #216), and #215 for tolerance step sizes independent of case-only
+The WRF-Chem-rule configs need #203, #204, #205 and #210; the tolerance configs also #211, #212, #214, #219
+and #221 (#219 is stacked on #218, which is on #216; #221 is stacked on #217 and supersedes the closed #220), and #215 for tolerance step sizes independent of case-only
 diagnostics. `MSRUN_SERVE=1` needs #218.
 `jobs/build_integrator.sh` builds both binaries. The planner also reads EarthSciDiscretizations' rules from
 `ESD_ROOT` (the December 2026 runs used main at f233e91).
@@ -202,7 +203,7 @@ Each takes a few minutes (no solver runs). What it does, in order:
    | i | `wrf_to_tolerance.py mx_w_upd.run.json r6_tol.run.json --reltol 1e-4` | the ASTEM subcycle by step doubling (`tolerance`), with a 100 s ceiling instead of `ASTEM_calculate_dtmax` |
    | j | `set_astem_abstol.py r6_tol.run.json` | per-state absolute tolerances (gases 1 molecule cm-3, `Aerosol.r` 1e-20, `Aerosol.n` 1e-2) |
    | k | `set_tolerance_mode.py --drop NonVol.nh3_ok r6_tol.run.json` | ROS2 ASTEM leaf without freeze or the per-gas update; regime flags held per trial; `tolerance.reuse_jacobian` (EarthSciIntegrator #219, D219; bit-identical on this column, about 6% faster). `NonVol.nh3_ok` is dropped from the held flags because the non-volatile stage is its own leaf here, not in the ASTEM leaf |
-   | l | `tolerance_schedule.py r6_tol.run.json t_newton.run.json --mesa newton` | no WRF-Chem phase bookkeeping (`phase_jsolid`, `mesa_restart`, `phase_update`, `phase_release`, `jhyst_store` dropped); every MESA solve by semismooth Newton to residual 1e-10 |
+   | l | `tolerance_schedule.py r6_tol.run.json t_newton.run.json --mesa newton` | no WRF-Chem phase bookkeeping (`phase_jsolid`, `mesa_restart`, `phase_update`, `phase_release`, `jhyst_store` dropped); every MESA solve by semismooth Newton to residual 1e-10, with `newton.chord` (EarthSciIntegrator #221, D220; at most 1.7e-6 of WRF-Chem's step change from the result without it, 3-7% faster) |
    | m | `set_tolerance_locate.py t_newton.run.json t_h75_N.run.json --reltol 1e-N` | the "held" configs at 1e-4, 1e-5, 1e-6 |
    | n | `set_tolerance_locate.py t_newton.run.json t_l75_N.run.json --reltol 1e-N --locate` | the "located" configs: switches located, `Rates.route_solid` held too |
 
