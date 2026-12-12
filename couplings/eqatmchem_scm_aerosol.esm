@@ -2,7 +2,7 @@
   "esm": "1.2.0",
   "metadata": {
     "name": "EqAtmChemScmAerosol",
-    "description": "EqAtmChem-SCM with MOSAIC's aerosol as state (2026-12-02): couplings/eqatmchem_scm.esm -- the chem_opt = 170 CBM-Z + MOSAIC column on a prescribed meteorological column, mounted and wired exactly as there (the same mounts by reference, its EqAtmChemScm model by reference, its coupling imports and lib/eqatmchem_scm_met.esm) -- plus the model Aerosol, which holds the component mixing ratios r[lev, bin, comp] and the number mixing ratios n[lev, bin] of the eight sections as states and forms every aerosol input of MOSAIC from them. In couplings/eqatmchem_scm.esm those inputs are parameters held at WRF's values from two different moments of one step (the gas-particle column's at ASTEM's first semi-volatile sub-step, the aerosol-chemistry column's after ASTEM), so the condensing gases there are taken up by particles that never change.\n\nTHE STATE AND ITS TENDENCIES. D(r) = Aerosol.dr_dt = dr_astem + dr_secmove + dr_coag + dr_nuc + dr_mix + dr_emis and D(n) = Aerosol.dn_dt = dn_secmove + dn_coag + dn_nuc + dn_mix + dn_emis. dr_astem is ASTEM's condensation into each section, Rates.daer, mapped from the condensing gas to the component it becomes (H2SO4 -> SO4, HNO3 -> NO3, HCl -> Cl, NH3 -> NH4) and divided by conv1a, the nmol/m3 of one mol/mol -- the same rates, divided by the same conv1a, that Join turns into the gases' exchange (aerosol_<gas>_astem = dgas/conv1a factgas conv, with dgas = -sum over sections of daer, Rates.balance), so the moles the gases lose are the moles the sections gain. dr_coag, dr_nuc, dn_coag and dn_nuc are the aerosol-chemistry column's coagulation and nucleation (its increment over dt_nuc); nucleation's gas uptake is Join.aerosol_<gas>_nuc. dr_mix and dn_mix are VERTICAL MIXING (2026-12-02): dry_dep_driver.F mixes every chem species through vertmx, aerosol species included (chem_opt = 170 takes the CASE DEFAULT branch; only the aqueous-chemistry packages skip the aerosol there, since mixactivate mixes it), with the same ekmfull, dryrho_1d, zzfull and zz as the gases, and with each species' ddvel as the flux through the ground. So a second mount of components/gaschem/chem_transport/chem_vertical_mixing.esm, ParticleMix, mixes the 88 particle quantities on its species axis mixed_particle (the ten components and the number of each of the eight sections, packed by Aerosol.mixing_ratio), its K, density and face heights from the same sources as the gases' VertMix (EqAtmChemScm.exch_h, ChemMet.rho, Geo.z_w). Its lower boundary is the aerosol dry deposition: mosaic_drydep_driver assigns each section's velocity (DryDeposition.vdep, the mass-moment velocity) to every quantity of the section, number included, and dry_dep_driver caps it at 0.5 m/s (Aerosol.vdep_max) before vertmx. That flux replaces the aerosol-chemistry column's separate deposition sink (AerChem's dr_dep and dn_dep, v_d X / dz1, which is the same flux with the mixing off): AerChem's per-process parts are mapped here, not its sum dr_dt, so deposition is counted once, as the gases' Wesely flux is (couplings/cbmz_column.esm). The top layer's mixing is discarded, as dry_dep_driver discards it for every species. WRF also mixes the hysteresis water and the aerosol water of each section, and the SOA species chem_opt = 170 carries per section (aro1_a01 ... lim2_a08, with a zero ddvel); here the hysteresis water is held, the water is formed from the state, and the SOA species are not states, so none of them is mixed. Nor is dry_dep_driver's floor max(epsilc, chem) on the mixed field (the gases' mixing omits it too). dr_emis and dn_emis are the PARTICLE EMISSIONS (2026-12-07): emissions_driver's MOSAIC half (mosaic_addemiss) adds aem_<x> (dtstep/dz8w) alt of each section's SO4, NO3, OC, BC, OIN and number to chem in the emission layer (kemit = 1) as the first process of the chemistry step, before dry_dep_driver mixes it; EmissionsColumn already forms those tendencies (dso4_dt ... dnum_dt, ug or particles per kg of air per second, layer 1 only), and Aerosol takes them to mol/mol and 1/mol with mapaer_tofrom_host's factors (factaernum 1.0e6 mw_<x>_aer for mass, factaernum for number). They are owned by EmissionsColumn, so a schedule runs them with the gases' emissions. Before this the emitted particles were computed and never reached the state. dr_secmove and dn_secmove are SECTION MOVING, its own process after ASTEM (2026-12-07, the user's decision, replacing D168's simultaneous form): MOSAIC's aerchemistry calls move_sections once after each level's ASTEM step, with the growth of that whole step (drymass and drydens before and after it). A second mount of section_moving.esm, SecMoveStep, gives that transfer: its rate is section_moving.esm's (the dt -> 0 limit of the remap) driven by Aerosol.dvdt_grown, the mean dry-volume growth rate over the step, formed from r_grown, what ASTEM changed the components by over the step, and dt_grown, the step. A run binds r_grown to the increment of r over its ASTEM node and dt_grown to the section-moving node's interval (EarthSciIntegrator spec/run-config.md sections 4.12 and 4.4), and runs SecMoveStep's terms as their own node after ASTEM; with r_grown at its default of 0 section moving moves nothing. The mount SecMove that chem170_join wires (driven by ASTEM's rate at the state, Join.dvdt) stays, for Join.dr_dt in couplings/chem170_column.esm, but no longer reaches this state. Integrated with ASTEM's growth at the state inside the ASTEM leaf, section moving drove nitrate, chloride, sulfate and number negative in the linearized ASTEM step (down to -3e-10 mol/mol of sulfate in a 50-step run). Section moving's transfer of the hysteresis water (its eleventh quantity) is not applied, since the hysteresis water is held (below), and its transfer of the water (the twelfth) is not needed, since the water is formed from the state.\n\nWHAT IS FORMED FROM THE STATE, as map_mosaic_species (imap = 0) and calc_dry_n_wet_aerosol_props form it: the totals aer(:, jtotal) = r conv1a (Aerosol.aer_t -> GasParticle.aer_t), num_a = n cairclm, water_a_hyst = hysw conv2a, and the wet diameter dp_wet = (1.90985 (vol_dry + 1e-3 water)/num)^0.3333333 from the phase state's dry volume and water at the state; r and n go to the aerosol-chemistry column as they are, and its water is the phase state's water mapped back (water_a conv2b), as ASTEM leaves it. The hysteresis water hysw stays a parameter (ASTEM's end-of-call reset is a projection).\n\nWHAT STAYS GIVEN. The bin water activity GasParticle.ah2o_a (Kelvin) and MESA's solid GasParticle.elec_s_mesa are the unknowns of couplings/mosaic_kelvin_equilibrium.esm and couplings/mosaic_mesa_equilibrium.esm, given here as there; a run that solves them mounts those models' unknowns onto these two inputs (Aerosol.elec_s_insol carries the insoluble CaSO4 and CaCO3 MESA's solid holds beside its fifteen salts). The aerosol-chemistry column's carried dry diagnostics (mass_in, vol_in, rho_in) stay given.\n\nTESTS: at ASTEM's capture of couplings/eqatmchem_scm.esm's tests (steps 364 and 1026), with the state set to the gas-particle column's inputs there (r = aer_t/conv1a, n = num/cairclm, hysw = water_a_hyst/conv2a, cairclm from the MOSAIC dump); tools/fill_eqatmchem_scm_aerosol_tests.py writes them. Asserted: the inputs formed from the state against the ones WRF handed ASTEM (totals, number, hysteresis water at rel 1e-5; the wet diameter at rel 3e-3, since WRF forms it at the opening phase-state pass and the totals are those after ASTEM_non_volatiles), dr_astem against WRF's daer/conv1a on every section whose rates the eqatmchem_scm tests assert, and dr_mix and dn_mix on every level, section and component against the real64 vertmx kernel replayed at the test's state with WRF's K, density and geometry of the same call (data/eqwefic/chem170_full/replay_particle_vertmx.py), at the gases' vertmx bounds. FORM_ELECTROLYTES AFTER EACH ASTEM SUB-STEP (2026-12-07): ASTEM_semi_volatiles calls form_electrolytes on every bin after each sub-step (module_mosaic_therm.F, after the sub-step's update): it clips negative amounts, re-forms the salts and degasses the ammonium no salt can take, and in an all-solid bin also the nitrate and chloride, which stay as dissolved acids in the others. FormElec, a second mount of conform_electrolytes.esm with form_jp = 1 (jsolid) on all-solid sections and 3 (jtotal) elsewhere (Aerosol.fe_jp), gives it as the map sources Aerosol.r_formed, hno3_formed, hcl_formed and nh3_formed, which a WRF-Chem comparison's run config applies after the ASTEM leaf of each sub-step. Without it a linearized sub-step keeps a sulfate-rich solid section's ammonia uptake (kg NH3) going past neutralization for the whole sub-step. Mixed sections get jtotal on their totals, which reproduces WRF's call on every record of the step-364 ASTEM tape; where it would not, see Aerosol.fe_jp. The solid-evaporation cap of astem_rate_assembly.esm reads its sub-step from Rates.dt_sub, which the same run config binds to the ASTEM leaf's interval.",
+    "description": "EqAtmChem-SCM with MOSAIC's aerosol as state (2026-12-02): couplings/eqatmchem_scm.esm -- the chem_opt = 170 CBM-Z + MOSAIC column on a prescribed meteorological column, mounted and wired exactly as there (the same mounts by reference, its EqAtmChemScm model by reference, its coupling imports and lib/eqatmchem_scm_met.esm) -- plus the model Aerosol, which holds the component mixing ratios r[lev, bin, comp] and the number mixing ratios n[lev, bin] of the eight sections as states and forms every aerosol input of MOSAIC from them. In couplings/eqatmchem_scm.esm those inputs are parameters held at WRF's values from two different moments of one step (the gas-particle column's at ASTEM's first semi-volatile sub-step, the aerosol-chemistry column's after ASTEM), so the condensing gases there are taken up by particles that never change.\n\nTHE STATE AND ITS TENDENCIES. D(r) = Aerosol.dr_dt = dr_astem + dr_secmove + dr_coag + dr_nuc + dr_mix + dr_emis and D(n) = Aerosol.dn_dt = dn_secmove + dn_coag + dn_nuc + dn_mix + dn_emis. dr_astem is ASTEM's condensation into each section, Rates.daer, mapped from the condensing gas to the component it becomes (H2SO4 -> SO4, HNO3 -> NO3, HCl -> Cl, NH3 -> NH4) and divided by conv1a, the nmol/m3 of one mol/mol -- the same rates, divided by the same conv1a, that Join turns into the gases' exchange (aerosol_<gas>_astem = dgas/conv1a factgas conv, with dgas = -sum over sections of daer, Rates.balance), so the moles the gases lose are the moles the sections gain. dr_coag, dr_nuc, dn_coag and dn_nuc are the aerosol-chemistry column's coagulation and nucleation (its increment over dt_nuc); nucleation's gas uptake is Join.aerosol_<gas>_nuc. dr_mix and dn_mix are VERTICAL MIXING (2026-12-02): dry_dep_driver.F mixes every chem species through vertmx, aerosol species included (chem_opt = 170 takes the CASE DEFAULT branch; only the aqueous-chemistry packages skip the aerosol there, since mixactivate mixes it), with the same ekmfull, dryrho_1d, zzfull and zz as the gases, and with each species' ddvel as the flux through the ground. So a second mount of components/gaschem/chem_transport/chem_vertical_mixing.esm, ParticleMix, mixes the 88 particle quantities on its species axis mixed_particle (the ten components and the number of each of the eight sections, packed by Aerosol.mixing_ratio), its K, density and face heights from the same sources as the gases' VertMix (EqAtmChemScm.exch_h, ChemMet.rho, Geo.z_w). Its lower boundary is the aerosol dry deposition: mosaic_drydep_driver assigns each section's velocity (DryDeposition.vdep, the mass-moment velocity) to every quantity of the section, number included, and dry_dep_driver caps it at 0.5 m/s (Aerosol.vdep_max) before vertmx. That flux replaces the aerosol-chemistry column's separate deposition sink (AerChem's dr_dep and dn_dep, v_d X / dz1, which is the same flux with the mixing off): AerChem's per-process parts are mapped here, not its sum dr_dt, so deposition is counted once, as the gases' Wesely flux is (couplings/cbmz_column.esm). The top layer's mixing is discarded, as dry_dep_driver discards it for every species. WRF also mixes the hysteresis water and the aerosol water of each section, and the SOA species chem_opt = 170 carries per section (aro1_a01 ... lim2_a08, with a zero ddvel); here the hysteresis water is held, the water is formed from the state, and the SOA species are not states, so none of them is mixed. Nor is dry_dep_driver's floor max(epsilc, chem) on the mixed field (the gases' mixing omits it too). dr_emis and dn_emis are the PARTICLE EMISSIONS (2026-12-07): emissions_driver's MOSAIC half (mosaic_addemiss) adds aem_<x> (dtstep/dz8w) alt of each section's SO4, NO3, OC, BC, OIN and number to chem in the emission layer (kemit = 1) as the first process of the chemistry step, before dry_dep_driver mixes it; EmissionsColumn already forms those tendencies (dso4_dt ... dnum_dt, ug or particles per kg of air per second, layer 1 only), and Aerosol takes them to mol/mol and 1/mol with mapaer_tofrom_host's factors (factaernum 1.0e6 mw_<x>_aer for mass, factaernum for number). They are owned by EmissionsColumn, so a schedule runs them with the gases' emissions. Before this the emitted particles were computed and never reached the state. dr_secmove and dn_secmove are SECTION MOVING, its own process after ASTEM (2026-12-07, the user's decision, replacing D168's simultaneous form): MOSAIC's aerchemistry calls move_sections once after each level's ASTEM step, with the growth of that whole step (drymass and drydens before and after it). A second mount of section_moving.esm, SecMoveStep, gives that transfer: its rate is section_moving.esm's (the dt -> 0 limit of the remap) driven by Aerosol.dvdt_grown, the mean dry-volume growth rate over the step, formed from r_grown, what ASTEM changed the components by over the step, and dt_grown, the step. A run binds r_grown to the increment of r over its ASTEM node and dt_grown to the section-moving node's interval (EarthSciIntegrator spec/run-config.md sections 4.12 and 4.4), and runs SecMoveStep's terms as their own node after ASTEM; with r_grown at its default of 0 section moving moves nothing. The mount SecMove that chem170_join wires (driven by ASTEM's rate at the state, Join.dvdt) stays, for Join.dr_dt in couplings/chem170_column.esm, but no longer reaches this state. Integrated with ASTEM's growth at the state inside the ASTEM leaf, section moving drove nitrate, chloride, sulfate and number negative in the linearized ASTEM step (down to -3e-10 mol/mol of sulfate in a 50-step run). Section moving's transfer of the hysteresis water (its eleventh quantity) is not applied, since the hysteresis water is held (below), and its transfer of the water (the twelfth) is not needed, since the water is formed from the state.\n\nWHAT IS FORMED FROM THE STATE, as map_mosaic_species (imap = 0) and calc_dry_n_wet_aerosol_props form it: the totals aer(:, jtotal) = r conv1a (Aerosol.aer_t -> GasParticle.aer_t), num_a = n cairclm, water_a_hyst = hysw conv2a, and the wet diameter dp_wet = (1.90985 (vol_dry + 1e-3 water)/num)^0.3333333 from the phase state's dry volume and water at the state; r and n go to the aerosol-chemistry column as they are, and its water is the phase state's water mapped back (water_a conv2b), as ASTEM leaves it. The hysteresis water hysw stays a parameter (ASTEM's end-of-call reset is a projection).\n\nWHAT STAYS GIVEN. The bin water activity GasParticle.ah2o_a (Kelvin) and MESA's solid GasParticle.elec_s_mesa are the unknowns of couplings/mosaic_kelvin_equilibrium.esm and couplings/mosaic_mesa_equilibrium.esm, given here as there; a run that solves them mounts those models' unknowns onto these two inputs (Aerosol.elec_s_insol carries the insoluble CaSO4 and CaCO3 MESA's solid holds beside its fifteen salts). The aerosol-chemistry column's carried dry diagnostics (mass_in, vol_in, rho_in) stay given.\n\nTESTS: at ASTEM's capture of couplings/eqatmchem_scm.esm's tests (steps 364 and 1026), with the state set to the gas-particle column's inputs there (r = aer_t/conv1a, n = num/cairclm, hysw = water_a_hyst/conv2a, cairclm from the MOSAIC dump); tools/fill_eqatmchem_scm_aerosol_tests.py writes them. Asserted: the inputs formed from the state against the ones WRF handed ASTEM (totals, number, hysteresis water at rel 1e-5; the wet diameter at rel 3e-3, since WRF forms it at the opening phase-state pass and the totals are those after ASTEM_non_volatiles), dr_astem against WRF's daer/conv1a on every section whose rates the eqatmchem_scm tests assert, and dr_mix and dn_mix on every level, section and component against the real64 vertmx kernel replayed at the test's state with WRF's K, density and geometry of the same call (data/eqwefic/chem170_full/replay_particle_vertmx.py), at the gases' vertmx bounds. FORM_ELECTROLYTES AFTER EACH ASTEM SUB-STEP (2026-12-07): ASTEM_semi_volatiles calls form_electrolytes on every bin after each sub-step (module_mosaic_therm.F, after the sub-step's update): it clips negative amounts, re-forms the salts and degasses the ammonium no salt can take, and in an all-solid bin also the nitrate and chloride, which stay as dissolved acids in the others. FormElec, a second mount of conform_electrolytes.esm with form_jp = 1 (jsolid) on all-solid sections and 3 (jtotal) elsewhere (Aerosol.fe_jp), gives it as the map sources Aerosol.r_formed, hno3_formed, hcl_formed and nh3_formed, which a WRF-Chem comparison's run config applies after the ASTEM leaf of each sub-step. Without it a linearized sub-step keeps a sulfate-rich solid section's ammonia uptake (kg NH3) going past neutralization for the whole sub-step. Mixed sections get jtotal on their totals, which reproduces WRF's call on every record of the step-364 ASTEM tape; where it would not, see Aerosol.fe_jp. The solid-evaporation cap of astem_rate_assembly.esm reads its sub-step from Rates.dt_sub, which the same run config binds to the ASTEM leaf's interval. HOST-GAS CLIP IN SECTION MOVING (2026-12-10): move_sections_initial_conform clips every rsub row of the level at 0 on entry, the sixteen host gases MOSAIC maps included, and mapaer_tofrom_host writes them back. SecMoveStep reads Host.gas and gives the clip as dgas_dt, (max(0, gas) - gas)/dt_step when its dt_step > 0 (a WRF-Chem-rule run binds it to the section-moving node, so one ForwardEuler step is the clip) and 0 otherwise; Aerosol.movesect_<gas> takes it to CBM-Z's units and CBMZColumn.movesect_<GAS> adds it to the gas's tendency.",
     "tags": [
       "wrf-chem",
       "chem_opt-170",
@@ -1734,6 +1734,144 @@
             "lev"
           ],
           "description": "CBMZColumn.NH3 after form_electrolytes after each ASTEM sub-step (FormElec, a second mount of conform_electrolytes.esm), in CBM-Z's units, as hno3_formed. A map's source, with r_formed."
+        },
+        "dgas_ms": {
+          "type": "parameter",
+          "units": "1/s",
+          "shape": [
+            "lev",
+            "hgas"
+          ],
+          "default": 0.0,
+          "description": "Coupling target: SecMoveStep.dgas_dt, section moving's entry clip of the sixteen host gases (Host.gas, rsub's mole fractions, in mapaer_tofrom_host's order), mol/mol per second; nonzero only with SecMoveStep.dt_step > 0."
+        },
+        "movesect_so2": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of SO2 in CBM-Z's units, dgas_ms[:, 1] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
+        },
+        "movesect_h2so4": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of H2SO4 in CBM-Z's units, dgas_ms[:, 2] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
+        },
+        "movesect_no2": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of NO2 in CBM-Z's units, dgas_ms[:, 3] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
+        },
+        "movesect_no": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of NO in CBM-Z's units, dgas_ms[:, 4] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
+        },
+        "movesect_o3": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of O3 in CBM-Z's units, dgas_ms[:, 5] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
+        },
+        "movesect_hno3": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of HNO3 in CBM-Z's units, dgas_ms[:, 6] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
+        },
+        "movesect_h2o2": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of H2O2 in CBM-Z's units, dgas_ms[:, 7] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
+        },
+        "movesect_hcho": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of HCHO in CBM-Z's units, dgas_ms[:, 8] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
+        },
+        "movesect_nh3": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of NH3 in CBM-Z's units, dgas_ms[:, 9] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
+        },
+        "movesect_n2o5": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of N2O5 in CBM-Z's units, dgas_ms[:, 10] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
+        },
+        "movesect_no3": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of NO3 in CBM-Z's units, dgas_ms[:, 11] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
+        },
+        "movesect_pan": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of PAN in CBM-Z's units, dgas_ms[:, 12] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
+        },
+        "movesect_hono": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of HONO in CBM-Z's units, dgas_ms[:, 13] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
+        },
+        "movesect_oh": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of OH in CBM-Z's units, dgas_ms[:, 14] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
+        },
+        "movesect_ho2": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of HO2 in CBM-Z's units, dgas_ms[:, 15] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
+        },
+        "movesect_hcl": {
+          "type": "unknown",
+          "units": "molec/(cm^3*s)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Section moving's entry clip of HCl in CBM-Z's units, dgas_ms[:, 16] hp.factgas cbmz_conv (mapaer_tofrom_host's chem = rsub factgas, then CBM-Z's units per ppmv)."
         }
       },
       "equations": [
@@ -6510,6 +6648,582 @@
                         "k"
                       ]
                     }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_so2",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    1
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_h2so4",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    2
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_no2",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    3
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_no",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    4
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_o3",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    5
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_hno3",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    6
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_h2o2",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    7
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_hcho",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    8
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_nh3",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    9
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_n2o5",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    10
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_no3",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    11
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_pan",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    12
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_hono",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    13
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_oh",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    14
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_ho2",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    15
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "movesect_hcl",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dgas_ms",
+                    "k",
+                    16
+                  ]
+                },
+                "hp.factgas",
+                {
+                  "op": "index",
+                  "args": [
+                    "cbmz_conv",
+                    "k"
                   ]
                 }
               ]
@@ -655932,6 +656646,132 @@
       "to": "SecMoveStep.dmdt",
       "transform": "param_to_var",
       "description": "section moving after ASTEM: the dry mass ASTEM gave each section over its step (read when SecMoveStep.dt_step > 0)"
+    },
+    {
+      "type": "variable_map",
+      "from": "Host.gas",
+      "to": "SecMoveStep.gas",
+      "transform": "param_to_var",
+      "description": "section moving after ASTEM: the sixteen host gases rsub carries (mole fractions), for its entry clip"
+    },
+    {
+      "type": "variable_map",
+      "from": "SecMoveStep.dgas_dt",
+      "to": "Aerosol.dgas_ms",
+      "transform": "param_to_var",
+      "description": "section moving's entry clip of the host gases (nonzero only with SecMoveStep.dt_step > 0)"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_so2",
+      "to": "CBMZColumn.movesect_SO2",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of SO2, a term of its column tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_h2so4",
+      "to": "CBMZColumn.movesect_H2SO4",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of H2SO4, a term of its column tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_no2",
+      "to": "CBMZColumn.movesect_NO2",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of NO2, a term of its column tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_no",
+      "to": "CBMZColumn.movesect_NO",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of NO, a term of its column tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_o3",
+      "to": "CBMZColumn.movesect_O3",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of O3, a term of its column tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_hno3",
+      "to": "CBMZColumn.movesect_HNO3",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of HNO3, a term of its column tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_h2o2",
+      "to": "CBMZColumn.movesect_H2O2",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of H2O2, a term of its column tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_hcho",
+      "to": "CBMZColumn.movesect_HCHO",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of HCHO, a term of its column tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_nh3",
+      "to": "CBMZColumn.movesect_NH3",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of NH3, a term of its column tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_n2o5",
+      "to": "CBMZColumn.movesect_N2O5",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of N2O5, a term of its column tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_no3",
+      "to": "CBMZColumn.movesect_NO3",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of NO3, a term of its column tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_pan",
+      "to": "CBMZColumn.movesect_PAN",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of PAN, a term of its column tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_hono",
+      "to": "CBMZColumn.movesect_HONO",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of HONO, a term of its column tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_oh",
+      "to": "CBMZColumn.movesect_OH",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of OH, a term of its column tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_ho2",
+      "to": "CBMZColumn.movesect_HO2",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of HO2, a term of its column tendency"
+    },
+    {
+      "type": "variable_map",
+      "from": "Aerosol.movesect_hcl",
+      "to": "CBMZColumn.movesect_HCl",
+      "transform": "param_to_var",
+      "description": "up: section moving's entry clip of HCl, a term of its column tendency"
     },
     {
       "type": "variable_map",

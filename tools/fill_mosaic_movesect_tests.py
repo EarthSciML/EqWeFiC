@@ -16,7 +16,8 @@ dq_dt WRF's own move_sections over the step's whole growth, written as a rate. I
 (the POST-growth rsub it is called with, ms_rsub_bef), drymass_aftgrow and drydens_aftgrow as the state's dry mass and
 density, and the step's growth dvdt = (drymass_aftgrow/drydens_aftgrow - drymass_pregrow/drydens_pregrow)/dtchem,
 dmdt = (drymass_aftgrow - drymass_pregrow)/dtchem. Expected: (exit - entry)/dtchem of the REAL64 replay at the
-full growth (r_<step>_1.json, ESM_MS_DELTA=1).
+full growth (r_<step>_1.json, ESM_MS_DELTA=1). They also give the host gases (rsub's gas rows of ms_rsub_bef) and
+assert dgas_dt, the entry clip, against the same replay's gas rows.
 
 usage: fill_mosaic_movesect_tests.py <dump_dir> <replay_dir> <component.esm> step [step ...] [--finite step ...]
 The numbers are extracted mechanically; the component and the test structure
@@ -38,6 +39,15 @@ FREL = 1.0e-9         # finite-step tests: relative bound (real64 against real64
 FFLOOR = 1.0e-12      # finite-step tests: absolute floor, as a fraction of the largest |rate| or |content|/dt of that
                       # quantity on the level
 TINY = 1.0e-250       # finite-step tests: a level-scale below this counts as this (all-zero rows)
+# the host gases move_sections' rsub carries and mapaer_tofrom_host writes back (chem_opt = 170), in its order
+GASES = ['so2', 'h2so4', 'no2', 'no', 'o3', 'hno3', 'h2o2', 'hcho', 'nh3', 'n2o5', 'no3', 'pan', 'hono', 'oh',
+         'ho2', 'hcl']
+
+
+def gas_rows(v):
+    """0-based rsub rows of GASES, from the dump's name_<l> fields."""
+    names = {str(v[k]).strip(): int(k[5:]) - 1 for k in v if k.startswith('name_')}
+    return [names[g] for g in GASES]
 
 
 def limit(rep_dir, step, dt):
@@ -90,7 +100,14 @@ FDESC = (
     "chem170_scm/movesect64/r_{step}_1.json, ESM_MS_DELTA=1), whose real32 build reproduces the in-model exit state bit "
     "for bit. Real64 because WRF's real32 call forms each section's second share as 1 minus a number close to 1 "
     "(FORTRAN_BUGS N125). Tolerance rel 1e-9 or 1e-12 of the largest rate of the quantity in the step: real64 against "
-    "real64; the pre-growth volume is formed here as the post-growth one less the growth, a round-off of order 1e-16.")
+    "real64; the pre-growth volume is formed here as the post-growth one less the growth, a round-off of order 1e-16. "
+    "dgas_dt: the entry clip of the sixteen host gases (rsub's gas rows of ms_rsub_bef), (exit - entry)/dtchem of the "
+    "same replay, tolerance rel 1e-9 or 1e-12 of the gas's own scale on the level.")
+
+GDESC = (
+    " PERTURBED HOST GASES (tools/perturb_mosaic_movesect_gas.py, from capture step 364 with the sections as "
+    "captured): negative gases on entry, which move_sections_initial_conform clips at 0 -- level 3 hno3; level 5 nh3 "
+    "and hcl; level 7 so2 and h2so4; level 9 all sixteen; level 11 oh, ho2 and no3; level 13 nh3 0 and hno3 -0.")
 
 
 def finite_test(dump_dir, rep_dir, step):
@@ -130,13 +147,22 @@ def finite_test(dump_dir, rep_dir, step):
             for j in range(nb):
                 asserts.append({'variable': f'dq_dt[{k+1},{j+1},{s_+1}]', 'time': 0.0,
                                 'expected': float(dq[k, j, s_]), 'tolerance': {'rel': FREL, 'abs': float(fl)}})
+    # the host gases: the entry clip, each gas at its own scale on the level (they span 1e-25 to 1e-7 mol/mol)
+    grows = gas_rows(v)
+    gas = bef[grows, :].T
+    dgas = R[grows, :].T
+    for k in range(nk):
+        for g in range(len(grows)):
+            fl = FFLOOR*max(abs(dgas[k, g]), abs(gas[k, g])/dt, TINY)
+            asserts.append({'variable': f'dgas_dt[{k+1},{g+1}]', 'time': 0.0, 'expected': float(dgas[k, g]),
+                            'tolerance': {'rel': FREL, 'abs': float(fl)}})
     return {
         'id': f'movesect_finite_s{step}',
-        'description': FDESC.format(step=step, dt=dt),
+        'description': FDESC.format(step=step, dt=dt) + (GDESC if step.startswith('hand364g') else ''),
         'time_span': {'start': 0.0, 'end': 0.0},
         'parameter_overrides': {
             'num': num.tolist(), 'q': q.tolist(), 'drymass': maft.tolist(), 'drydens': daft.tolist(),
-            'dvdt': dvdt.tolist(), 'dmdt': dmdt.tolist(), 'dt_step': dt},
+            'dvdt': dvdt.tolist(), 'dmdt': dmdt.tolist(), 'dt_step': dt, 'gas': gas.tolist()},
         'assertions': asserts}
 
 
