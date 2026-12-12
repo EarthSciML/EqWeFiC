@@ -1,0 +1,1711 @@
+{
+ "esm": "1.1.0",
+ "metadata": {
+  "name": "NoahSnowEvaporation",
+  "description": "SNOPAC's evaporation split and the water hand-offs that follow from it, in WRF's unified Noah land-surface model (SUBROUTINE SNOPAC of phys/module_sf_noahlsm.F, WRF 4.8, sf_surface_physics = 2, the block from 'PRCP1 = PRCPF*0.001' to 'ETANRG = ESNOW*LSUBS + ETNS*LSUBC', and SFLX's ETA_KINEMATIC = ESNOW + ETNS - 1000*DEW after it), together with SFLX's selection between the two branches for every quantity the soil water and the atmosphere read. THE SPLIT. Over a snow pack SFLX does not hand PENMAN's potential evaporation to EVAPO whole. Where it is positive, EVAPO runs at the full rate and SNOPAC weights each of its fluxes (soil evaporation, canopy evaporation, transpiration, per layer) by the snow-free fraction (1 - sncovr), while the covered fraction sublimates, ESNOW = ETP sncovr. Where it is zero or negative, EVAPO is not called at all: the surface gains frost, DEW = -ETP1, and that frost is deposited on the PACK (ESNOW2 = ETP1 dt enters ESD - ESNOW2) and never added to the soil water -- which is why `dew_to_soil` is 0 under the snow branch. Before that, a negative ETP over a stable (RIBB >= 0.1), sunlit (FDOWN > 150 W/m^2) surface is reduced by SNOPAC's empirical adjustment, and the adjusted value is also what SFLX reports afterwards. ETANRG, the energy evaporation takes out of the snow-surface balance, weights LSUBS (ice) by the covered fraction and LSUBC (liquid) by the rest; snow_energy.esm reads it, and the esnow_rate this component forms, as inputs. THE SELECTION. On snow-free ground (snow = 0) every *_sflx output is the NOPAC value passed through: edir, ec and et unchanged, ETA_KINEMATIC = ETA, no melt, dew to the soil. So a consumer routes the evapotranspiration component's outputs through this one in BOTH branches and the soil water and the atmosphere always read *_sflx. THE PACK BUDGET. desd_dt = -(esnow_rate + ex) is the rate SNOPAC's ESD = ESD - ESNOW2 - SNOMLT implies. Three things are deliberately left out of it, each of them a finite-step projection or a separate process: SFLX's snowfall SN_NEW = PRCP dt 0.001 (with SNOW_NEW's density update, snow_new.esm), the floor ESD = MAX(0, ESD - ESNOW2), and the melt limiter that rewrites EX = ESD/DT when a step would melt more than remains. A consumer integrating the pack applies the last two as projections of its state, as it does SSTEP's. UNITS. edir, ec, ett and et are in energy units, W/m^2, as evapotranspiration.esm returns them (EVAPO's m/s times 1000 LVH2O); etns, esnow and the two moisture fluxes are kg/(m^2 s); esnow_rate, dew, ex and desd_dt are m/s of water. The latent heats are LSUBC = par.lvh2o = 2.501e6 and LSUBS = par.lsubs = 2.83e6 J/kg, which SNOPAC declares locally with the same values. NOT TRANSCRIBED: the UA_PHYS branch (ETPN, which replaces ETP in the sublimation) and the FASDAS QFX_PHY diagnostic, both off in every reference run.",
+  "license": "MIT",
+  "tags": [
+   "wrf",
+   "land-surface",
+   "noah",
+   "snow",
+   "evaporation",
+   "column"
+  ],
+  "references": [
+   {
+    "citation": "wrf-model/WRF v4.8.0 phys/module_sf_noahlsm.F SUBROUTINE SNOPAC (the evaporation block) and SUBROUTINE SFLX (ETA_KINEMATIC after the branch)."
+   },
+   {
+    "citation": "Koren, V., et al. (1999). A parameterization of snowpack and frozen ground intended for NCEP weather and climate models. J. Geophys. Res., 104(D16), 19569-19585."
+   }
+  ]
+ },
+ "metaparameters": {
+  "NLEV": {
+   "type": "integer",
+   "default": 4,
+   "description": "Number of soil layers, WRF num_soil_layers (4 for the Noah default). Bound into the column grid at the import edge."
+  }
+ },
+ "models": {
+  "NoahSnowEvaporation": {
+   "expression_template_imports": [
+    {
+     "ref": "${ESD_ROOT}/grids/column_nonuniform_1d/grid.esm",
+     "bindings": {
+      "NLEV": "NLEV"
+     }
+    }
+   ],
+   "subsystems": {
+    "par": {
+     "ref": "./noah_parameters.esm"
+    }
+   },
+   "variables": {
+    "snow": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.0,
+     "description": "1 where SFLX takes the snow-pack branch (SNOPAC): a pack (sneqv > 1e-7 m) or precipitation SFLX classes as snowfall or freezing rain -- the surface driver's snow_branch_active. 0 on snow-free ground, where every *_sflx output is the NOPAC value passed through unchanged."
+    },
+    "etp": {
+     "type": "parameter",
+     "units": "kg/(m^2*s)",
+     "default": 0.0,
+     "description": "PENMAN's potential evaporation ETP, as SFLX hands it to SNOPAC (before SNOPAC's stable-surface adjustment)."
+    },
+    "ribb": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.0,
+     "description": "Bulk Richardson number of the surface layer, WRF's RIBB (the driver's RIB, sfclayrev's BR)."
+    },
+    "fdown": {
+     "type": "parameter",
+     "units": "W/m^2",
+     "default": 0.0,
+     "description": "Radiation reaching the surface, solnet + lwdn."
+    },
+    "sncovr": {
+     "type": "parameter",
+     "units": "1",
+     "default": 0.0,
+     "description": "Snow-cover fraction (SNFRAC, capped at 0.98 by SFLX)."
+    },
+    "edir": {
+     "type": "parameter",
+     "units": "W/m^2",
+     "default": 0.0,
+     "description": "EVAPO's direct soil evaporation at the full potential evaporation (the evapotranspiration component's edir), before SNOPAC's (1 - sncovr) weighting."
+    },
+    "ec": {
+     "type": "parameter",
+     "units": "W/m^2",
+     "default": 0.0,
+     "description": "EVAPO's canopy-water evaporation at the full potential evaporation, before the weighting."
+    },
+    "ett": {
+     "type": "parameter",
+     "units": "W/m^2",
+     "default": 0.0,
+     "description": "EVAPO's total transpiration at the full potential evaporation, before the weighting."
+    },
+    "et": {
+     "type": "parameter",
+     "units": "W/m^2",
+     "default": 0.0,
+     "description": "EVAPO's per-layer transpiration at the full potential evaporation, before the weighting.",
+     "shape": [
+      "lev"
+     ]
+    },
+    "eta_kinematic_nopac": {
+     "type": "parameter",
+     "units": "kg/(m^2*s)",
+     "default": 0.0,
+     "description": "NOPAC's surface moisture flux, ETA_KINEMATIC = ETA (the evapotranspiration component's eta_kinematic), which SFLX uses on snow-free ground."
+    },
+    "ex": {
+     "type": "parameter",
+     "units": "m/s",
+     "default": 0.0,
+     "description": "SNOPAC's melt rate EX (snow_energy.esm), zero unless the snow surface is melting."
+    },
+    "stable_adjust": {
+     "type": "unknown",
+     "units": "1",
+     "description": "1 where SNOPAC reduces a negative potential evaporation over a stable, sunlit surface: ETP <= 0, RIBB >= 0.1 and FDOWN > 150 W/m^2."
+    },
+    "etp_snopac": {
+     "type": "unknown",
+     "units": "kg/(m^2*s)",
+     "description": "The potential evaporation after SNOPAC's stable-surface adjustment, ETP = (MIN(ETP (1 - RIBB), 0) SNCOVR/0.98 + ETP (0.98 - SNCOVR))/0.98 where stable_adjust, ETP otherwise. SNOPAC overwrites ETP in place, so this is also the ETP SFLX reports afterwards."
+    },
+    "bare_weight": {
+     "type": "unknown",
+     "units": "1",
+     "description": "The weight SNOPAC gives EVAPO's fluxes: (1 - sncovr) when ETP > 0 (EVAPO runs over the snow-free fraction), 0 otherwise (EVAPO is not called)."
+    },
+    "edir_snopac": {
+     "type": "unknown",
+     "units": "W/m^2",
+     "description": "Direct soil evaporation under SNOPAC, bare_weight edir."
+    },
+    "ec_snopac": {
+     "type": "unknown",
+     "units": "W/m^2",
+     "description": "Canopy-water evaporation under SNOPAC, bare_weight ec."
+    },
+    "ett_snopac": {
+     "type": "unknown",
+     "units": "W/m^2",
+     "description": "Transpiration under SNOPAC, bare_weight ett."
+    },
+    "et_snopac": {
+     "type": "unknown",
+     "units": "W/m^2",
+     "description": "Per-layer transpiration under SNOPAC, bare_weight et.",
+     "shape": [
+      "lev"
+     ]
+    },
+    "etns": {
+     "type": "unknown",
+     "units": "kg/(m^2*s)",
+     "description": "Evaporation from the snow-free fraction, SNOPAC's ETNS = (EDIR + EC + ETT)/LSUBC after the weighting."
+    },
+    "esnow": {
+     "type": "unknown",
+     "units": "kg/(m^2*s)",
+     "description": "Sublimation from the pack, ESNOW = ETP SNCOVR when ETP > 0, zero otherwise."
+    },
+    "esnow_rate": {
+     "type": "unknown",
+     "units": "m/s",
+     "description": "The rate at which evaporation changes the pack's water equivalent, SNOPAC's ESNOW1 when ETP > 0 and ETP1 (negative: frost deposited on the pack) otherwise; SNOPAC's ESNOW2 = esnow_rate dt."
+    },
+    "dew": {
+     "type": "unknown",
+     "units": "m/s",
+     "description": "Dew/frost rate, SNOPAC's DEW = -ETP1 when ETP <= 0 (after the adjustment), zero otherwise. Under a pack it is deposited on the SNOW (through esnow_rate), never added to the soil water."
+    },
+    "etanrg": {
+     "type": "unknown",
+     "units": "W/m^2",
+     "description": "Energy consumed by evaporation in the snow surface balance, SNOPAC's ETANRG: ETP ((1 - sncovr) LSUBC + sncovr LSUBS) when ETP <= 0, ESNOW LSUBS + ETNS LSUBC otherwise."
+    },
+    "eta_kinematic_snopac": {
+     "type": "unknown",
+     "units": "kg/(m^2*s)",
+     "description": "SFLX's surface moisture flux after SNOPAC, ETA_KINEMATIC = ESNOW + ETNS - 1000 DEW."
+    },
+    "edir_sflx": {
+     "type": "unknown",
+     "units": "W/m^2",
+     "description": "The direct soil evaporation SMFLX withdraws: edir_snopac under the snow branch, edir otherwise."
+    },
+    "ec_sflx": {
+     "type": "unknown",
+     "units": "W/m^2",
+     "description": "The canopy-water evaporation SMFLX withdraws: ec_snopac under the snow branch, ec otherwise."
+    },
+    "et_sflx": {
+     "type": "unknown",
+     "units": "W/m^2",
+     "description": "The per-layer transpiration SMFLX withdraws: et_snopac under the snow branch, et otherwise.",
+     "shape": [
+      "lev"
+     ]
+    },
+    "eta_kinematic": {
+     "type": "unknown",
+     "units": "kg/(m^2*s)",
+     "description": "SFLX's surface moisture flux (the driver's QFX): eta_kinematic_snopac under the snow branch, eta_kinematic_nopac otherwise."
+    },
+    "melt": {
+     "type": "unknown",
+     "units": "m/s",
+     "description": "Melt water SNOPAC adds to the soil surface supply (PRCP1 = PRCP1 + EX): ex under the snow branch, zero otherwise."
+    },
+    "dew_to_soil": {
+     "type": "unknown",
+     "units": "1",
+     "description": "Whether SMFLX's supply includes the dew: 1 on snow-free ground (NOPAC: PRCP1 = PRCP1 + DEW), 0 under the snow branch (SNOPAC never adds it)."
+    },
+    "desd_dt": {
+     "type": "unknown",
+     "units": "m/s",
+     "description": "Rate of change of the pack's water equivalent from SNOPAC's evaporation and melt, -(esnow_rate + ex) under the snow branch, zero otherwise (SNOPAC: ESD = ESD - ESNOW2, then ESD = ESD - SNOMLT). The snowfall SFLX adds before SNOPAC (SN_NEW) and the two finite-step limiters (ESD floored at zero; SNOMLT capped at ESD) are not part of this rate."
+    }
+   },
+   "equations": [
+    {
+     "lhs": "stable_adjust",
+     "rhs": {
+      "op": "ifelse",
+      "args": [
+       {
+        "op": "and",
+        "args": [
+         {
+          "op": "<=",
+          "args": [
+           "etp",
+           0.0
+          ]
+         },
+         {
+          "op": "and",
+          "args": [
+           {
+            "op": ">=",
+            "args": [
+             "ribb",
+             0.1
+            ]
+           },
+           {
+            "op": ">",
+            "args": [
+             "fdown",
+             150.0
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       1.0,
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "etp_snopac",
+     "rhs": {
+      "op": "ifelse",
+      "args": [
+       {
+        "op": ">",
+        "args": [
+         "stable_adjust",
+         0.5
+        ]
+       },
+       {
+        "op": "/",
+        "args": [
+         {
+          "op": "+",
+          "args": [
+           {
+            "op": "/",
+            "args": [
+             {
+              "op": "*",
+              "args": [
+               {
+                "op": "min",
+                "args": [
+                 {
+                  "op": "*",
+                  "args": [
+                   "etp",
+                   {
+                    "op": "-",
+                    "args": [
+                     1.0,
+                     "ribb"
+                    ]
+                   }
+                  ]
+                 },
+                 0.0
+                ]
+               },
+               "sncovr"
+              ]
+             },
+             0.98
+            ]
+           },
+           {
+            "op": "*",
+            "args": [
+             "etp",
+             {
+              "op": "-",
+              "args": [
+               0.98,
+               "sncovr"
+              ]
+             }
+            ]
+           }
+          ]
+         },
+         0.98
+        ]
+       },
+       "etp"
+      ]
+     }
+    },
+    {
+     "lhs": "bare_weight",
+     "rhs": {
+      "op": "ifelse",
+      "args": [
+       {
+        "op": ">",
+        "args": [
+         "etp",
+         0.0
+        ]
+       },
+       {
+        "op": "-",
+        "args": [
+         1.0,
+         "sncovr"
+        ]
+       },
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "edir_snopac",
+     "rhs": {
+      "op": "*",
+      "args": [
+       "bare_weight",
+       "edir"
+      ]
+     }
+    },
+    {
+     "lhs": "ec_snopac",
+     "rhs": {
+      "op": "*",
+      "args": [
+       "bare_weight",
+       "ec"
+      ]
+     }
+    },
+    {
+     "lhs": "ett_snopac",
+     "rhs": {
+      "op": "*",
+      "args": [
+       "bare_weight",
+       "ett"
+      ]
+     }
+    },
+    {
+     "lhs": "et_snopac",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "k"
+      ],
+      "args": [
+       "et"
+      ],
+      "ranges": {
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "*",
+       "args": [
+        "bare_weight",
+        {
+         "op": "index",
+         "args": [
+          "et",
+          "k"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "etns",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "+",
+        "args": [
+         {
+          "op": "+",
+          "args": [
+           "edir_snopac",
+           "ec_snopac"
+          ]
+         },
+         "ett_snopac"
+        ]
+       },
+       "par.lvh2o"
+      ]
+     }
+    },
+    {
+     "lhs": "esnow",
+     "rhs": {
+      "op": "ifelse",
+      "args": [
+       {
+        "op": ">",
+        "args": [
+         "etp",
+         0.0
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "etp",
+         "sncovr"
+        ]
+       },
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "esnow_rate",
+     "rhs": {
+      "op": "/",
+      "args": [
+       {
+        "op": "ifelse",
+        "args": [
+         {
+          "op": ">",
+          "args": [
+           "etp",
+           0.0
+          ]
+         },
+         "esnow",
+         "etp_snopac"
+        ]
+       },
+       "par.rho_water"
+      ]
+     }
+    },
+    {
+     "lhs": "dew",
+     "rhs": {
+      "op": "ifelse",
+      "args": [
+       {
+        "op": "<=",
+        "args": [
+         "etp",
+         0.0
+        ]
+       },
+       {
+        "op": "/",
+        "args": [
+         {
+          "op": "-",
+          "args": [
+           0.0,
+           "etp_snopac"
+          ]
+         },
+         "par.rho_water"
+        ]
+       },
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "etanrg",
+     "rhs": {
+      "op": "ifelse",
+      "args": [
+       {
+        "op": "<=",
+        "args": [
+         "etp",
+         0.0
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "etp_snopac",
+         {
+          "op": "+",
+          "args": [
+           {
+            "op": "*",
+            "args": [
+             {
+              "op": "-",
+              "args": [
+               1.0,
+               "sncovr"
+              ]
+             },
+             "par.lvh2o"
+            ]
+           },
+           {
+            "op": "*",
+            "args": [
+             "sncovr",
+             "par.lsubs"
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "op": "+",
+        "args": [
+         {
+          "op": "*",
+          "args": [
+           "esnow",
+           "par.lsubs"
+          ]
+         },
+         {
+          "op": "*",
+          "args": [
+           "etns",
+           "par.lvh2o"
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "eta_kinematic_snopac",
+     "rhs": {
+      "op": "-",
+      "args": [
+       {
+        "op": "+",
+        "args": [
+         "esnow",
+         "etns"
+        ]
+       },
+       {
+        "op": "*",
+        "args": [
+         "par.rho_water",
+         "dew"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "lhs": "edir_sflx",
+     "rhs": {
+      "op": "ifelse",
+      "args": [
+       {
+        "op": ">",
+        "args": [
+         "snow",
+         0.5
+        ]
+       },
+       "edir_snopac",
+       "edir"
+      ]
+     }
+    },
+    {
+     "lhs": "ec_sflx",
+     "rhs": {
+      "op": "ifelse",
+      "args": [
+       {
+        "op": ">",
+        "args": [
+         "snow",
+         0.5
+        ]
+       },
+       "ec_snopac",
+       "ec"
+      ]
+     }
+    },
+    {
+     "lhs": "et_sflx",
+     "rhs": {
+      "op": "faq",
+      "output_idx": [
+       "k"
+      ],
+      "args": [
+       "et_snopac",
+       "et"
+      ],
+      "ranges": {
+       "k": {
+        "from": "lev"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": ">",
+         "args": [
+          "snow",
+          0.5
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "et_snopac",
+          "k"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "et",
+          "k"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": "eta_kinematic",
+     "rhs": {
+      "op": "ifelse",
+      "args": [
+       {
+        "op": ">",
+        "args": [
+         "snow",
+         0.5
+        ]
+       },
+       "eta_kinematic_snopac",
+       "eta_kinematic_nopac"
+      ]
+     }
+    },
+    {
+     "lhs": "melt",
+     "rhs": {
+      "op": "ifelse",
+      "args": [
+       {
+        "op": ">",
+        "args": [
+         "snow",
+         0.5
+        ]
+       },
+       "ex",
+       0.0
+      ]
+     }
+    },
+    {
+     "lhs": "dew_to_soil",
+     "rhs": {
+      "op": "ifelse",
+      "args": [
+       {
+        "op": ">",
+        "args": [
+         "snow",
+         0.5
+        ]
+       },
+       0.0,
+       1.0
+      ]
+     }
+    },
+    {
+     "lhs": "desd_dt",
+     "rhs": {
+      "op": "ifelse",
+      "args": [
+       {
+        "op": ">",
+        "args": [
+         "snow",
+         0.5
+        ]
+       },
+       {
+        "op": "-",
+        "args": [
+         0.0,
+         {
+          "op": "+",
+          "args": [
+           "esnow_rate",
+           "ex"
+          ]
+         }
+        ]
+       },
+       0.0
+      ]
+     }
+    }
+   ],
+   "tests": [
+    {
+     "id": "cold_caseA_step1761",
+     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run, data/eqwefic/noahcold_scm, dumped by ctessum-claude/WRF branch earthsciml-instrumented-noahcold and replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (data/eqwefic/noah_stage2/cold_r64t_A1761.json). Step 1761 of case A: melting pack, etp > 0, sncovr 0.21. The inputs SNOPAC does not receive as arguments are reconstructed from independent publishers -- ETP from PENMAN's own epsca and rch (ETP = EPSCA RCH/LVS), EVAPO's unweighted fluxes from SFLX's weighted ones over (1 - sncovr) -- so etp_snopac, esnow, etanrg and the moisture flux test SNOPAC's split, not the reconstruction. Expected: SFLX's reported etp (energy, over the blended latent heat), esnow (over LSUBS), dew and eta_kinematic, the published sno_etanrg, and esnow_rate = sno_esnow2/dt. ex is the pre-limiter melt rate sno_ex_raw. rel 1e-9 (real64 kernel); fill: tools/fill_snow_evaporation_tests.py.",
+     "parameter_overrides": {
+      "snow": 1.0,
+      "etp": 2.5381805663880848e-05,
+      "ribb": -0.9885614514350891,
+      "fdown": 467.3633117675781,
+      "sncovr": 0.2052709015400025,
+      "edir": 9.547756224231259,
+      "ec": 0.2887188206788901,
+      "ett": 0.00478151169568779,
+      "ex": 6.6307229836615965e-09,
+      "eta_kinematic_nopac": 0.0,
+      "et": [
+       0.00034765189471729616,
+       0.0012155999568770545,
+       0.0032182598440934386,
+       0.0
+      ]
+     },
+     "time_span": {
+      "start": 0.0,
+      "end": 1.0
+     },
+     "assertions": [
+      {
+       "variable": "etp_snopac",
+       "time": 0.0,
+       "expected": 2.5381805663880848e-05,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "esnow",
+       "time": 0.0,
+       "expected": 5.210146131337963e-06,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "esnow_rate",
+       "time": 0.0,
+       "expected": 5.210146131337963e-09,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "dew",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "etanrg",
+       "time": 0.0,
+       "expected": 22.56584650263133,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "eta_kinematic",
+       "time": 0.0,
+       "expected": 8.337348430796138e-06,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "edir_sflx",
+       "time": 0.0,
+       "expected": 7.587879696399138,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "ec_sflx",
+       "time": 0.0,
+       "expected": 0.22945324806656803,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "et_sflx",
+       "time": 0.0,
+       "reduce": "Linf_error",
+       "expected": 0.0,
+       "reference": {
+        "op": "faq",
+        "output_idx": [
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "k": {
+          "from": "lev"
+         }
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          {
+           "op": "const",
+           "args": [],
+           "value": [
+            0.00027628907686658676,
+            0.0009660726578169134,
+            0.0025576447445063905,
+            0.0
+           ]
+          },
+          "k"
+         ]
+        }
+       },
+       "tolerance": {
+        "abs": 1e-12,
+        "rel": 0.0
+       }
+      },
+      {
+       "variable": "melt",
+       "time": 0.0,
+       "expected": 6.6307229836615965e-09,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "desd_dt",
+       "time": 0.0,
+       "expected": -1.184086911499956e-08,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "dew_to_soil",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 0.0,
+        "abs": 0.0
+       }
+      }
+     ]
+    },
+    {
+     "id": "cold_caseD_step553",
+     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run, data/eqwefic/noahcold_scm, dumped by ctessum-claude/WRF branch earthsciml-instrumented-noahcold and replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (data/eqwefic/noah_stage2/cold_r64t_D553.json). Step 553 of case D: the thinnest melting pack of the set (sneqv 1.3e-6 m), etp > 0. The inputs SNOPAC does not receive as arguments are reconstructed from independent publishers -- ETP from PENMAN's own epsca and rch (ETP = EPSCA RCH/LVS), EVAPO's unweighted fluxes from SFLX's weighted ones over (1 - sncovr) -- so etp_snopac, esnow, etanrg and the moisture flux test SNOPAC's split, not the reconstruction. Expected: SFLX's reported etp (energy, over the blended latent heat), esnow (over LSUBS), dew and eta_kinematic, the published sno_etanrg, and esnow_rate = sno_esnow2/dt. ex is the pre-limiter melt rate sno_ex_raw. rel 1e-9 (real64 kernel); fill: tools/fill_snow_evaporation_tests.py.",
+     "parameter_overrides": {
+      "snow": 1.0,
+      "etp": 7.564385073978943e-05,
+      "ribb": -0.38847872614860535,
+      "fdown": 553.6766204833984,
+      "sncovr": 8.368240136436e-05,
+      "edir": 8.187247131342758,
+      "ec": 6.3639378391625305,
+      "ett": 36.77193266963408,
+      "ex": 5.8996230485820764e-09,
+      "eta_kinematic_nopac": 0.0,
+      "et": [
+       3.8575178344722607,
+       10.347621631893203,
+       22.56679320326862,
+       0.0
+      ]
+     },
+     "time_span": {
+      "start": 0.0,
+      "end": 1.0
+     },
+     "assertions": [
+      {
+       "variable": "etp_snopac",
+       "time": 0.0,
+       "expected": 7.564385073978943e-05,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "esnow",
+       "time": 0.0,
+       "expected": 6.330059078352799e-09,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "esnow_rate",
+       "time": 0.0,
+       "expected": 6.3300590783528e-12,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "dew",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "etanrg",
+       "time": 0.0,
+       "expected": 51.33673686560147,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "eta_kinematic",
+       "time": 0.0,
+       "expected": 2.0525651449885922e-05,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "edir_sflx",
+       "time": 0.0,
+       "expected": 8.186562002842244,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "ec_sflx",
+       "time": 0.0,
+       "expected": 6.3634052895620155,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "et_sflx",
+       "time": 0.0,
+       "reduce": "Linf_error",
+       "expected": 0.0,
+       "reference": {
+        "op": "faq",
+        "output_idx": [
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "k": {
+          "from": "lev"
+         }
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          {
+           "op": "const",
+           "args": [],
+           "value": [
+            3.8571950281165663,
+            10.346755718066635,
+            22.564904759822277,
+            0.0
+           ]
+          },
+          "k"
+         ]
+        }
+       },
+       "tolerance": {
+        "abs": 1e-12,
+        "rel": 0.0
+       }
+      },
+      {
+       "variable": "melt",
+       "time": 0.0,
+       "expected": 5.8996230485820764e-09,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "desd_dt",
+       "time": 0.0,
+       "expected": -5.9059531076604295e-09,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "dew_to_soil",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 0.0,
+        "abs": 0.0
+       }
+      }
+     ]
+    },
+    {
+     "id": "cold_caseC_step2141",
+     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run, data/eqwefic/noahcold_scm, dumped by ctessum-claude/WRF branch earthsciml-instrumented-noahcold and replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (data/eqwefic/noah_stage2/cold_r64t_C2141.json). Step 2141 of case C: frost onto the pack, etp < 0 over a stable sunlit surface (ribb 7.2, fdown 249): the adjustment applies. The inputs SNOPAC does not receive as arguments are reconstructed from independent publishers -- ETP from PENMAN's own epsca and rch (ETP = EPSCA RCH/LVS), EVAPO's unweighted fluxes from SFLX's weighted ones over (1 - sncovr) -- so etp_snopac, esnow, etanrg and the moisture flux test SNOPAC's split, not the reconstruction. Expected: SFLX's reported etp (energy, over the blended latent heat), esnow (over LSUBS), dew and eta_kinematic, the published sno_etanrg, and esnow_rate = sno_esnow2/dt. ex is the pre-limiter melt rate sno_ex_raw. rel 1e-9 (real64 kernel); fill: tools/fill_snow_evaporation_tests.py.",
+     "parameter_overrides": {
+      "snow": 1.0,
+      "etp": -7.240182910358626e-07,
+      "ribb": 7.189432144165039,
+      "fdown": 248.99274063110352,
+      "sncovr": 0.1724340902973429,
+      "edir": 0.0,
+      "ec": 0.0,
+      "ett": 0.0,
+      "ex": 0.0,
+      "eta_kinematic_nopac": 0.0,
+      "et": [
+       0.0,
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "time_span": {
+      "start": 0.0,
+      "end": 1.0
+     },
+     "assertions": [
+      {
+       "variable": "etp_snopac",
+       "time": 0.0,
+       "expected": -5.96624989634428e-07,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "esnow",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "esnow_rate",
+       "time": 0.0,
+       "expected": -5.966249896344281e-10,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "dew",
+       "time": 0.0,
+       "expected": 5.966249896344281e-10,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "etanrg",
+       "time": 0.0,
+       "expected": -1.526006121409339,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "eta_kinematic",
+       "time": 0.0,
+       "expected": -5.966249896344282e-07,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "edir_sflx",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "ec_sflx",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "et_sflx",
+       "time": 0.0,
+       "reduce": "Linf_error",
+       "expected": 0.0,
+       "reference": {
+        "op": "faq",
+        "output_idx": [
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "k": {
+          "from": "lev"
+         }
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          {
+           "op": "const",
+           "args": [],
+           "value": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+           ]
+          },
+          "k"
+         ]
+        }
+       },
+       "tolerance": {
+        "abs": 1e-12,
+        "rel": 0.0
+       }
+      },
+      {
+       "variable": "melt",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "desd_dt",
+       "time": 0.0,
+       "expected": 5.966249896344281e-10,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "dew_to_soil",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 0.0,
+        "abs": 0.0
+       }
+      }
+     ]
+    },
+    {
+     "id": "cold_caseB_step658",
+     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run, data/eqwefic/noahcold_scm, dumped by ctessum-claude/WRF branch earthsciml-instrumented-noahcold and replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (data/eqwefic/noah_stage2/cold_r64t_B658.json). Step 658 of case B: frost onto a full pack (sncovr 0.98), etp < 0 with ribb 0.74: the adjustment applies. The inputs SNOPAC does not receive as arguments are reconstructed from independent publishers -- ETP from PENMAN's own epsca and rch (ETP = EPSCA RCH/LVS), EVAPO's unweighted fluxes from SFLX's weighted ones over (1 - sncovr) -- so etp_snopac, esnow, etanrg and the moisture flux test SNOPAC's split, not the reconstruction. Expected: SFLX's reported etp (energy, over the blended latent heat), esnow (over LSUBS), dew and eta_kinematic, the published sno_etanrg, and esnow_rate = sno_esnow2/dt. ex is the pre-limiter melt rate sno_ex_raw. rel 1e-9 (real64 kernel); fill: tools/fill_snow_evaporation_tests.py.",
+     "parameter_overrides": {
+      "snow": 1.0,
+      "etp": -2.472614329758008e-07,
+      "ribb": 0.737175464630127,
+      "fdown": 255.68093872070312,
+      "sncovr": 0.98,
+      "edir": 0.0,
+      "ec": 0.0,
+      "ett": 0.0,
+      "ex": 0.0,
+      "eta_kinematic_nopac": 0.0,
+      "et": [
+       0.0,
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "time_span": {
+      "start": 0.0,
+      "end": 1.0
+     },
+     "assertions": [
+      {
+       "variable": "etp_snopac",
+       "time": 0.0,
+       "expected": -6.631262371097332e-08,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "esnow",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "esnow_rate",
+       "time": 0.0,
+       "expected": -6.631262371097331e-11,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "dew",
+       "time": 0.0,
+       "expected": 6.631262371097331e-11,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "etanrg",
+       "time": 0.0,
+       "expected": -0.1872283880380363,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "eta_kinematic",
+       "time": 0.0,
+       "expected": -6.631262371097332e-08,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "edir_sflx",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "ec_sflx",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "et_sflx",
+       "time": 0.0,
+       "reduce": "Linf_error",
+       "expected": 0.0,
+       "reference": {
+        "op": "faq",
+        "output_idx": [
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "k": {
+          "from": "lev"
+         }
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          {
+           "op": "const",
+           "args": [],
+           "value": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+           ]
+          },
+          "k"
+         ]
+        }
+       },
+       "tolerance": {
+        "abs": 1e-12,
+        "rel": 0.0
+       }
+      },
+      {
+       "variable": "melt",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "desd_dt",
+       "time": 0.0,
+       "expected": 6.631262371097331e-11,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "dew_to_soil",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 0.0,
+        "abs": 0.0
+       }
+      }
+     ]
+    },
+    {
+     "id": "cold_caseA_step101",
+     "description": "Reference: WRF 4.8 em_scm_xy COLD-SEASON single-column run, data/eqwefic/noahcold_scm, dumped by ctessum-claude/WRF branch earthsciml-instrumented-noahcold and replayed through the real64 (-fdefault-real-8) kernels/noah_driver at ESM_DT = 1e-6 s (data/eqwefic/noah_stage2/cold_r64t_A101.json). Step 101 of case A: frost onto a thin pack, etp < 0 with ribb 0.062 < 0.1: no adjustment. The inputs SNOPAC does not receive as arguments are reconstructed from independent publishers -- ETP from PENMAN's own epsca and rch (ETP = EPSCA RCH/LVS), EVAPO's unweighted fluxes from SFLX's weighted ones over (1 - sncovr) -- so etp_snopac, esnow, etanrg and the moisture flux test SNOPAC's split, not the reconstruction. Expected: SFLX's reported etp (energy, over the blended latent heat), esnow (over LSUBS), dew and eta_kinematic, the published sno_etanrg, and esnow_rate = sno_esnow2/dt. ex is the pre-limiter melt rate sno_ex_raw. rel 1e-9 (real64 kernel); fill: tools/fill_snow_evaporation_tests.py.",
+     "parameter_overrides": {
+      "snow": 1.0,
+      "etp": -4.5585293790906753e-07,
+      "ribb": 0.06223485991358757,
+      "fdown": 271.76440429769985,
+      "sncovr": 0.020270196083057135,
+      "edir": 0.0,
+      "ec": 0.0,
+      "ett": 0.0,
+      "ex": 0.0,
+      "eta_kinematic_nopac": 0.0,
+      "et": [
+       0.0,
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "time_span": {
+      "start": 0.0,
+      "end": 1.0
+     },
+     "assertions": [
+      {
+       "variable": "etp_snopac",
+       "time": 0.0,
+       "expected": -4.5585293790906753e-07,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "esnow",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "esnow_rate",
+       "time": 0.0,
+       "expected": -4.558529379090676e-10,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "dew",
+       "time": 0.0,
+       "expected": 4.5585293790906753e-10,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "etanrg",
+       "time": 0.0,
+       "expected": -1.1431282328661714,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "eta_kinematic",
+       "time": 0.0,
+       "expected": -4.5585293790906753e-07,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "edir_sflx",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "ec_sflx",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-12
+       }
+      },
+      {
+       "variable": "et_sflx",
+       "time": 0.0,
+       "reduce": "Linf_error",
+       "expected": 0.0,
+       "reference": {
+        "op": "faq",
+        "output_idx": [
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "k": {
+          "from": "lev"
+         }
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          {
+           "op": "const",
+           "args": [],
+           "value": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+           ]
+          },
+          "k"
+         ]
+        }
+       },
+       "tolerance": {
+        "abs": 1e-12,
+        "rel": 0.0
+       }
+      },
+      {
+       "variable": "melt",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "desd_dt",
+       "time": 0.0,
+       "expected": 4.558529379090676e-10,
+       "tolerance": {
+        "rel": 1e-09,
+        "abs": 1e-15
+       }
+      },
+      {
+       "variable": "dew_to_soil",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 0.0,
+        "abs": 0.0
+       }
+      }
+     ]
+    },
+    {
+     "id": "cold_caseD_step1787_snow_free",
+     "description": "Snow-free pass-through, case D step 1787 of the same replay set (sno_branch 0, NOPAC): with snow = 0 every *_sflx output is the NOPAC value unchanged, the moisture flux is NOPAC's ETA_KINEMATIC, nothing melts, the dew goes to the soil and the pack budget is zero.",
+     "parameter_overrides": {
+      "snow": 0.0,
+      "etp": 0.00010425528677089431,
+      "ribb": -1.0877466201782227,
+      "fdown": 730.4865112304688,
+      "sncovr": 0.0,
+      "edir": 11.200020493405772,
+      "ec": 0.0,
+      "ett": 94.0174482913047,
+      "ex": 0.0,
+      "eta_kinematic_nopac": 4.207015945010415e-05,
+      "et": [
+       5.104444638900205,
+       28.39405629350789,
+       60.518947358896604,
+       0.0
+      ]
+     },
+     "time_span": {
+      "start": 0.0,
+      "end": 1.0
+     },
+     "assertions": [
+      {
+       "variable": "edir_sflx",
+       "time": 0.0,
+       "expected": 11.200020493405772,
+       "tolerance": {
+        "rel": 0.0,
+        "abs": 0.0
+       }
+      },
+      {
+       "variable": "ec_sflx",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 0.0,
+        "abs": 0.0
+       }
+      },
+      {
+       "variable": "et_sflx",
+       "time": 0.0,
+       "reduce": "Linf_error",
+       "expected": 0.0,
+       "reference": {
+        "op": "faq",
+        "output_idx": [
+         "k"
+        ],
+        "args": [],
+        "ranges": {
+         "k": {
+          "from": "lev"
+         }
+        },
+        "expr": {
+         "op": "index",
+         "args": [
+          {
+           "op": "const",
+           "args": [],
+           "value": [
+            5.104444638900205,
+            28.39405629350789,
+            60.518947358896604,
+            0.0
+           ]
+          },
+          "k"
+         ]
+        }
+       },
+       "tolerance": {
+        "abs": 0.0,
+        "rel": 0.0
+       }
+      },
+      {
+       "variable": "eta_kinematic",
+       "time": 0.0,
+       "expected": 4.207015945010415e-05,
+       "tolerance": {
+        "rel": 0.0,
+        "abs": 0.0
+       }
+      },
+      {
+       "variable": "melt",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 0.0,
+        "abs": 0.0
+       }
+      },
+      {
+       "variable": "dew_to_soil",
+       "time": 0.0,
+       "expected": 1.0,
+       "tolerance": {
+        "rel": 0.0,
+        "abs": 0.0
+       }
+      },
+      {
+       "variable": "desd_dt",
+       "time": 0.0,
+       "expected": 0.0,
+       "tolerance": {
+        "rel": 0.0,
+        "abs": 0.0
+       }
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

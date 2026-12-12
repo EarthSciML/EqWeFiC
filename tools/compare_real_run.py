@@ -40,6 +40,8 @@ def seconds(t):  # 'YYYY-MM-DD_HH:MM:SS' from 2012-06-25_00:00:00
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('store'); ap.add_argument('wrfinput'); ap.add_argument('wrfout')
     ap.add_argument('--every', type=int, default=1); ap.add_argument('--md')
+    ap.add_argument('--classes', help='also write max|THM error| (K), lowest level and column-wise, per land class '
+                    '(compare_real_surface.land_classes, from the reference\'s first frame) to this markdown file')
     a = ap.parse_args()
     gi = netCDF4.Dataset(a.wrfinput)
     g = lambda n: np.asarray(gi.variables[n][0], dtype=float)
@@ -63,7 +65,11 @@ def main():
     frames = wrf_frames(a.wrfout)
     byt = {seconds(t): v for t, v in frames.items()}
     nc0 = netCDF4.Dataset(byt[0][0]); W0 = {f: np.asarray(nc0.variables[f][byt[0][1]], dtype=float) for f in FIELDS}
-    rows = []
+    rows = []; crows = []
+    if a.classes:
+        from compare_real_surface import land_classes
+        cls = land_classes(lambda v: np.asarray(nc0.variables[v][byt[0][1]], dtype=float))
+        cls['water'] = np.asarray(nc0.variables['XLAND'][byt[0][1]]) >= 1.5
     for n in range(0, len(t_esm), a.every):
         ts = float(t_esm[n])
         if int(round(ts)) not in byt:
@@ -85,7 +91,11 @@ def main():
             w = np.asarray(nc.variables[fld][k], dtype=float); d = E[fld] - w
             row += [np.abs(d).max() / max(np.abs(w).max(), 1e-300), np.abs(d).max() / max(np.abs(w - W0[fld]).max(), 1e-300),
                     np.sqrt(np.mean(d * d))]
-        rows.append(row); nc.close()
+        rows.append(row)
+        if a.classes:
+            d = np.abs(E['THM'] - np.asarray(nc.variables['THM'][k], dtype=float))
+            crows.append([ts] + [x for c in cls.values() for x in (d[0][c].max(), d[:, c].max())])
+        nc.close()
     hdr = '| t (s) | step | ' + ' | '.join(f'{f} max/max | {f} max/maxΔ | {f} rms' for f in FIELDS) + ' |'
     lines = [hdr, '|' + '---|' * (2 + 3 * len(FIELDS))]
     for r in rows:
@@ -94,6 +104,12 @@ def main():
     print(txt)
     if a.md:
         open(a.md, 'w').write(txt + '\n')
+    if a.classes:
+        cl = ['| t (s) | ' + ' | '.join(f'{c} ({m.sum()}) k=1 | {c} any k' for c, m in cls.items()) + ' |',
+              '|' + '---|' * (1 + 2 * len(cls))]
+        cl += [f'| {r[0]:.0f} | ' + ' | '.join(f'{x:.3f}' for x in r[1:]) + ' |' for r in crows]
+        print('\nmax |THM error| (K) per land class\n' + '\n'.join(cl))
+        open(a.classes, 'w').write('\n'.join(cl) + '\n')
 
 
 if __name__ == '__main__':
