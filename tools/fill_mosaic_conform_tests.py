@@ -182,7 +182,8 @@ def main():
         print(s, len(ts), "tests from", sum(len(v) for v in cands.values()), "cells in", len(cands), "branch classes")
         tests += ts
     tests += hand_tests()
-    m["tests"] = tests
+    # the 'fe_' tests (form_jp) are tools/fill_substep_form_electrolytes_tests.py's: keep them
+    m["tests"] = tests + [t for t in m.get("tests", []) if t["id"].startswith("fe_")]
     with open(ESM, "w") as f:
         json.dump(doc, f, indent=2)
         f.write("\n")
