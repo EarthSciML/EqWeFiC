@@ -36,6 +36,18 @@ below some level the true tendency there is exactly zero, and the replay's finit
 leave up to 1e-24 mol/mol/s that the extrapolation does not remove), plus
 twice the stencil applied to the real32 rounding of WRF's rho_phy against this document's 1/alt,
 and never below 1e-12 of the quantity's largest |tendency| in the column.
+
+Particle emissions (Aerosol.dr_emis and dn_emis, 2026-12-07): every section's components and number in
+the emission layer and the layer above it, against WRF's own increment over mosaic_addemiss, the
+emissions dump's chem_out - chem_in (dumps/chem170_full_mosaic esm_dump_emissions_<step>, chem in ug/kg
+and #/kg at the lptr_<x>_aer and numptr_aer slots) over its dt, divided by factaer<x> = factaernum 1e6
+mw_<x>_aer (and factaernum for number), as mapaer_tofrom_host forms rsub. chem is real32, so each bound
+is rel 1e-5 or two real32 ulps of the larger of chem_in and chem_out, carried through the same
+conversion; the components the anthropogenic scheme does not emit, and every component above the
+emission layer, are asserted zero.
+
+The script rewrites only the two step tests it builds and keeps every other test of the document
+(the conform, dissolved-nitrate, dissolved-chloride and tiny-absorption tests) as it is.
 """
 import argparse
 import json
@@ -161,6 +173,34 @@ for t in base["models"]["EqAtmChemScm"]["tests"]:
                 asr.append({"variable": "Aerosol.dn_mix", "time": 0.0, "expected": float(tend[k]),
                             "tolerance": {"rel": 0.0, "abs": float(bound)}, "coords": {"lev": k + 1, "bin": b}})
             nm += 1
+    ne = 0
+    em = esm_dump.load(f"{DUMPS}/esm_dump_emissions_{step}.json")["vars"]
+    assert int(em["ktau"]) == step and int(em["kemit"]) == 1, step
+    ci = np.asarray(em["chem_in"], dtype=float)
+    co = np.asarray(em["chem_out"], dtype=float)
+    dte = float(em["dt"])
+    mw = np.asarray(po["AerChem.mw"], dtype=float)
+    fan = 1000.0 / 28.966
+    emitted = {1: "lptr_so4_aer", 2: "lptr_no3_aer", 8: "lptr_oin_aer", 9: "lptr_oc_aer", 10: "lptr_bc_aer"}
+    for k in (0, 1):
+        for b in range(8):
+            for c in range(1, 11):
+                if c in emitted:
+                    j = int(np.asarray(em[emitted[c]])[b]) - 1
+                    fac = fan * 1e6 * mw[c - 1]
+                    exp = (co[k, j] - ci[k, j]) / dte / fac
+                    bound = 2 * np.spacing(np.float32(max(abs(ci[k, j]), abs(co[k, j])))) / dte / fac
+                else:
+                    exp, bound = 0.0, 0.0
+                asr.append({"variable": "Aerosol.dr_emis", "time": 0.0, "expected": float(exp),
+                            "tolerance": {"rel": 1e-5, "abs": float(bound)}, "coords": {"lev": k + 1, "bin": b + 1, "comp": c}})
+                ne += 1
+            j = int(np.asarray(em["numptr_aer"])[b]) - 1
+            exp = (co[k, j] - ci[k, j]) / dte / fan
+            bound = 2 * np.spacing(np.float32(max(abs(ci[k, j]), abs(co[k, j])))) / dte / fan
+            asr.append({"variable": "Aerosol.dn_emis", "time": 0.0, "expected": float(exp),
+                        "tolerance": {"rel": 1e-5, "abs": float(bound)}, "coords": {"lev": k + 1, "bin": b + 1}})
+            ne += 1
     tests.append({
         "id": f"eqatmchem_scm_aerosol_step{step}",
         "description": (f"couplings/eqatmchem_scm.esm test {t['id']} with MOSAIC's aerosol as state, at ASTEM's capture: "
@@ -175,12 +215,18 @@ for t in base["models"]["EqAtmChemScm"]["tests"]:
                         "the real64 vertmx kernel replayed at this state with WRF's K, density and geometry of the same call and "
                         "this document's deposition velocity as the lower boundary (replay_mosaic/rom_particles_"
                         f"{step}.json), absolute bounds of 1e-5 of each layer's gross vertmx terms plus the replay's "
-                        "resolution, its last Richardson correction and the real32 density rounding, as the gases'. Real64 meteorology recomputed from real32 WRF, as in eqatmchem_scm."),
+                        "resolution, its last Richardson correction and the real32 density rounding, as the gases'; and the particle "
+                        f"emissions ({ne} values of dr_emis and dn_emis on the emission layer and the layer above) against WRF's "
+                        "increment over mosaic_addemiss (dumps/chem170_full_mosaic emissions call "
+                        f"{step}, chem_out - chem_in over dt) in rsub's units, at rel 1e-5 or two real32 ulps of chem. "
+                        "Real64 meteorology recomputed from real32 WRF, as in eqatmchem_scm."),
         "time_span": t["time_span"],
         "parameter_overrides": po,
         "initial_conditions": ic,
         "assertions": asr,
     })
-    print(t["id"], len(asr), "assertions,", nd, "dr_astem,", nm, "mixing")
-doc["models"]["Aerosol"]["tests"] = tests
+    print(t["id"], len(asr), "assertions,", nd, "dr_astem,", nm, "mixing,", ne, "emissions")
+built = {x["id"]: x for x in tests}
+kept = [built.pop(x["id"], x) for x in doc["models"]["Aerosol"].get("tests", [])]
+doc["models"]["Aerosol"]["tests"] = list(built.values()) + kept
 docp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
