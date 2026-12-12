@@ -400,6 +400,9 @@ def aerosol_test():
                       'tolerance': {'rel': 1e-5, 'abs': 1e-12}, 'coords': {'lev': k, 'gas': gi}})
     ic = dict(t0['initial_conditions'])
     ic['Aerosol.r'] = r
+    # the held sub-step phase form_jp reads (Aerosol.fe_jp): all solid where jaerosolstate is 1
+    ic['Aerosol.phase_solid_sub'] = [[1.0 if st[(k, b)] == 1 else 0.0 for b in range(1, nbin + 1)]
+                                     for k in range(1, nlev + 1)]
     desc = (
         f"The step-364 test state with {ADD_NH4} nmol/m3 of ammonium added to sections 6 and 7 of levels 1 and 2 (all solid "
         "there, jaerosolstate 1; WRF's own ASTEM sub-step 1 leaves 0.00016-0.083 nmol/m3 of ammonium beyond sulfate "
@@ -413,7 +416,8 @@ def aerosol_test():
         "gas_formed of HNO3, HCl and NH3 on levels 1-2 against tools/mosaic_form_electrolytes_ref.py (a transcription of "
         "form_electrolytes that reproduces WRF's PH records to round-off) at this state, r_formed at rel 1e-9 (it does not "
         "depend on conv1a), gas_formed (nmol/m3) at rel 1e-5 (conv1a here is the dump's cairclm, the document's is formed from "
-        "the meteorology).")
+        "the meteorology). Aerosol.phase_solid_sub, the held sub-step phase form_jp reads, is set to 1 on the "
+        "all-solid sections (jaerosolstate 1) and 0 elsewhere.")
     return {'id': FE_TEST, 'description': desc, 'time_span': t0['time_span'],
             'parameter_overrides': t0['parameter_overrides'], 'initial_conditions': ic, 'assertions': A}, doc
 
