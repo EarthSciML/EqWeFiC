@@ -1,4 +1,4 @@
-"""Initialize the EqWeFiC WSM6 coupling from the serial quarter-shear WRF input."""
+"""Initialize the EqWeFiC WSM6 + TKE coupling from the serial quarter-shear WRF input."""
 import argparse
 import json
 from pathlib import Path
@@ -11,9 +11,10 @@ import netCDF4
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
-MODEL = "eqweather_wsm6_ideal_split_open"
+MODEL = "eqweather_wsm6_tke_ideal_split_open"
 HOST = "EqWeatherDryIdealSplit"
 MOIST = "EqWeatherMoistScalars"
+TKE = "Tke"
 
 
 def edge_mass(mass, axis):
@@ -62,7 +63,9 @@ def read_initial_state(nc, nml):
            "Th": field("THM") * layers}
     species = dict(qv="QVAPOR", qc="QCLOUD", qr="QRAIN", qi="QICE", qs="QSNOW", qg="QGRAUP")
     moist = {"Q_" + name: layers * field(wrf_name) for name, wrf_name in species.items()}
-    return dry, moist, host
+    # WRF starts the 1.5-order closure from zero TKE (wrfinput carries none); the coupled TKE is mass times TKE.
+    tke = {"Q_tke": np.zeros_like(layers)}
+    return dry, moist, tke, host
 
 
 def qualified(model, values):
@@ -80,9 +83,9 @@ def main():
     end = sum(time["run_" + unit] * scale for unit, scale in
               (("days", 86400), ("hours", 3600), ("minutes", 60), ("seconds", 1)))
     with netCDF4.Dataset(args.wrfinput) as nc:
-        dry, moist, host = read_initial_state(nc, nml)
+        dry, moist, tke, host = read_initial_state(nc, nml)
     dims = dict(zip(("NX", "NY", "NLEV"), dry["Th"].shape))
-    initial = qualified(HOST, dry) | qualified(MOIST, moist)
+    initial = qualified(HOST, dry) | qualified(MOIST, moist) | qualified(TKE, tke)
     overrides = qualified(HOST, host) | qualified("Ray", {"z_base": host["z_base"]})
     sample = {"id": "quarter_ss_initial", "initial_conditions": initial, "parameter_overrides": overrides}
 
@@ -105,7 +108,7 @@ def main():
     config = json.loads(path.read_text())
     config["step"]["hit"] = ["output"]
     groups = {"3d": [f"{HOST}.{k}" for k in ("U", "V", "W", "Th", "ph")] +
-                    [f"{MOIST}.{k}" for k in moist],
+                    [f"{MOIST}.{k}" for k in moist] + [f"{TKE}.{k}" for k in tke],
               "2d": [f"{HOST}.mu"]}
     config["output"] = {"stream_only": True, "sinks": [
         {"path": "../../out.zarr", "group": group, "variables": variables, "saveat": f'{time["history_interval"]} min'}

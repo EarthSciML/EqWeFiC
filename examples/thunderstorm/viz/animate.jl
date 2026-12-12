@@ -34,7 +34,7 @@ const ORANGE = colorant"#FF5F05"   # Illinois Orange: EarthSciML
 const BLUE   = colorant"#3E9BE0"
 const GREEN  = colorant"#2FB88A"
 const W, H   = 1920, 960
-const FPS, HOLD = 30, 12           # frames per second; frames each 5-minute output is held
+const FPS, DURATION = 24, 10.0     # frames per second; target video length (s)
 
 # ---------------------------------------------------------------------------------------------------- physics constants
 const G, CP, RD, P0 = 9.81, 1004.5, 287.0, 1.0e5
@@ -136,6 +136,7 @@ tmin = Float64.(E["time"].var[:]) ./ 60
 xkm = Float64.(E["x"][:]) ./ 1000; ykm = Float64.(E["y"][:]) ./ 1000
 dx = xkm[2] - xkm[1]
 nt = length(tmin)
+const HOLD = max(1, round(Int, DURATION * FPS / nt))  # frames each output is held (2 for 1-minute output)
 
 cref_e, mass_e = radar(E)
 cref_w, mass_w = radar(Wf)
