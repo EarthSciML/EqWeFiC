@@ -149,12 +149,13 @@ for t in base["models"]["EqAtmChemScm"]["tests"]:
                         "tolerance": {"rel": 3e-3, "abs": 0.0}, "coords": c})
     nd = 0
     for x in t["assertions"]:
-        if x["variable"] != "Rates.daer" or x["coords"]["gas"] not in COMP_OF_GAS:
+        if x["variable"] not in ("Rates.daer", "NonVol.daer") or x["coords"]["gas"] not in COMP_OF_GAS:
             continue
         k, b, g = x["coords"]["lev"], x["coords"]["bin"], x["coords"]["gas"]
         exp = x["expected"] / conv1a[k - 1]
         tol = {"rel": a.dt_rel, "abs": x.get("tolerance", {}).get("abs", 0.0) / conv1a[k - 1]}
-        asr.append({"variable": "Aerosol.dr_astem", "time": 0.0, "expected": exp, "tolerance": tol,
+        asr.append({"variable": "Aerosol.dr_nonvol" if x["variable"] == "NonVol.daer" else "Aerosol.dr_astem",
+                    "time": 0.0, "expected": exp, "tolerance": tol,
                     "coords": {"lev": k, "bin": b, "comp": COMP_OF_GAS[g]}})
         nd += 1
     vx = esm_dump.load(f"{DUMPS}/esm_dump_chem_vertmx_{step - 2}.json")["vars"]
@@ -248,7 +249,7 @@ conv1a = cair * 1e6 * 1e9
 dtg = 60.0
 grown = np.zeros((cair.size, 8, 10))
 for x in t364["assertions"]:
-    if x["variable"] == "Aerosol.dr_astem":
+    if x["variable"] in ("Aerosol.dr_astem", "Aerosol.dr_nonvol"):
         cd = x["coords"]
         grown[cd["lev"] - 1, cd["bin"] - 1, cd["comp"] - 1] = x["expected"] * dtg
 po = dict(t364["parameter_overrides"])

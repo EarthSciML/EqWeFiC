@@ -333,7 +333,7 @@ def build(step, call_of_lev, v, skip_unconverged_state=False, sec=None, mesa=Non
             census['bins_with_rates'] += 1
             for gname, i in (('h2so4', 0), ('msa', 4)):
                 x = g[i] * kg[i]
-                asr.append(A('Rates.daer', x, {'rel': REL, 'abs': 1e-12 * abs(x)}, lev=k, bin=b, gas=i + 1))
+                asr.append(A('NonVol.daer', x, {'rel': REL, 'abs': 1e-12 * abs(x)}, lev=k, bin=b, gas=i + 1))
                 sums[gname][0] += x
                 sums[gname][1] += 1e-12 * abs(x)
             for gname, (x, fl) in far.semi_expected(c, b, fx).items():
@@ -346,7 +346,8 @@ def build(step, call_of_lev, v, skip_unconverged_state=False, sec=None, mesa=Non
         census['levels_with_rates'] += 1
         for gname in far.GASES:
             x, fl = sums[gname]
-            asr.append(A('Rates.dgas', -x, {'rel': REL, 'abs': fl}, lev=k, gas=far.GAX[gname]))
+            nv = gname in ('h2so4', 'msa')   # the non-volatile stage's gases (NonVol)
+            asr.append(A('NonVol.dgas' if nv else 'Rates.dgas', -x, {'rel': REL, 'abs': fl}, lev=k, gas=far.GAX[gname]))
             asr.append(A('Rates.balance', 0.0, {'rel': 0.0, 'abs': max(fl, 1e-300) * 1e-3}, lev=k, gas=far.GAX[gname]))
     return dict(po), asr, census
 
