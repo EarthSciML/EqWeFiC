@@ -1,4 +1,4 @@
-# Serial, two-hour WSM6 quarter-circle shear supercell.
+# Serial, two-hour WSM6 + TKE quarter-circle shear supercell at 800 m.
 .DEFAULT_GOAL := run
 .DELETE_ON_ERROR:
 SHELL := /bin/sh
@@ -14,7 +14,7 @@ ESM := $(BUILD)/target/release/esm
 SRC_XLA := $(BUILD)/src-xla
 ESM_XLA := $(BUILD)/target-xla/release/esm
 XLA_EXT := $(BUILD)/xla/xla_extension-0.10.0-cpu/xla_extension
-MODEL := eqweather_wsm6_ideal_split_open
+MODEL := eqweather_wsm6_tke_ideal_split_open
 CONFIG := $(CASE)/couplings/$(MODEL).run.json
 JOBS ?= 2
 
@@ -25,11 +25,11 @@ export RAYON_NUM_THREADS := 1
 # Keep XLA's CPU backend on one thread as well.
 export XLA_FLAGS := --xla_cpu_multi_thread_eigen=false
 
-# These are commits on main. The discretization pin matches the original sweep.
+# These are commits on main.
 AST_REV := cec353ecf97f67ecd921df7da6dbc65363f1cdb2
 DIFF_REV := 7784a7010737ae018e8708985d73f08270b8c458
 INTEGRATOR_REV := bc295750ce4da616ffa096c6b8998976eb563964
-ESD_REV := 725491f34f2b7f79a90123bb5a83a542439f7a96
+ESD_REV := 603074f2eb4832384fe86cea5aefc87085fd142e
 WRF_REV := 06d4240ae989cc3e50af412bb472df3d9048783c
 
 # The XLA build (make run-xla). These are commits on branches of the
@@ -42,7 +42,7 @@ WRF_REV := 06d4240ae989cc3e50af412bb472df3d9048783c
 # acoustic step of D199), and EarthSciDiscretizations sedimentation-step-scan
 # (main plus the O(N) WSM6 fall distance, EarthSciML/EarthSciDiscretizations
 # #88; the fork is named EarthSciDiscretizations.jl). The XLA plan uses its
-# own discretization checkout, so the tape run above keeps the original pin.
+# own discretization checkout, so the tape run uses the main branch pin above.
 AST_XLA_URL := https://github.com/ctessum-claude/EarthSciSerialization.git
 AST_XLA_REV := 04833b86b308eeddba8b7f4734667a771ed1d664
 DIFF_XLA_REV := 13213129fe5f0feab8c58b3b60d8e00520203278

@@ -146,7 +146,9 @@ def a(var, val, tol, b=None):
         if var.startswith(p):
             coords['gas'] = GAX[var[len(p):]]
             var = p[:-1]
-    d = {'variable': f'{MODEL}.{var}', 'time': 0.0, 'expected': float(val), 'tolerance': tol}
+    # H2SO4 and MSA condense in ASTEM's non-volatile stage (NonVol, astem_non_volatiles.esm)
+    owner = 'NonVol' if var in ('daer', 'dgas') and coords.get('gas') in (1, 5) else MODEL
+    d = {'variable': f'{owner}.{var}', 'time': 0.0, 'expected': float(val), 'tolerance': tol}
     d['coords'] = coords
     return d
 
@@ -325,7 +327,9 @@ def main():
     print('hand excluded:', dict(hreasons))
 
     doc = json.loads(DOC.read_text())
-    doc['models']['Tests']['tests'] = tests
+    # the 'cap_' tests are tools/fill_substep_form_electrolytes_tests.py's: keep them
+    keep = [t for t in doc['models']['Tests'].get('tests', []) if t['id'].startswith('cap_')]
+    doc['models']['Tests']['tests'] = tests + keep
     DOC.write_text(json.dumps(doc, indent=2) + '\n')
     print(f'{DOC.name}: {len(tests)} tests, {sum(len(t["assertions"]) for t in tests)} assertions')
 

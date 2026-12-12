@@ -375,6 +375,17 @@ def dry_test(sub, c, sb, ibin, fx):
     asr = [a(flag, 1.0, {'abs': 0.0, 'rel': 0.0}),
            a('cond_hno3', fx['flux_s'][1], tol), a('cond_hcl', fx['flux_s'][2], tol),
            a('cond_nh3', fx['flux_s'][3], tol)]
+    # the driving forces df_gas_s and idry_case3a, which the solid-evaporation cap of
+    # astem_rate_assembly.esm reads (ASTEM_calculate_dtmax's avg_df_gas_s and alpha)
+    dbig = max(abs(v) for v in fx['df_s'][1:4]) or 1.0
+    dtol = {'rel': 1e-9, 'abs': 1e-12 * dbig}
+    asr += [a('dry_case3a', float(fx['idry_case3a']), {'abs': 0.0, 'rel': 0.0}),
+            a('df_hno3', fx['df_s'][1], dtol), a('df_nh3', fx['df_s'][3], dtol)]
+    # case 3a sets df_gas_s(HCl) = -aer(cl, jsolid) BEFORE case 3b's degas_solid_nh4cl (an ASTEM state
+    # edit) takes a small NH4Cl's chloride out of the solid; the FXO record, the test's input, holds the
+    # state after that edit, from which the earlier chloride cannot be recovered: not asserted there
+    if not (fx['idry_case3a'] and abs(fx['df_s'][2] + i_s[ION['cl']]) > 1e-12 * abs(i_s[ION['cl']]) and fx['flux_s'][2] <= 0):
+        asr.append(a('df_hcl', fx['df_s'][2], dtol))
     if sub in ('case4_a', 'case4_b', 'case3a_3b'):
         asr.append(a({'case4_a': 's4a_nh3', 'case4_b': 's4b_nh3', 'case3a_3b': 's3_nh3'}[sub],
                      fx['sfc'][3], {'rel': 1e-9, 'abs': 1e-12 * max(abs(fx['sfc'][3]), 1e-30)}))
@@ -385,7 +396,10 @@ def dry_test(sub, c, sb, ibin, fx):
                         "ASTEM_flux_dry saw (FXO record), kg and the constants from the call's AIN/BIN "
                         "records; expected are the solid fluxes flux_s it formed (and the surface NH3 its "
                         "quadratic gave, where that survives case 4ab's reconciliation). rel 1e-9, absolute "
-                        "floor 1e-12 of the largest of the three fluxes."),
+                        "floor 1e-12 of the largest of the three fluxes. Also asserted: the driving forces df_gas_s and "
+                        "idry_case3a it left (the solid-evaporation cap reads them; flags pinned, df at rel 1e-9 with "
+                        "an absolute floor of 1e-12 of the largest of the three; df_hcl not where case 3b's degas_solid_nh4cl "
+                        "edited the solid chloride after case 3a set df_hcl from it)."),
         'parameter_overrides': over,
         'time_span': {'start': 0, 'end': 1},
         'assertions': asr}

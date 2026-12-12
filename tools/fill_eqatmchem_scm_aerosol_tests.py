@@ -36,6 +36,26 @@ below some level the true tendency there is exactly zero, and the replay's finit
 leave up to 1e-24 mol/mol/s that the extrapolation does not remove), plus
 twice the stencil applied to the real32 rounding of WRF's rho_phy against this document's 1/alt,
 and never below 1e-12 of the quantity's largest |tendency| in the column.
+
+Particle emissions (Aerosol.dr_emis and dn_emis, 2026-12-07): every section's components and number in
+the emission layer and the layer above it, against WRF's own increment over mosaic_addemiss, the
+emissions dump's chem_out - chem_in (dumps/chem170_full_mosaic esm_dump_emissions_<step>, chem in ug/kg
+and #/kg at the lptr_<x>_aer and numptr_aer slots) over its dt, divided by factaer<x> = factaernum 1e6
+mw_<x>_aer (and factaernum for number), as mapaer_tofrom_host forms rsub. chem is real32, so each bound
+is rel 1e-5 or two real32 ulps of the larger of chem_in and chem_out, carried through the same
+conversion; the components the anthropogenic scheme does not emit, and every component above the
+emission layer, are asserted zero.
+
+Section moving after ASTEM (Aerosol.dvdt_grown, 2026-12-07): test eqatmchem_scm_aerosol_step364_section_moving_growth
+is the step-364 test with r_grown set to the growth WRF's ASTEM rates would give over one 60 s step, dr_astem's
+expected values (WRF's daer/conv1a) times dt_grown on the sections where they are asserted and 0 elsewhere.
+dvdt_grown is then asserted on every level and section against the same growth through Join's dry volume per
+condensing gas, sum over gases of daer dvol_dry / cair (mosaic_thermo_parameters' mw_aer/dens_aer plus the
+charge-balance H+, times 1e-15), at rel 1e-12: the mean growth rate over the step that section moving after ASTEM
+reads is Join.dvdt, the rate section moving inside ASTEM read, when the rate is constant over the step.
+
+The script rewrites only the tests it builds and keeps every other test of the document
+(the conform, dissolved-nitrate, dissolved-chloride and tiny-absorption tests) as it is.
 """
 import argparse
 import json
@@ -129,12 +149,13 @@ for t in base["models"]["EqAtmChemScm"]["tests"]:
                         "tolerance": {"rel": 3e-3, "abs": 0.0}, "coords": c})
     nd = 0
     for x in t["assertions"]:
-        if x["variable"] != "Rates.daer" or x["coords"]["gas"] not in COMP_OF_GAS:
+        if x["variable"] not in ("Rates.daer", "NonVol.daer") or x["coords"]["gas"] not in COMP_OF_GAS:
             continue
         k, b, g = x["coords"]["lev"], x["coords"]["bin"], x["coords"]["gas"]
         exp = x["expected"] / conv1a[k - 1]
         tol = {"rel": a.dt_rel, "abs": x.get("tolerance", {}).get("abs", 0.0) / conv1a[k - 1]}
-        asr.append({"variable": "Aerosol.dr_astem", "time": 0.0, "expected": exp, "tolerance": tol,
+        asr.append({"variable": "Aerosol.dr_nonvol" if x["variable"] == "NonVol.daer" else "Aerosol.dr_astem",
+                    "time": 0.0, "expected": exp, "tolerance": tol,
                     "coords": {"lev": k, "bin": b, "comp": COMP_OF_GAS[g]}})
         nd += 1
     vx = esm_dump.load(f"{DUMPS}/esm_dump_chem_vertmx_{step - 2}.json")["vars"]
@@ -161,6 +182,34 @@ for t in base["models"]["EqAtmChemScm"]["tests"]:
                 asr.append({"variable": "Aerosol.dn_mix", "time": 0.0, "expected": float(tend[k]),
                             "tolerance": {"rel": 0.0, "abs": float(bound)}, "coords": {"lev": k + 1, "bin": b}})
             nm += 1
+    ne = 0
+    em = esm_dump.load(f"{DUMPS}/esm_dump_emissions_{step}.json")["vars"]
+    assert int(em["ktau"]) == step and int(em["kemit"]) == 1, step
+    ci = np.asarray(em["chem_in"], dtype=float)
+    co = np.asarray(em["chem_out"], dtype=float)
+    dte = float(em["dt"])
+    mw = np.asarray(po["AerChem.mw"], dtype=float)
+    fan = 1000.0 / 28.966
+    emitted = {1: "lptr_so4_aer", 2: "lptr_no3_aer", 8: "lptr_oin_aer", 9: "lptr_oc_aer", 10: "lptr_bc_aer"}
+    for k in (0, 1):
+        for b in range(8):
+            for c in range(1, 11):
+                if c in emitted:
+                    j = int(np.asarray(em[emitted[c]])[b]) - 1
+                    fac = fan * 1e6 * mw[c - 1]
+                    exp = (co[k, j] - ci[k, j]) / dte / fac
+                    bound = 2 * np.spacing(np.float32(max(abs(ci[k, j]), abs(co[k, j])))) / dte / fac
+                else:
+                    exp, bound = 0.0, 0.0
+                asr.append({"variable": "Aerosol.dr_emis", "time": 0.0, "expected": float(exp),
+                            "tolerance": {"rel": 1e-5, "abs": float(bound)}, "coords": {"lev": k + 1, "bin": b + 1, "comp": c}})
+                ne += 1
+            j = int(np.asarray(em["numptr_aer"])[b]) - 1
+            exp = (co[k, j] - ci[k, j]) / dte / fan
+            bound = 2 * np.spacing(np.float32(max(abs(ci[k, j]), abs(co[k, j])))) / dte / fan
+            asr.append({"variable": "Aerosol.dn_emis", "time": 0.0, "expected": float(exp),
+                        "tolerance": {"rel": 1e-5, "abs": float(bound)}, "coords": {"lev": k + 1, "bin": b + 1}})
+            ne += 1
     tests.append({
         "id": f"eqatmchem_scm_aerosol_step{step}",
         "description": (f"couplings/eqatmchem_scm.esm test {t['id']} with MOSAIC's aerosol as state, at ASTEM's capture: "
@@ -175,12 +224,58 @@ for t in base["models"]["EqAtmChemScm"]["tests"]:
                         "the real64 vertmx kernel replayed at this state with WRF's K, density and geometry of the same call and "
                         "this document's deposition velocity as the lower boundary (replay_mosaic/rom_particles_"
                         f"{step}.json), absolute bounds of 1e-5 of each layer's gross vertmx terms plus the replay's "
-                        "resolution, its last Richardson correction and the real32 density rounding, as the gases'. Real64 meteorology recomputed from real32 WRF, as in eqatmchem_scm."),
+                        "resolution, its last Richardson correction and the real32 density rounding, as the gases'; and the particle "
+                        f"emissions ({ne} values of dr_emis and dn_emis on the emission layer and the layer above) against WRF's "
+                        "increment over mosaic_addemiss (dumps/chem170_full_mosaic emissions call "
+                        f"{step}, chem_out - chem_in over dt) in rsub's units, at rel 1e-5 or two real32 ulps of chem. "
+                        "Real64 meteorology recomputed from real32 WRF, as in eqatmchem_scm."),
         "time_span": t["time_span"],
         "parameter_overrides": po,
         "initial_conditions": ic,
         "assertions": asr,
     })
-    print(t["id"], len(asr), "assertions,", nd, "dr_astem,", nm, "mixing")
-doc["models"]["Aerosol"]["tests"] = tests
+    print(t["id"], len(asr), "assertions,", nd, "dr_astem,", nm, "mixing,", ne, "emissions")
+tp = json.loads((ROOT / "components/aerosol/mosaic/mosaic_thermo_parameters.esm").read_text())
+pp = json.loads((ROOT / "components/aerosol/mosaic/mosaic_phase_parameters.esm").read_text())
+tpv = next(iter(tp["models"].values()))["variables"]
+ppv = next(iter(pp["models"].values()))["variables"]
+charge = {1: 2.0, 2: 1.0, 3: 1.0, 4: -1.0}
+dvol = {g: (tpv["mw_aer"]["default"][g - 1] / tpv["dens_aer"]["default"][g - 1] + charge[g] * ppv["mw_h"]["default"] / ppv["dens_h"]["default"])
+        * ppv["ng_per_m3_to_g_per_cm3"]["default"] for g in charge}
+GAS_OF_COMP = {c: g for g, c in COMP_OF_GAS.items()}
+t364 = next(x for x in tests if x["id"] == "eqatmchem_scm_aerosol_step364")
+cair = np.asarray(json.loads((DUMPS / "esm_dump_mosaic_364.json").read_text())["vars"]["cairclm"]["data"], dtype=float)
+conv1a = cair * 1e6 * 1e9
+dtg = 60.0
+grown = np.zeros((cair.size, 8, 10))
+for x in t364["assertions"]:
+    if x["variable"] in ("Aerosol.dr_astem", "Aerosol.dr_nonvol"):
+        cd = x["coords"]
+        grown[cd["lev"] - 1, cd["bin"] - 1, cd["comp"] - 1] = x["expected"] * dtg
+po = dict(t364["parameter_overrides"])
+po["Aerosol.r_grown"] = grown.tolist()
+po["Aerosol.dt_grown"] = dtg
+asr = []
+for k in range(cair.size):
+    for b in range(8):
+        exp = sum(grown[k, b, c - 1] * conv1a[k] / dtg * dvol[g] for c, g in GAS_OF_COMP.items()) / cair[k]
+        asr.append({"variable": "Aerosol.dvdt_grown", "time": 0.0, "expected": float(exp),
+                    "tolerance": {"rel": 1e-12, "abs": 0.0}, "coords": {"lev": k + 1, "bin": b + 1}})
+tests.append({
+    "id": "eqatmchem_scm_aerosol_step364_section_moving_growth",
+    "description": ("The step-364 test with Aerosol.r_grown, the components ASTEM changed over the step that section moving after ASTEM "
+                    "follows, set to WRF's ASTEM rates over one step: dr_astem's expected values (daer/conv1a) times dt_grown = 60 s on "
+                    "the sections where they are asserted, 0 elsewhere. Asserted: the mean dry-volume growth rate dvdt_grown on every "
+                    "level and section against the same growth through Join's dry volume per condensing gas, sum over gases of "
+                    "daer dvol_dry / cair (mw_aer/dens_aer of the species it becomes plus its charge-balance H+, times 1e-15), at rel 1e-12: "
+                    "with a constant rate the step form section moving after ASTEM reads is the rate form Join.dvdt (tools/fill_eqatmchem_scm_aerosol_tests.py)."),
+    "time_span": t364["time_span"],
+    "parameter_overrides": po,
+    "initial_conditions": t364["initial_conditions"],
+    "assertions": asr,
+})
+print(tests[-1]["id"], len(asr), "assertions")
+built = {x["id"]: x for x in tests}
+kept = [built.pop(x["id"], x) for x in doc["models"]["Aerosol"].get("tests", [])]
+doc["models"]["Aerosol"]["tests"] = list(built.values()) + kept
 docp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
