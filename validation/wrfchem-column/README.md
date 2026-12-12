@@ -323,7 +323,20 @@ Findings (2026-12-11, steps 364-413, local noon to 13:00, full photolysis):
   not change beyond their noise. The remaining difference is in the step sequence: from the same `var_in` and the
   same first step of 0.6 s, our first Rodas3 step's error estimate is 3 to 5 times smaller than KPP's at level 1
   and up to 1000 times smaller at the top (KPP's is dominated there by atomic oxygen; KPP's analytic Jacobian
-  agrees with finite differences), so KPP rejects first steps that we accept. Not yet explained.
+  agrees with finite differences), so KPP rejects first steps that we accept. Accepted as is (2026-12-11): the
+  residual is below WRF-Chem's own tolerance error, and the bit-for-bit difference is not pursued.
+- **Isoprene products in free runs** (`mx_w_r15`) drift up to 0.017 of WRF-Chem's step change (signed +0.015; 0.04 by
+  step 409), all at levels 18 to 23, where the relative error grows steadily to 5.6e-4 by step 412. It is the
+  accepted step-sequence difference above, accumulating: at those levels a reset step is +1.0e-5 to +1.6e-5
+  relative off WRF-Chem, the same as the gas-chemistry leaf alone from `var_in` (+9.9e-6 over steps 364-373), so
+  mixing, emissions and deposition add nothing. Isoprene products live about an hour there, so a free run keeps
+  97-100% of a start error from one step to the next, and the per-step differences add up. Levels 19 to 22 (and 1 to 6)
+  are where KPP rejects the 0.6 s first step five or six times and then takes 16 to 19 steps; we take 5 steps
+  without a rejection. Both solvers are about +7.5e-5 per step off the converged solution there (WRF-Chem's own
+  error, 3.75e-3 over the 50 steps); ours is about 13% larger. Under `mx_w_r14`'s single PI controller the reset
+  error there was -6.6e-5 per step but did not build up in the free run (0.011). The drift is not single-precision
+  storage (it is thousands of spacings), nor the O1D and O3P start values or clipping.
+  `multistep/gasts.py` (per-step signed errors) and `multistep/gaslev.py` (per level) show it.
 - **Methane** stays at 0.04 of WRF-Chem's step change in the reset runs (signed -0.01) and drifts to 0.6 in free
   runs: its step change is about 25 single-precision spacings, and WRF-Chem stores `chem` in real*4, so the error
   is about one spacing per step.
