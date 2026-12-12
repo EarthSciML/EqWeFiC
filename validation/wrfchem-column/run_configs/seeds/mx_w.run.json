@@ -1,0 +1,446 @@
+{
+ "esm_integrator": "0.1.0",
+ "model": "eqatmchem_scm_aerosol.esm",
+ "time": {
+  "start": 0,
+  "end": 60
+ },
+ "axes": {
+  "horizontal": [],
+  "vertical": "lev",
+  "faces": {
+   "lev_nodes": "lev"
+  }
+ },
+ "inline": [
+  "Join",
+  "Aerosol",
+  "AerChem"
+ ],
+ "operators": {
+  "gaschem": {
+   "select": {
+    "components": "CBMZ"
+   }
+  },
+  "kelvin": {
+   "select": {
+    "components": "Kelvin"
+   }
+  },
+  "mesa": {
+   "select": {
+    "components": "Mesa"
+   }
+  },
+  "astem": {
+   "select": {
+    "components": [
+     "Rates",
+     "Host"
+    ]
+   }
+  },
+  "secmove": {
+   "select": {
+    "components": [
+     "SecMoveStep",
+     "Host"
+    ]
+   },
+   "bind_dt": {
+    "Aerosol.dt_grown": "node"
+   }
+  },
+  "nucleation": {
+   "select": {
+    "components": [
+     "Nucleation",
+     "Host"
+    ]
+   }
+  },
+  "coagulation": {
+   "select": {
+    "components": [
+     "CoagAssembly",
+     "CoagEntry",
+     "CoagKernel",
+     "Host"
+    ]
+   }
+  },
+  "particle_mix": {
+   "select": {
+    "components": [
+     "ParticleMix",
+     "Host"
+    ]
+   }
+  },
+  "conform": {
+   "map": {
+    "Aerosol.r": "Aerosol.r_conformed",
+    "CBMZColumn.HNO3": "Aerosol.hno3_conformed",
+    "CBMZColumn.HCl": "Aerosol.hcl_conformed",
+    "CBMZColumn.NH3": "Aerosol.nh3_conformed"
+   }
+  },
+  "tiny": {
+   "map": {
+    "Aerosol.r": "Aerosol.r_seeded",
+    "CBMZColumn.HNO3": "Aerosol.hno3_seeded",
+    "CBMZColumn.HCl": "Aerosol.hcl_seeded",
+    "CBMZColumn.NH3": "Aerosol.nh3_seeded"
+   }
+  },
+  "water_diag": {
+   "map": {
+    "Aerosol.water_out": "Aerosol.water_rsub"
+   }
+  },
+  "emissions": {
+   "select": {
+    "components": [
+     "EmissionsColumn"
+    ]
+   }
+  },
+  "gas_mix": {
+   "select": {
+    "components": [
+     "CBMZColumn",
+     "DryDep"
+    ]
+   }
+  }
+ },
+ "step": {
+  "dt": 60
+ },
+ "description": "Multi-step comparison case (2026-12-05): one 60 s chemistry step of the EqAtmChem-SCM aerosol column, all processes in WRF-Chem's order (column processes, particle mixing, CBM-Z, conform map, ASTEM subcycle, nucleation with coagulation frozen) as eqatmchem_aerosol_mosaic_order_frzkg_tiny.run.json, with the ASTEM subcycle in the WRF-Chem rule mode of D196: grouped by lev (one sub-step sequence per level), each level's sub-step from ASTEM_calculate_dtmax at that level, the limit formed after the tiny-absorption seed (after = tiny_seed). skip_evaporating_liquid = 1 in the case. Base: EqAtmChem-SCM with MOSAIC's aerosol as state (couplings/eqatmchem_scm_aerosol.esm; case by make_aerosol_case.py, Kelvin and MESA unknowns mounted), one chemistry step (chemdt = 60 s) in WRF-Chem's ord ... DIAGNOSTIC: after nucleation the map water_diag writes the aerosol water (Aerosol.water_rsub) into the zero-tendency diagnostic state Aerosol.water_out, so the run's output carries the end-of-step aerosol water; it changes no other state. (The water is formed at the end state's composition with the water activity and solid salts of the last ASTEM sub-step's solves: a node may not advance an operator twice, so the solves cannot be repeated at the end.) 2026-12-07: particle emissions coupled (EqWeFiC aerosol-particle-emissions); section moving is its own leaf after the ASTEM subcycle, driven by the subcycle's increment of Aerosol.r (EqWeFiC section-moving-step, uses_increment). 2026-12-07 (second round): gas emissions split out of column_processes into their own step before gas mixing, as chem_driver runs emissions_driver before dry_dep_driver's vertmx; gas and particle mixing use vertmx's theta scheme (theta 0.75, one step).",
+ "schedule": {
+  "sequence": [
+   {
+    "id": "emissions",
+    "leaf": "emissions",
+    "alg": "ForwardEuler",
+    "dt": "step"
+   },
+   {
+    "id": "gas_mixing",
+    "leaf": "gas_mix",
+    "alg": "Theta",
+    "theta": 0.75,
+    "dt": "step"
+   },
+   {
+    "leaf": "particle_mix",
+    "alg": "Theta",
+    "dt": "step",
+    "linsolve": "banded",
+    "jacobian": "symbolic",
+    "theta": 0.75
+   },
+   {
+    "leaf": "gaschem",
+    "alg": "KPP_Rodas3",
+    "control": {
+     "reltol": 0.001,
+     "abstol": 1.0,
+     "dt0": 0.6
+    },
+    "linsolve": "block_lu"
+   },
+   {
+    "id": "conform_entry",
+    "map": "conform"
+   },
+   {
+    "id": "astem_substeps",
+    "subcycle": {
+     "sequence": [
+      {
+       "solve": "kelvin",
+       "unknowns": [
+        "Kelvin.aw"
+       ],
+       "method": {
+        "newton": {},
+        "linesearch": "backtracking",
+        "converged": {
+         "residual": 1e-13
+        },
+        "maxiter": 50
+       },
+       "warm_start": "previous",
+       "id": "kelvin_solve"
+      },
+      {
+       "solve": "mesa",
+       "unknowns": [
+        "Mesa.e_salt"
+       ],
+       "method": {
+        "relax": {
+         "capacity": {
+          "Mesa.e_salt": "Eq.eleliquid"
+         },
+         "measure": {
+          "Mesa.e_salt": "GasParticle.mesa_phi"
+         },
+         "snap": {
+          "Mesa.e_salt": "Eq.dissolve_small"
+         },
+         "stop": {
+          "Mesa.e_salt": "Eq.all_solid_salt"
+         },
+         "group": [
+          "lev",
+          "bin"
+         ]
+        },
+        "converged": {
+         "residual": 0.01
+        },
+        "maxiter": 80,
+        "on_maxiter": "accept"
+       },
+       "warm_start": "initial",
+       "id": "mesa_solve"
+      },
+      {
+       "id": "tiny_seed",
+       "map": "tiny"
+      },
+      {
+       "leaf": "astem",
+       "alg": "BackwardEuler",
+       "dt": "step",
+       "implicit_solve": "linearized",
+       "linsolve": "block_lu",
+       "jacobian": "symbolic",
+       "freeze": [
+        "Act.mc_h",
+        "Act.gam",
+        "Act.gam_ratio",
+        "Zsr.water",
+        "Ps.kel",
+        "Rates.cond_s",
+        "Mtc.kg"
+       ]
+      }
+     ]
+    },
+    "limits": [
+     {
+      "name": "astem_dtmax",
+      "expr": {
+       "op": "faq",
+       "output_idx": [
+        "k"
+       ],
+       "args": [],
+       "ranges": {
+        "k": {
+         "from": "lev"
+        },
+        "g": [
+         2,
+         4
+        ]
+       },
+       "reduce": "min",
+       "expr": {
+        "op": "min",
+        "args": [
+         100.0,
+         {
+          "op": "min",
+          "args": [
+           {
+            "op": "ifelse",
+            "args": [
+             {
+              "op": ">",
+              "args": [
+               {
+                "op": "faq",
+                "output_idx": [],
+                "args": [],
+                "ranges": {
+                 "b": {
+                  "from": "bin"
+                 }
+                },
+                "reduce": "+",
+                "expr": {
+                 "op": "index",
+                 "args": [
+                  "Rates.kg_phi_l",
+                  "k",
+                  "b",
+                  "g"
+                 ]
+                }
+               },
+               0.0
+              ]
+             },
+             {
+              "op": "/",
+              "args": [
+               0.05,
+               {
+                "op": "faq",
+                "output_idx": [],
+                "args": [],
+                "ranges": {
+                 "b": {
+                  "from": "bin"
+                 }
+                },
+                "reduce": "+",
+                "expr": {
+                 "op": "index",
+                 "args": [
+                  "Rates.kg_phi_l",
+                  "k",
+                  "b",
+                  "g"
+                 ]
+                }
+               }
+              ]
+             },
+             1e+16
+            ]
+           },
+           {
+            "op": "ifelse",
+            "args": [
+             {
+              "op": ">",
+              "args": [
+               {
+                "op": "faq",
+                "output_idx": [],
+                "args": [],
+                "ranges": {
+                 "b": {
+                  "from": "bin"
+                 }
+                },
+                "reduce": "+",
+                "expr": {
+                 "op": "max",
+                 "args": [
+                  {
+                   "op": "index",
+                   "args": [
+                    "Rates.flux_s",
+                    "k",
+                    "b",
+                    "g"
+                   ]
+                  },
+                  0.0
+                 ]
+                }
+               },
+               0.0
+              ]
+             },
+             {
+              "op": "/",
+              "args": [
+               {
+                "op": "*",
+                "args": [
+                 0.1,
+                 {
+                  "op": "index",
+                  "args": [
+                   "Rates.gas_bg",
+                   "k",
+                   1,
+                   "g"
+                  ]
+                 }
+                ]
+               },
+               {
+                "op": "faq",
+                "output_idx": [],
+                "args": [],
+                "ranges": {
+                 "b": {
+                  "from": "bin"
+                 }
+                },
+                "reduce": "+",
+                "expr": {
+                 "op": "max",
+                 "args": [
+                  {
+                   "op": "index",
+                   "args": [
+                    "Rates.flux_s",
+                    "k",
+                    "b",
+                    "g"
+                   ]
+                  },
+                  0.0
+                 ]
+                }
+               }
+              ]
+             },
+             1e+16
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      }
+     }
+    ],
+    "after": "tiny_seed",
+    "resolution": "none",
+    "group": [
+     "lev"
+    ]
+   },
+   {
+    "id": "section_moving",
+    "leaf": "secmove",
+    "alg": "BackwardEuler",
+    "dt": "step",
+    "linsolve": "block_lu",
+    "jacobian": "symbolic",
+    "uses_increment": [
+     {
+      "from": "astem_substeps",
+      "states": {
+       "Aerosol.r_grown": "Aerosol.r"
+      }
+     }
+    ]
+   },
+   {
+    "leaf": "nucleation",
+    "alg": "ForwardEuler",
+    "dt": "step",
+    "frozen": [
+     "coagulation"
+    ]
+   },
+   {
+    "id": "water_out",
+    "map": "water_diag"
+   }
+  ]
+ }
+}

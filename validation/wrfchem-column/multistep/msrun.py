@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""Multi-step driver for the EqAtmChem-SCM aerosol column (EarthSciIntegrator Rust runtime).
+
+  msrun.py case  <src case> <new case> <step>      copy a case, defaults = WRF's chem start of <step> + its forcing
+  msrun.py run   <case> <plan dir> <K0> <N> <mode> <outdir>
+        mode = free  : step K0 starts from WRF's chemistry start; each next step from our end state plus
+                       WRF-Chem's between-step (dynamics) increment, in mixing ratio
+        mode = reset : every step starts from WRF's chemistry start of that step
+     Every step: the plan's derived documents get that step's forcing and start state as defaults
+     (a copy of the plan directory per step), run_plan runs it over the 60 s chemistry step.
+     MSRUN_SERVE=1: one run_plan process for all the steps (run_plan --serve, EarthSciIntegrator D218):
+     the plan is loaded once and each step's forcing and start state are sent to it as the run's
+     values, with the same results as a plan copy per step.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stepdata as sd  # noqa: E402
+
+import wrfchem_paths as P  # noqa: E402  (stepdata put validation/wrfchem-column on the path)
+
+# EarthSciIntegrator's run_plan binary: environment variable RUN_PLAN (or config.json "run_plan"); see wrfchem_paths.py.
+KPP_ONLY = ("O1D", "O3P")
+# MSRUN_CARRY_WATER=1: also start each step's stored aerosol water (Aerosol.water_out, a case-only state) from the
+# carried water, as WRF-Chem carries rsub water between steps (WRF-Chem's start water in a reset run and at a free
+# run's first step; our end water plus WRF-Chem's between-step increment in a free run). Needs a case whose
+# Aerosol.water_out is a state (add_water_transfer_diag.py); off by default.
+CARRY_WATER = os.environ.get("MSRUN_CARRY_WATER") == "1"
+# MSRUN_CARRY_HYSW=1: start each step's hysteresis water -- the parameter ASTEM reads (Aerosol.hysw) and the case-only
+# stored state section moving and coagulation carry (Aerosol.hysw_out, add_hysw_carry_diag.py) -- from the carried
+# value: WRF-Chem's start-of-step value in a reset run and at a free run's first step, then our end value
+# (Aerosol.hysw_out) plus WRF-Chem's between-step increment. Off: every step takes WRF-Chem's start-of-step value
+# (Aerosol.hysw_out too, when the case has it: with add_water_mixing.py ASTEM reads it).
+CARRY_HYSW = os.environ.get("MSRUN_CARRY_HYSW") == "1"
+SERVE = os.environ.get("MSRUN_SERVE") == "1"
+
+
+def case_mw(case):
+    d = json.load(open(Path(case) / "couplings/mosaic_aerchemistry_column.esm"))
+    return np.asarray(d["models"]["Column"]["variables"]["mw"]["default"], dtype=float)
+
+
+def start_values(K, state, mw, set_hysw_out=CARRY_HYSW):
+    """Defaults for step K: forcing + the start state {'gas' ppmv, 'r', 'n', 'hysw'}. set_hysw_out: also start the
+    case's stored hysteresis water Aerosol.hysw_out from state['hysw'] (run() sets it whenever the case has it)."""
+    po = sd.step_forcing(K)
+    conv = sd.conv_of(K)
+    for sp, x in state["gas"].items():
+        po[f"CBMZColumn.{sp}"] = (np.asarray(x) * conv).tolist()
+    po["Aerosol.r"] = np.asarray(state["r"]).tolist()
+    po["Aerosol.n"] = np.asarray(state["n"]).tolist()
+    po["Aerosol.hysw"] = np.asarray(state["hysw"]).tolist()
+    if CARRY_WATER:
+        po["Aerosol.water_out"] = np.asarray(state["water"]).tolist()
+    if set_hysw_out:
+        po["Aerosol.hysw_out"] = np.asarray(state["hysw"]).tolist()
+    return po
+
+
+def case_has_hysw_out(case):
+    """True for a case whose Aerosol.hysw_out is a state (add_hysw_carry_diag.py). With add_water_mixing.py ASTEM
+    reads it, so the driver starts it from the step's hysteresis water even without MSRUN_CARRY_HYSW."""
+    d = json.load(open(Path(case) / "couplings/eqatmchem_scm_aerosol.esm"))
+    return "hysw_out" in d["models"]["Aerosol"]["variables"]
+
+
+# ---------------------------------------------------------------- case defaults
+
+def set_case_default(case, path, value):
+    top_f = Path(case) / "couplings/eqatmchem_scm_aerosol.esm"
+    top = json.loads(top_f.read_text())
+    sub, name = path.split(".", 1)
+    ent = top["models"][sub]
+    if "ref" in ent:
+        f = (top_f.parent / ent["ref"]).resolve()
+        doc = json.loads(f.read_text())
+        m = doc["models"][ent["model"]] if "model" in ent else next(iter(doc["models"].values()))
+        assert name in m["variables"], (path, f)
+        m["variables"][name]["default"] = value
+        f.write_text(json.dumps(doc, indent=1))
+    else:
+        ent["variables"][name]["default"] = value
+        top_f.write_text(json.dumps(top, indent=1))
+
+
+def make_case(src, new, K):
+    src, new = Path(src), Path(new)
+    if new.exists():
+        shutil.rmtree(new)
+    new.mkdir(parents=True)
+    for d in ["components", "couplings", "lib"]:
+        shutil.copytree(src / d, new / d)
+    shutil.copy(src / "case_test.json", new / "case_test.json")
+    mw = case_mw(new)
+    vals = start_values(K, sd.wrf_state(K, "start", mw), mw)
+    for k, v in vals.items():
+        set_case_default(new, k, v)
+    print(f"case {new}: {len(vals)} defaults from step {K}")
+
+
+# ---------------------------------------------------------------- plan editing
+def edit_plan(plan, out, vals):
+    plan, out = Path(plan), Path(out)
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    shutil.copy(plan / "plan.json", out / "plan.json")
+    if (plan / "plan.report.json").exists():
+        shutil.copy(plan / "plan.report.json", out / "plan.report.json")
+    (out / "derived").mkdir()
+    seen = set()
+    for f in sorted((plan / "derived").iterdir()):
+        d = json.loads(f.read_text())
+        for mn, m in d["models"].items():
+            for vn, v in m["variables"].items():
+                key = f"{mn}.{vn}"
+                if key in vals:
+                    assert "default" in v, (f.name, key)
+                    v["default"] = vals[key]
+                    seen.add(key)
+        (out / "derived" / f.name).write_text(json.dumps(d))
+    missing = set(vals) - seen
+    assert not missing, missing
+
+
+def run_step(pdir, outjson, log):
+    t = time.time()
+    with open(log, "w") as lf:
+        r = subprocess.run([P.get("run_plan"), "--json", str(outjson), str(pdir)], stdout=lf, stderr=subprocess.STDOUT)
+    if r.returncode != 0:
+        raise SystemExit(f"run_plan failed ({r.returncode}), see {log}")
+    return time.time() - t
+
+
+class Server:
+    """One `run_plan --serve` process (EarthSciIntegrator D218): the plan loaded once, one run per step."""
+
+    def __init__(self, plan, log):
+        self.log_path = log
+        self.log = open(log, "a")
+        self.proc = subprocess.Popen([P.get("run_plan"), "--serve", str(plan)], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1)
+
+    def run(self, vals, outjson):
+        t = time.time()
+        self.proc.stdin.write(json.dumps({"values": vals, "json": str(outjson)}) + "\n")
+        self.proc.stdin.flush()
+        line = self.proc.stdout.readline()
+        if not line:
+            raise SystemExit(f"run_plan --serve ended ({self.proc.wait()}), see {self.log_path}")
+        r = json.loads(line)
+        if not r["ok"]:
+            raise SystemExit(f"run_plan --serve: {r['error']}")
+        return time.time() - t
+
+    def close(self):
+        self.proc.stdin.close()
+        self.proc.wait()
+        self.log.close()
+
+
+def end_state(outjson, K, mw):
+    """Our state at the end of step K in WRF's units (gas ppmv, aerosol mol/mol, 1/mol)."""
+    r = json.load(open(outjson))
+    st = r["states"]
+    conv = sd.conv_of(K)
+    gas = {k.split(".", 1)[1]: np.asarray(v[-1]) / conv for k, v in st.items() if k.startswith("CBMZColumn.")}
+    nl = conv.size
+    # canonical DOFs are first-index fastest: r[lev, bin, comp]
+    rr = np.asarray(st["Aerosol.r"][-1]).reshape((nl, 8, 10), order="F")
+    nn = np.asarray(st["Aerosol.n"][-1]).reshape((nl, 8), order="F")
+    r0 = np.asarray(st["Aerosol.r"][0]).reshape((nl, 8, 10), order="F")
+    out = {"gas": gas, "r": rr, "n": nn, "r0": r0, "t": r["t"]}
+    if "Aerosol.water_out" in st:
+        out["water"] = np.asarray(st["Aerosol.water_out"][-1]).reshape((nl, 8), order="F")
+        out["water0"] = np.asarray(st["Aerosol.water_out"][0]).reshape((nl, 8), order="F")
+    if "Aerosol.hysw_out" in st:
+        out["hysw"] = np.asarray(st["Aerosol.hysw_out"][-1]).reshape((nl, 8), order="F")
+        out["hysw0"] = np.asarray(st["Aerosol.hysw_out"][0]).reshape((nl, 8), order="F")
+    # case-only stage snapshots (case/add_stage_snapshots.py): Aerosol.snap_<stage>_<r|n>, written by maps mid-step
+    for k, v in st.items():
+        if k.startswith("Aerosol.snap_"):
+            x = np.asarray(v[-1])
+            out[k.split(".", 1)[1]] = x.reshape({nl * 80: (nl, 8, 10), nl * 8: (nl, 8), nl: (nl,)}[x.size], order="F")
+    return out
+
+
+COMPS = ["SO4", "NO3", "Cl", "CO3", "NH4", "Na", "Ca", "OIN", "OC", "BC"]
+
+
+def negatives(st):
+    """Count the negative entries of a state {'gas', 'r', 'n'} and locate the most negative (levels and sections 1-based)."""
+    cnt, mn, where, per = 0, 0.0, "", {}
+    for sp, x in st["gas"].items():
+        x = np.asarray(x)
+        c = int(np.sum(x < 0)); cnt += c
+        if c:
+            per[sp] = c
+            i = int(np.argmin(x))
+            if x[i] < mn:
+                mn, where = float(x[i]), f"gas {sp} level {i + 1}"
+    for nm, a in (("r", np.asarray(st["r"])), ("n", np.asarray(st["n"]))):
+        c = int(np.sum(a < 0)); cnt += c
+        if c:
+            idx = np.unravel_index(int(np.argmin(a)), a.shape)
+            if nm == "r":
+                for ci, cn in enumerate(COMPS):
+                    cc = int(np.sum(a[:, :, ci] < 0))
+                    if cc:
+                        per[cn] = cc
+            else:
+                per["number"] = c
+            if a[idx] < mn:
+                mn = float(a[idx])
+                where = (f"{COMPS[idx[2]]} level {idx[0] + 1} section {idx[1] + 1}" if nm == "r"
+                         else f"number level {idx[0] + 1} section {idx[1] + 1}")
+    return {"count": cnt, "min": mn, "where": where, "by_quantity": per}
+
+
+def run(case, plan, K0, N, mode, outdir):
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    mw = case_mw(case)
+    set_hysw_out = CARRY_HYSW or case_has_hysw_out(case)
+    prev = None
+    clips = {}
+    server = Server(plan, outdir / "serve_log.txt") if SERVE else None
+    for K in range(K0, K0 + N):
+        done = outdir / f"end_{K}.npz"
+        if done.exists():   # resume: a step already run
+            z = np.load(done)
+            prev = {"gas": {k[4:]: z[k] for k in z.files if k.startswith("gas_")}, "r": z["r"], "n": z["n"]}
+            if "water" in z.files:
+                prev["water"] = z["water"]
+            if "hysw" in z.files:
+                prev["hysw"] = z["hysw"]
+            print(f"step {K} {mode}: kept from an earlier job", flush=True)
+            continue
+        ws = sd.wrf_state(K, "start", mw)
+        if mode == "reset" or prev is None:
+            st = ws
+        else:
+            # free run: our end state plus WRF-Chem's between-step (dynamics) increment, NOT clipped:
+            # a negative value is passed on as it is, counted and reported (clipping it to zero created mass)
+            we_prev = sd.wrf_state(K - 1, "end", mw)
+            st = {"gas": {}, "hysw": prev["hysw"] + (ws["hysw"] - we_prev["hysw"]) if CARRY_HYSW else ws["hysw"]}
+            for sp, x in ws["gas"].items():
+                st["gas"][sp] = prev["gas"][sp] + (x - we_prev["gas"][sp])
+            st["r"] = prev["r"] + (ws["r"] - we_prev["r"])
+            st["n"] = prev["n"] + (ws["n"] - we_prev["n"])
+            if CARRY_WATER:
+                st["water"] = prev["water"] + (ws["water"] - we_prev["water"])
+            hy = [("hysw", st["hysw"], prev["hysw"], ws["hysw"] - we_prev["hysw"])] if CARRY_HYSW else []
+            # the driver adds exactly WRF's increment and nothing else: fail loudly if it created mass
+            for nm, a, b, c in [("r", st["r"], prev["r"], ws["r"] - we_prev["r"]), ("n", st["n"], prev["n"], ws["n"] - we_prev["n"])] + \
+                    [(sp, st["gas"][sp], prev["gas"][sp], ws["gas"][sp] - we_prev["gas"][sp]) for sp in ws["gas"]] + hy:
+                created = float(np.sum(a) - np.sum(b) - np.sum(c))
+                # rounding of a sum of N terms is bounded by about N ulp of the summed magnitudes
+                scale = float(np.sum(np.abs(a)) + np.sum(np.abs(b)) + np.sum(np.abs(c)))
+                if abs(created) > 1e-12 * max(scale, 1e-300):
+                    raise SystemExit(f"step {K}: the driver created {created:.3e} of {nm} at the step's start")
+        neg = negatives(st)
+        clips[K] = neg
+        if neg["count"]:
+            print(f"step {K} {mode}: START has {neg['count']} negative values, most negative {neg['min']:.3e} ({neg['where']})", flush=True)
+        vals = start_values(K, st, mw, set_hysw_out)
+        pdir = outdir / f"plan_{K}"
+        oj = outdir / f"out_{K}.json"
+        if server:
+            dt = server.run(vals, oj)
+        else:
+            edit_plan(plan, pdir, vals)
+            dt = run_step(pdir, oj, outdir / f"log_{K}.txt")
+        prev = end_state(oj, K, mw)
+        # check the start the run used is the one we meant
+        assert np.allclose(prev["r0"], np.asarray(st["r"]), rtol=1e-14, atol=0), K
+        if CARRY_WATER:
+            assert np.allclose(prev["water0"], np.asarray(st["water"]), rtol=1e-14, atol=0), K
+        if CARRY_HYSW:
+            assert "hysw" in prev, "MSRUN_CARRY_HYSW needs a case with Aerosol.hysw_out (add_hysw_carry_diag.py)"
+            assert np.allclose(prev["hysw0"], np.asarray(st["hysw"]), rtol=1e-14, atol=0), K
+        # keep the end state compactly, drop the bulky json and the plan copy
+        extra = {k: prev[k] for k in prev if k in ("water", "hysw") or k.startswith("snap_")}
+        np.savez_compressed(outdir / f"end_{K}.npz", r=prev["r"], n=prev["n"], **extra,
+                            **{f"gas_{k}": v for k, v in prev["gas"].items()})
+        if not server:
+            shutil.rmtree(pdir)
+        if not os.environ.get("MSRUN_KEEP_JSON"):
+            os.remove(oj)
+        eneg = negatives(prev)
+        clips[K]["end"] = eneg
+        print(f"step {K} {mode}: {dt:.1f} s, negative at start {clips[K]['count']}, at end {eneg['count']}"
+              + (f" (most negative {eneg['min']:.3e}, {eneg['where']})" if eneg["count"] else ""), flush=True)
+    if server:
+        server.close()
+    cf = outdir / "negatives.json"
+    old = json.load(open(cf))["negatives"] if cf.exists() else {}
+    old.update({str(k): v for k, v in clips.items()})
+    json.dump({"negatives": old}, open(cf, "w"), indent=1)
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1]
+    if cmd == "case":
+        make_case(sys.argv[2], sys.argv[3], int(sys.argv[4]))
+    elif cmd == "edit":
+        # msrun.py edit <case> <plan> <out> <K>: the plan with step K's WRF start + forcing
+        mw = case_mw(sys.argv[2])
+        K = int(sys.argv[5])
+        edit_plan(sys.argv[3], sys.argv[4], start_values(K, sd.wrf_state(K, "start", mw), mw))
+    elif cmd == "run":
+        run(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6], sys.argv[7])

@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Set a MOSAIC column case's mode in its coupled document (idempotent).
+
+usage: set_case_mode.py <case dir> wrf-chem|tolerance
+
+A run config cannot set a model parameter, so the model switches that differ between the two modes are couplings
+of the case's couplings/eqatmchem_scm_aerosol.esm, written here (make_aerosol_case.py --mode calls this): a switch of
+the coupled document's own Aerosol model takes the mode's value as its default; a switch of a mounted component is
+bound by a variable_map entry to an Aerosol parameter mode_<switch> holding the value. The components stay as
+the repository has them.
+
+  switch                               wrf-chem   tolerance
+  Rates.skip_evaporating_liquid        1          0          ASTEM_flux_wet's signed equilibrium test (FORTRAN_BUGS
+                                                             B31): stop all exchange of a liquid section from which
+                                                             every gas would evaporate
+  Aerosol.substep_phase_held           1          0          the maps after an ASTEM sub-step read the phase held
+                                                             from the sub-step's start (the run config writes it with
+                                                             phase_jsolid), not the state's
+  Aerosol.mtc_per_call                 1          0          ASTEM's mass-transfer coefficients from the wet diameter
+                                                             at the ASTEM call's entry (the run config writes it with
+                                                             the map mtc_hold, run_configs/add_mtc_hold.py; EqWeFiC
+                                                             #82), not the state's
+  CBMZRateConstants.peroxy_per_call    1          0          CBM-Z's peroxy-dependent rate coefficients from the
+                                                             peroxy radicals at the gas-chemistry call's entry (the
+                                                             run config writes them with the map peroxy_hold,
+                                                             run_configs/add_peroxy_hold.py), not the current ones
+
+  Mesa.g (where the case mounts MESA)  GasParticle.mesa_rate  GasParticle.mesa_rate_cp   MOSAIC's rate for its relaxation,
+                                                             or the complementarity residual for a converged solve
+
+  <M>.xt_poor (every mounted component  each component's     2 (Aerosol.mode_xt_poor)   the sulfate ratio X_T at and
+  that has it: Ps, Conform, FormElec*,  default, MOSAIC's    in every component        above which a section is
+  I2E, Act, Eq, Tiny, Liq, Sol, Mix)    literal (no coupling)                          sulfate-poor (X_T >= xt_poor)
+
+MOSAIC decides "sulfate-poor" with different literals: form_electrolytes, ions_to_electrolytes and ASTEM's surface
+cases at X_T >= 1.9999 (binary32), compute_activities at X_T > 2, mesa and mesa_estimate_eleliquid at X_T >= 2. In the
+band between them the regime flags disagree. The tolerance mode tests X_T >= 2 everywhere: 2 is the stoichiometric
+point at which the cations (NH4 + Na + 2 Ca) exactly neutralise the sulfate as M2SO4, the point where each sulfate-rich
+branch (letovicite, bisulfate) and each sulfate-poor branch (nitrate and chloride salts) both reduce to the neutral
+sulfate, and below it conform_electrolytes' sulfate-poor branch would discard the unneutralised sulfate (FORTRAN_BUGS
+B33).
+
+A switch the case's model does not have is skipped (a case built from an older checkout).
+"""
+import json
+import sys
+from pathlib import Path
+
+MODES = {"wrf-chem": 1.0, "tolerance": 0.0}
+XT_POOR_TOLERANCE = 2.0
+SWITCHES = [
+    ("skip_evaporating_liquid", "Rates", "skip_evaporating_liquid",
+     "ASTEM_flux_wet's signed equilibrium test (FORTRAN_BUGS B31): 1 stops all exchange of a liquid section from which "
+     "every gas would evaporate, as WRF-Chem does; 0 evaporates it."),
+    ("substep_phase_held", "Aerosol", "substep_phase_held",
+     "1: the maps after an ASTEM sub-step read the phase held from the sub-step's start (WRF-Chem's bookkeeping, "
+     "written by the run config's phase_jsolid map); 0: the phase at the current state."),
+    ("mtc_per_call", "Aerosol", "mtc_per_call",
+     "1: ASTEM's mass-transfer coefficients from the wet diameter at the ASTEM call's entry (Aerosol.dp_wet_call, "
+     "written by the run config's mtc_hold map), as WRF-Chem calls aerosolmtc once per ASTEM call; 0: from the "
+     "state's wet diameter."),
+    ("peroxy_per_call", "CBMZRateConstants", "peroxy_per_call",
+     "1: CBM-Z's ten peroxy-dependent rate coefficients from the peroxy radicals at the gas-chemistry call's entry "
+     "(CBMZColumn.<X>_call, written by the run config's peroxy_hold map), as WRF-Chem's KPP interface calls "
+     "Update_RCONST once per chemistry step; 0: from the current concentrations."),
+]
+
+
+def has_var(case, top, model, var):
+    ent = top["models"].get(model)
+    if ent is None:
+        return False
+    if "ref" in ent:
+        f = (case / "couplings" / ent["ref"]).resolve()
+        d = json.loads(f.read_text())
+        m = d["models"][ent["model"]] if "model" in ent else next(iter(d["models"].values()))
+    else:
+        m = ent
+    return var in m.get("variables", {})
+
+
+def main():
+    case, mode = Path(sys.argv[1]), sys.argv[2]
+    if mode not in MODES:
+        raise SystemExit(f"mode {mode!r}: wrf-chem or tolerance")
+    val = MODES[mode]
+    p = case / "couplings/eqatmchem_scm_aerosol.esm"
+    doc = json.loads(p.read_text())
+    present = [s for s in SWITCHES if has_var(case, doc, s[1], s[2])]
+    # The values live as parameters of the coupled document's own Aerosol model (inlined into its readers, so no
+    # operator advances it), bound into each switch by variable_map entries.
+    doc["models"].pop("CaseMode", None)
+    aer = doc["models"]["Aerosol"]["variables"]
+    targets = {f"{m}.{v}" for _, m, v, _ in present}
+    doc["coupling"] = [c for c in doc["coupling"] if c.get("to") not in targets]
+    for name, m, v, desc in present:
+        if m == "Aerosol":
+            aer[v]["default"] = val
+            continue
+        aer[f"mode_{name}"] = {"type": "parameter", "units": "1", "default": val,
+                               "description": f"{mode} mode (set_case_mode.py). " + desc}
+        doc["coupling"].append({"type": "variable_map", "from": f"Aerosol.mode_{name}", "to": f"{m}.{v}",
+                                "transform": "param_to_var", "description": f"the {mode} mode's value"})
+    # MESA's residual: MOSAIC's rate for its relaxation (wrf-chem), the complementarity residual for a converged
+    # semismooth Newton solve (tolerance), where the case mounts MESA's unknown and the column has it
+    if "Mesa" in doc["models"] and has_var(case, doc, "GasParticle", "mesa_rate_cp"):
+        src = "GasParticle.mesa_rate" if mode == "wrf-chem" else "GasParticle.mesa_rate_cp"
+        for c in doc["coupling"]:
+            if c.get("to") == "Mesa.g":
+                c["from"] = src
+                c["description"] = ("MOSAIC's MESA rates S - 1 on the bins mesa_ptc decides, for its relaxation"
+                                    if mode == "wrf-chem" else
+                                    "MESA's complementarity residual (S - 1 with the liquid floor; -E/scale where "
+                                    "MESA does not decide), for the semismooth Newton solve")
+    # The sulfate-poor threshold: one value in every component in the tolerance mode, each component's own MOSAIC
+    # literal (its default) in the WRF-Chem-rule mode
+    xt_mounts = [m for m in doc["models"] if m != "Aerosol" and has_var(case, doc, m, "xt_poor")]
+    doc["coupling"] = [c for c in doc["coupling"] if c.get("from") != "Aerosol.mode_xt_poor"]
+    aer.pop("mode_xt_poor", None)
+    if mode == "tolerance" and xt_mounts:
+        aer["mode_xt_poor"] = {"type": "parameter", "units": "1", "default": XT_POOR_TOLERANCE,
+                               "description": "tolerance mode (set_case_mode.py). The sulfate ratio X_T at and above "
+                               "which every MOSAIC component calls a section sulfate-poor: 2, where the cations "
+                               "exactly neutralise the sulfate (MOSAIC's own tests use 1.9999, > 2 and >= 2)."}
+        for m in xt_mounts:
+            doc["coupling"].append({"type": "variable_map", "from": "Aerosol.mode_xt_poor", "to": f"{m}.xt_poor",
+                                    "transform": "param_to_var",
+                                    "description": "the tolerance mode's sulfate-poor threshold"})
+    p.write_text(json.dumps(doc, indent=1))
+    print(case, mode, {f"{m}.{v}": val for _, m, v, _ in present},
+          {f"{m}.xt_poor": (XT_POOR_TOLERANCE if mode == "tolerance" else "default") for m in xt_mounts})
+
+
+main()
