@@ -246,6 +246,30 @@ RUN_PLAN=.../run_plan WRFCHEM_COLUMN_RUN=... ESD_ROOT=... WRFCHEM_COLUMN_HOME=$P
   sbatch --cpus-per-task=16 jobs/ms.sh <case> plan_l75_5 364 3 reset reset_l75_5 0 0 16
 ```
 
+**Tolerance-mode reference (2026-12-12).** EarthSciIntegrator main 0572e496 plus #227 (D223: the stall of
+step 365 in the threshold-2 case with whole-column `dense_lu` solvers), this branch's `banded` section moving,
+cases from `build_case.sh tolerance` (case `tu`: the sulfate-poor threshold of 2, the build's default; case `tl`:
+the same case with the 12 `Aerosol.mode_xt_poor` couplings and that parameter removed), `t_l75_{4,5,6}`, reset
+steps 364-366, 16 threads. The largest column difference over the species between two tolerances, in units of
+WRF-Chem's one-step column change (`aer_ca`, about 1e-26 mol/mol and below `Aerosol.r`'s absolute tolerance, left
+out); aerosol nitrate is the largest everywhere but in the one marked:
+
+| case | 1e-4 vs 1e-5, steps 364 / 365 / 366 | 1e-5 vs 1e-6, steps 364 / 365 / 366 |
+|---|---|---|
+| tl | 3.5e-3 / 2.4e-3 / 2.0e-3 | 6.6e-4 / 4.8e-4 / 3.7e-4 |
+| tu | 3.5e-3 / 2.4e-3 / 2.0e-3 | 6.4e-4 / **2.0e-1** (aerosol water; nitrate 1.4e-2) / 3.8e-4 |
+
+Level 17, section 6 nitrate at the end of step 365: expelled (8.645e-18, 8.646e-18, 8.646e-18 at 1e-4, 1e-5,
+1e-6) in `tl`; in `tu` expelled at 1e-4 and 1e-5 (8.645e-18, 8.646e-18) but kept at 1e-6 (4.06e-13), a regime flip:
+after the event trial at t = 47.438 s the next trials cross the threshold back, which the subcycle takes as a
+sliding surface (held), and the maps then keep the nitrate. EarthSciIntegrator main without #227 gets the same
+end state at 1e-6 (after 29 rejected pre-switch checks), so the flip is not #227's. The earlier reference (D215 with
+`newton.chord`, `dense_lu` particle mixing and section moving, no Jacobian reuse, the cases D215 used) expelled it at every tolerance: 1e-4 vs 1e-5 3.1e-3 /
+2.2e-3 / 1.8e-3, 1e-5 vs 1e-6 6.0e-4 / 4.3e-4 / 3.4e-4. `tu` and `tl` differ by 2.0e-3 to 2.4e-3 at each
+tolerance (nitrate), but by 2.0e-1 at 1e-6, step 365. Step times (steps 364 / 365 / 366, s): 1e-4 112 / 109 / 114
+(`tu`), 114 / 113 / 117 (`tl`); 1e-5 163 / 162 / 157, 160 / 160 / 158; 1e-6 220 / 232 / 226, 225 / 230 / 224
+(two or three runs per node). Outputs: `/scratch/ctessum/esi-tolref` on the cluster.
+
 `multistep/msrun.py run <case> <plan> <K0> <N> free|reset <outdir>` copies the plan per step, writes the step's
 forcing and start state into the derived documents' defaults and runs `run_plan` over the 60 s step:
 
