@@ -12,7 +12,8 @@ max|esm - WRF| / max|WRF| over the columns of each land class at t = 0 (land_cla
 all, natural (snow-free, not urban, unfrozen: Noah's NOPAC on a natural category), snow (SNOPAC), urban (SFLX's urban
 overrides) and frozen (a soil layer at or below freezing: the SNKSRC phase change), each class taking a column only if
 no earlier one did (frozen, snow, urban, natural). Also the natural columns' max|esm - WRF| and rms, in the field's
-units. With the snow states in the store, SNOW (Land.sneqv), SNOWH and SNOWC are compared too.
+units. With the snow states in the store, SNOW (Land.sneqv), SNOWH and SNOWC are compared too, and with YSU's PBLH as
+the step left it (sfc: Lag.pblh_next, stage S4 couplings/eqweather_real_pbl_conus36.run.json) WRF's PBLH.
 """
 import argparse, glob, os
 import numpy as np
@@ -25,7 +26,7 @@ PAIRS = [('TSK', 'land', '.tsk', 1.0), ('ALBEDO', 'land', '.albedo', 1.0), ('EMI
          ('UST', 'sfc', '.ust_next', 1.0), ('ZNT', 'sfc', '.znt_next', 1.0), ('QSFC', 'sfc', '.qsfc_next', 1.0),
          ('MOL', 'sfc', '.mol_next', 1.0), ('GSW', 'rad', '.gsw', 1.0), ('GLW', 'rad', '.glw', 1.0),
          ('SWDOWN', 'rad', '.swdown', 1.0), ('SNOW', 'land', '.sneqv', 1000.0), ('SNOWH', 'land', '.snowh', 1.0),
-         ('SNOWC', 'land', '.snowc', 1.0)]
+         ('SNOWC', 'land', '.snowc', 1.0), ('PBLH', 'sfc', '.pblh_next', 1.0)]
 CLASSES = ['natural', 'snow', 'urban', 'frozen']
 
 
