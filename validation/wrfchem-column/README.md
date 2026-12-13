@@ -35,13 +35,15 @@ Everything here edits copies: a case is a directory holding copies of an EqWeFiC
 
 ## Dependencies
 
-The scripts are plain Python 3 (numpy; netCDF4 for anything that reads the WRF-Chem history) and need nothing that
-is not merged to be committed. To **run** them:
+The scripts are plain Python 3 (numpy; netCDF4 for anything that reads the WRF-Chem history). To **run** them, build
+cases from EqWeFiC main and use `plan_one` and `run_plan` from EarthSciIntegrator main: every PR listed below is merged
+(EqWeFiC main f45b014 and EarthSciIntegrator main 5bfebe60 were checked on 2026-12-12: a WRF-Chem-rule case rebuilt with
+`build_case.sh` reproduces the reset runs of the working case bit for bit). The tables say which PR brought each
+feature and which script uses it.
 
-**EqWeFiC.** The model the cases are built from is EqWeFiC's MOSAIC stack, draft PRs #61-#76, #78, #81, #82 and #83 (#61 is
-based on main; the others are stacked on it in that order). Branch `wrfrule-peroxy-per-call` (#83) carries all of them;
-build cases from a checkout of it until they are merged. #80 is a separate line (stacked on #79 and #76, not on #78
-or #81 to #83): it changes only tolerance mode, so WRF-Chem-rule cases do not need it.
+**EqWeFiC.** The model the cases are built from is EqWeFiC's MOSAIC stack, PRs #61-#76 and #78-#83, all on main.
+#80 changes only tolerance mode (`set_case_mode.py tolerance` binds its threshold); WRF-Chem-rule cases keep each
+component's default.
 
 | PR | what | model-edit script (`model_edits/`) | run-config script (`run_configs/`) |
 |---|---|---|---|
@@ -60,11 +62,11 @@ or #81 to #83): it changes only tolerance mode, so WRF-Chem-rule cases do not ne
 | #78 | section moving clips the sixteen host gases at 0 on entry, as `move_sections_initial_conform` does | `case/apply_secmove_gasclip.py` (copies from a checkout of #78) | none (the `secmove` operator already selects the new terms) |
 | #81 | WRF-Chem-rule mixing fidelity: conform's carbonate written back; `dry_dep_driver`'s `epsilc` floor on the mixed values (`r_mixfloor`, `n_mixfloor`, `CBMZColumn.<G>_mixfloor`, switch `mix_floor`) | `model_edits/apply_mix_fidelity.py` | `case/apply_mix_fidelity_case.py` |
 | #82 | ASTEM's mass-transfer coefficients from the wet diameter at the ASTEM call's entry (`dp_wet_call`, switch `mtc_per_call`), as WRF-Chem calls `aerosolmtc` once per call | `model_edits/apply_mtc_per_call.py` | `run_configs/add_mtc_hold.py`; `set_case_mode.py` sets `mtc_per_call` |
-| #83 | CBM-Z's ten peroxy-dependent rate coefficients from the peroxy radicals at the gas-chemistry call's entry (`CBMZColumn.<X>_call`, switch `peroxy_per_call`), as WRF-Chem calls `Update_RCONST` once per chemistry step | the branch's documents | `run_configs/add_peroxy_hold.py`; `set_case_mode.py` sets `peroxy_per_call` |
-| #80 | one sulfate-poor threshold, X_T >= 2, in every MOSAIC component in tolerance mode | the branch's components (`xt_poor`) | `set_case_mode.py` |
+| #83 | CBM-Z's ten peroxy-dependent rate coefficients from the peroxy radicals at the gas-chemistry call's entry (`CBMZColumn.<X>_call`, switch `peroxy_per_call`), as WRF-Chem calls `Update_RCONST` once per chemistry step | none (the PR's documents) | `run_configs/add_peroxy_hold.py`; `set_case_mode.py` sets `peroxy_per_call` |
+| #80 | one sulfate-poor threshold, X_T >= 2, in every MOSAIC component in tolerance mode | none (the PR's components, `xt_poor`) | `set_case_mode.py` |
 
-**EarthSciIntegrator.** `plan_one` and `run_plan` from a build that carries these open PRs (on top of main, which
-has the grouped subcycles of D196, map nodes, `uses_increment` and leaf `bind_dt` the seed uses):
+**EarthSciIntegrator.** `plan_one` and `run_plan` from main, which has the grouped subcycles of D196, map nodes,
+`uses_increment` and leaf `bind_dt` the seed uses, and these merged PRs:
 
 | PR | decision | needed by |
 |---|---|---|
@@ -78,13 +80,14 @@ has the grouped subcycles of D196, map nodes, `uses_increment` and leaf `bind_dt
 | #215 | D213: a run's pure-output states (diagnostics nothing reads) left out of error control | tolerance runs of cases with case-only diagnostic states (see the end of section 2) |
 | #218 | D216-D218: faster tolerance-mode runs, bit for bit; `run_plan --serve` (one resident process, the plan loaded once) | `MSRUN_SERVE=1` (`multistep/msrun.py`, section 3) |
 | #219 | D219: `tolerance.reuse_jacobian`, a Rosenbrock (ROS2 only) leaf's Jacobian reused per start point of a step-doubling trial | `set_tolerance_mode.py` (writes `reuse_jacobian: true`) |
-| #222 | D221: a `relax` solve's `last_pass`, states set after the solve from observeds at the iterate each section's last pass started from | `add_mesa_lag_water.py` (`mesa_phase`'s `last_pass`; with #203 it needs the adaptation on the reference branch `relax-last-pass-on-seeded`) |
+| #222 | D221: a `relax` solve's `last_pass`, states set after the solve from observeds at the iterate each section's last pass started from | `add_mesa_lag_water.py` (`mesa_phase`'s `last_pass`, on the solve node that #203 and #210 set up) |
 | #221 | D220: `newton.chord`, a solve's Newton iteration keeping its last formed Jacobian while each full step at least halves the residual | `tolerance_schedule.py --mesa newton` (writes `newton.chord: true` on every MESA solve node) |
 | #223 | D222: `controller: "KPP"`, KPP's own step-size rule restarted every invocation | `run_configs/set_gaschem_kpp.py` (`mx_w_r15`, step t) |
 
-The WRF-Chem-rule configs need #203, #204, #205, #210 and #222 (the runs used the reference branch `relax-last-pass-on-seeded`, #222's change on #210's stack); the tolerance configs also #211, #212, #214, #219
-and #221 (#219 is stacked on #218, which is on #216; #221 is stacked on #217 and supersedes the closed #220), and #215 for tolerance step sizes independent of case-only
-diagnostics. `MSRUN_SERVE=1` needs #218.
+The WRF-Chem-rule configs use #203, #204, #205, #210, #222 and #223; the tolerance configs also #211, #212, #214,
+#215, #219 and #221. `MSRUN_SERVE=1` uses #218. The December 2026 working runs were made with integration builds
+that carried these PRs before they were merged (for #222, the reference branch `relax-last-pass-on-seeded`, its
+change on #210's stack).
 `jobs/build_integrator.sh` builds both binaries. The planner also reads EarthSciDiscretizations' rules from
 `ESD_ROOT` (the December 2026 runs used main at f233e91).
 
@@ -123,8 +126,8 @@ checkout and `replay_column.py` from the data directory.
 
 ```bash
 export WRFCHEM_COLUMN_RUN=/path/to/wrfchem-column-run
-validation/wrfchem-column/build_case.sh wrf-chem  <eqwefic checkout with #61-#76> <cases>/w364
-validation/wrfchem-column/build_case.sh tolerance <eqwefic checkout with #61-#76> <cases>/t364
+validation/wrfchem-column/build_case.sh wrf-chem  <eqwefic checkout> <cases>/w364
+validation/wrfchem-column/build_case.sh tolerance <eqwefic checkout> <cases>/t364
 ```
 
 Each takes a few minutes (no solver runs). What it does, in order:

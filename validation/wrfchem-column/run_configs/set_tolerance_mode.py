@@ -13,7 +13,7 @@ On a config whose `astem_substeps` subcycle has a `tolerance` (WRF-rule configs,
     same regime (D209), plus CBMZColumn.conv (already held per step; listing it lets the runtime keep
     the trial's first sample instead of re-evaluating the held document at every step);
   - `tolerance.reuse_jacobian` is true: the ROS2 leaf forms its Jacobian once per start point and reuses it for
-    every later step of a step-doubling trial from that point (EarthSciIntegrator draft PR #219, decision D219;
+    every later step of a step-doubling trial from that point (EarthSciIntegrator PR #219, decision D219;
     ROS2 only, the Julia runtime refuses it). On this column the results are bit-identical, about 6% faster;
     a planner without #219 refuses the key;
   - MESA is left as the config has it (MOSAIC's relaxation at residual 0.01, accepted at maxiter). With

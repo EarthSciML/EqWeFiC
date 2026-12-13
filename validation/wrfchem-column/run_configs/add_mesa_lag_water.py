@@ -14,7 +14,7 @@ sections of the column: aH2O 0.47, sulfate-rich), MESA reaches the cap at every 
 calls 158-160 exit at pass 81 with outcome 3), and the stored water formed from the returned salts was 0.4% below
 WRF-Chem's: -0.009 of the reset runs' aerosol-water bias.
 
-EarthSciIntegrator's relax method (D173) takes the same passes, and its `last_pass` option (EarthSciIntegrator draft
+EarthSciIntegrator's relax method (D173) takes the same passes, and its `last_pass` option (EarthSciIntegrator
 PR #222, decision D221) sets a state after the solve to an observed evaluated at the iterate each section's last pass
 started from, before that pass's snaps: water_a's salts. The post-sub-step MESA node mesa_phase gets
 "last_pass": {"Aerosol.water_out": "Aerosol.water_out_update"} in place of the map water_phase that followed it, and
