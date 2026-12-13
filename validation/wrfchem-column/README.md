@@ -246,29 +246,37 @@ RUN_PLAN=.../run_plan WRFCHEM_COLUMN_RUN=... ESD_ROOT=... WRFCHEM_COLUMN_HOME=$P
   sbatch --cpus-per-task=16 jobs/ms.sh <case> plan_l75_5 364 3 reset reset_l75_5 0 0 16
 ```
 
-**Tolerance-mode reference (2026-12-12).** EarthSciIntegrator main 0572e496 plus #227 (D223: the stall of
-step 365 in the threshold-2 case with whole-column `dense_lu` solvers), this branch's `banded` section moving,
-cases from `build_case.sh tolerance` (case `tu`: the sulfate-poor threshold of 2, the build's default; case `tl`:
-the same case with the 12 `Aerosol.mode_xt_poor` couplings and that parameter removed), `t_l75_{4,5,6}`, reset
-steps 364-366, 16 threads. The largest column difference over the species between two tolerances, in units of
-WRF-Chem's one-step column change (`aer_ca`, about 1e-26 mol/mol and below `Aerosol.r`'s absolute tolerance, left
-out); aerosol nitrate is the largest everywhere but in the one marked:
+**Tolerance-mode reference (2026-12-12).** EarthSciIntegrator main d8e88a09 (D223, D224) plus EarthSciML/EarthSciIntegrator#233
+(D227: a switch at a jump takes the regime past it; a located regime that only held regimes read need not be held),
+this branch's `banded` section moving plus EarthSciML/EqWeFiC#87 (the salts present and the sulfate-poor deliquescence
+table as observeds, located with the phase branch's other inputs), cases from `build_case.sh tolerance` (case `tu`:
+the sulfate-poor threshold of 2, the build's default; case `tl`: the same case with the 12 `Aerosol.mode_xt_poor`
+couplings and that parameter removed), `t_l75_<n>`, reset steps 364-366, 16 threads. The largest column difference
+over the species between two tolerances, in units of WRF-Chem's one-step column change (`aer_ca`, about 1e-26 mol/mol
+and below `Aerosol.r`'s absolute tolerance, left out); aerosol nitrate is the largest everywhere:
 
 | case | 1e-4 vs 1e-5, steps 364 / 365 / 366 | 1e-5 vs 1e-6, steps 364 / 365 / 366 |
 |---|---|---|
-| tl | 3.5e-3 / 2.4e-3 / 2.0e-3 | 6.6e-4 / 4.8e-4 / 3.7e-4 |
-| tu | 3.5e-3 / 2.4e-3 / 2.0e-3 | 6.4e-4 / **2.0e-1** (aerosol water; nitrate 1.4e-2) / 3.8e-4 |
+| tl | 3.5e-3 / 2.4e-3 / 2.0e-3 | 6.6e-4 / 4.8e-4 / 3.8e-4 |
+| tu | 3.5e-3 / 2.4e-3 / 2.0e-3 | 6.5e-4 / 4.8e-4 / 3.8e-4 |
 
-Level 17, section 6 nitrate at the end of step 365: expelled (8.645e-18, 8.646e-18, 8.646e-18 at 1e-4, 1e-5,
-1e-6) in `tl`; in `tu` expelled at 1e-4 and 1e-5 (8.645e-18, 8.646e-18) but kept at 1e-6 (4.06e-13), a regime flip:
-after the event trial at t = 47.438 s the next trials cross the threshold back, which the subcycle takes as a
-sliding surface (held), and the maps then keep the nitrate. EarthSciIntegrator main without #227 gets the same
-end state at 1e-6 (after 29 rejected pre-switch checks), so the flip is not #227's. The earlier reference (D215 with
-`newton.chord`, `dense_lu` particle mixing and section moving, no Jacobian reuse, the cases D215 used) expelled it at every tolerance: 1e-4 vs 1e-5 3.1e-3 /
-2.2e-3 / 1.8e-3, 1e-5 vs 1e-6 6.0e-4 / 4.3e-4 / 3.4e-4. `tu` and `tl` differ by 2.0e-3 to 2.4e-3 at each
-tolerance (nitrate), but by 2.0e-1 at 1e-6, step 365. Step times (steps 364 / 365 / 366, s): 1e-4 112 / 109 / 114
-(`tu`), 114 / 113 / 117 (`tl`); 1e-5 163 / 162 / 157, 160 / 160 / 158; 1e-6 220 / 232 / 226, 225 / 230 / 224
-(two or three runs per node). Outputs: `/scratch/ctessum/esi-tolref` on the cluster.
+Case `tu`, step 365, down to 1e-7:
+
+| reltol | 1e-4 | 1e-5 | 3e-6 | 1e-6 | 3e-7 |
+|---|---|---|---|---|---|
+| column, against the next tolerance | 2.4e-3 | 3.4e-4 | 1.3e-4 | 7.0e-5 | 3.2e-5 |
+| column, against 1e-7 | 3.0e-3 | 5.8e-4 | 2.4e-4 | 1.0e-4 | 3.2e-5 |
+| level 17, largest relative difference against 1e-7 | 9.5e-5 | 1.9e-5 | 8.3e-6 | 3.6e-6 | 7.3e-7 |
+
+Level 17, section 6 nitrate at the end of step 365 is expelled at every tolerance and converges: 8.6449e-18,
+8.6461e-18, 8.6463e-18, 8.6464e-18, 8.6464e-18, 8.6465e-18 (1e-4 to 1e-7) in `tu`; 8.6450e-18, 8.6462e-18,
+8.6465e-18 in `tl`. Before #87, `tu` kept it at 3e-6 and 1e-6 (4.06e-13): the phase branch's switching function
+jumped where letovicite fell below MESA's 0.01 mole percent, and which regime the event took depended on rounding.
+`tu` and `tl` differ by 1.3e-3 to 2.4e-3 at each tolerance (nitrate). Step times (steps 364 / 365 / 366, s, two or
+three runs per node): 1e-4 95 / 90 / 97 (`tu`), 118 / 113 / 122 (`tl`); 1e-5 110 / 124 / 111, 144 / 144 / 130; 1e-6
+193 / 199 / 190, 189 / 194 / 189; step 365 in `tu` at 3e-6, 3e-7, 1e-7: 253, 165, 228. The earlier reference (D215
+with `newton.chord`, `dense_lu` particle mixing and section moving, no Jacobian reuse) gave 1e-4 vs 1e-5 3.1e-3 /
+2.2e-3 / 1.8e-3, 1e-5 vs 1e-6 6.0e-4 / 4.3e-4 / 3.4e-4. Outputs: `/scratch/ctessum/esi-tolref` on the cluster.
 
 `multistep/msrun.py run <case> <plan> <K0> <N> free|reset <outdir>` copies the plan per step, writes the step's
 forcing and start state into the derived documents' defaults and runs `run_plan` over the 60 s step:
