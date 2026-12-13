@@ -155,11 +155,14 @@ Each takes a few minutes (no solver runs). What it does, in order:
    2026-12-07: WRF-Chem's process order, emissions split before mixing, vertmx's theta 0.75 mixing, the ASTEM
    subcycle grouped by level with its sub-step from `ASTEM_calculate_dtmax`, section moving as its own leaf; it was
    written by hand from `couplings/eqatmchem_aerosol_mosaic_order_frzkg_tiny.run.json` and then `mk_runcfg.py` and
-   `mk_mix.py wrf`). The seed solves the particle-mixing leaf with `banded` (one band solve per column) and the
-   implicit section-moving leaf of the tolerance configs with `block_lu`, not `dense_lu` over the whole column, which
-   spec/run-config.md keeps for toy problems (2026-12-10: a WRF-Chem-rule reset step 364 is bit for bit the same; a
-   tolerance step went from 208 s to 133 s, results within 1e-9 relative). Each script edits the previous output; the
-   order matters:
+   `mk_mix.py wrf`). The seed solves the particle-mixing leaf and the implicit section-moving leaf of the tolerance
+   configs with `banded` (one band solve per column), not `dense_lu` over the whole column, which spec/run-config.md
+   keeps for toy problems (2026-12-10: a WRF-Chem-rule reset step 364 is bit for bit the same). Section moving reads
+   the column's geometry (the host-gas clip of #78), so its operator is column-local and EarthSciIntegrator refuses
+   `block_lu` for it, which needs a pointwise operator. With `banded`, a tolerance step at 1e-5 takes 160-195 s on 16
+   threads against about 256 s with `dense_lu`, and the results agree to 1.2e-7 of WRF-Chem's one-step change
+   (2026-12-12). In WRF-Chem-rule mode section moving is one ForwardEuler step and has no linear solve. Each script
+   edits the previous output; the order matters:
 
    | step | script | config written |
    |---|---|---|
