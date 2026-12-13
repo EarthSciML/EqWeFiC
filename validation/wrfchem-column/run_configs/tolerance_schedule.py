@@ -12,7 +12,7 @@ has Aerosol.substep_phase_held = 0 (set_case_mode.py tolerance):
   - --mesa newton: every MESA solve node is the bounded semismooth Newton of the complementarity problem
     (0 <= e_salt <= e_salt_max, S - 1 <= 0 off the bound, one of them active), per section (block_lu, step_scope
     block), scaled by Mesa.salt_scale, converged to --mesa-residual (default 1e-10), warm start previous,
-    with `newton.chord` (EarthSciIntegrator draft PR #221, decision D220): the Newton iteration keeps its last
+    with `newton.chord` (EarthSciIntegrator PR #221, decision D220): the Newton iteration keeps its last
     formed Jacobian while each full step at least halves the residual, so every attempt still converges to the
     same residual. On this column the results move by at most 1.7e-6 of WRF-Chem's one-step change and runs are
     3-7% faster; a planner without #221 refuses the key, and the Julia runtime refuses it.
