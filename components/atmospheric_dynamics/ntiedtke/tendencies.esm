@@ -2,7 +2,7 @@
   "esm": "1.2.0",
   "metadata": {
     "name": "NTiedtkeTendencies",
-    "description": "The heating, moistening and detrainment tendencies of WRF's New Tiedtke scheme (`cudtdqn`, `phys/physics_mmm/cu_ntiedtke.F90`, WRF 4.8, called from cumastrn line 922). It mounts post_flux.esm and through it the whole chain.\n\nThe scheme's tendencies are the DIVERGENCE of the convective fluxes in pressure coordinates plus the layer sources. With ze = p (the half-level pressure, increasing down the column) and dz = dp, each is written as `D(F, wrt: lev)` on the EarthSciDiscretizations column grid and lowered by the `face_flux_D_lev_supplied_faces` rule, which is exactly the Fortran's (F[k+1] - F[k]) / dp[k]. The fluxes vanish at the surface interface, which is how the Fortran's separate formula for the lowest layer arises; it is the same expression with F[NLEV+1] = 0.\n\n    dT/dt = g/cp [ D(Fs) + L_f (glac - melt)/dp - L (D(Fl) - (lude + dmfup + dmfdp)/dp) ]\n    dq/dt = g    [ D(Fq + Fl) - (lude + dmfup + dmfdp)/dp ]\n    cloud-water detrainment = g lude / dp\n\nFs = mfus + mfds and Fq = mfuq + mfdq are the excess dry-static-energy and moisture fluxes of the updraught and downdraught, Fl the updraught's condensate flux, and L the mixed-phase latent heat of the layer temperature (`foelhm`). They act at levels 2..NLEV of a convecting column; the top layer and a non-convecting column get none.\n\nThe tendencies are observeds. The scheme's in-out interface adds them to the tendency it was called with; `dTdt_total`/`dqdt_total` reproduce that sum only so they can be compared with the tape.",
+    "description": "The heating, moistening and detrainment tendencies of WRF's New Tiedtke scheme (`cudtdqn` and `cududvn`, `phys/physics_mmm/cu_ntiedtke.F90`, WRF 4.8, called from cumastrn lines 922 and 1026, and the dissipation heating of lines 1031-1056). It mounts momentum.esm and through it the whole chain; every divergence of the scheme is taken here.\n\nThe scheme's tendencies are the DIVERGENCE of the convective fluxes in pressure coordinates plus the layer sources. With ze = p (the half-level pressure, increasing down the column) and dz = dp, each is written as `D(F, wrt: lev)` on the EarthSciDiscretizations column grid and lowered by the `face_flux_D_lev_supplied_faces` rule, which is exactly the Fortran's (F[k+1] - F[k]) / dp[k]. The fluxes vanish at the surface interface, which is how the Fortran's separate formula for the lowest layer arises; it is the same expression with F[NLEV+1] = 0.\n\n    dT/dt = g/cp [ D(Fs) + L_f (glac - melt)/dp - L (D(Fl) - (lude + dmfup + dmfdp)/dp) ]\n    dq/dt = g    [ D(Fq + Fl) - (lude + dmfup + dmfdp)/dp ]\n    cloud-water detrainment = g lude / dp\n\nFs = mfus + mfds and Fq = mfuq + mfdq are the excess dry-static-energy and moisture fluxes of the updraught and downdraught, Fl the updraught's condensate flux, and L the mixed-phase latent heat of the layer temperature (`foelhm`).     du/dt = g D(Fu),  dv/dt = g D(Fv)\n\nwith Fu, Fv the momentum fluxes of momentum.esm. They act at levels 2..NLEV of a convecting column; the top layer and a non-convecting column get none.\n\nDISSIPATION. The kinetic energy the momentum transport removes, -integral of (u du + v dv) dp over the cloud, is returned as heat, distributed over the levels in proportion to the magnitude of the local wind change: two pressure integrals over the column. They are written as cumulative integrals read at the surface interface (`integral_lev_nodes_cumulative_from_bottom`) rather than as whole-column integrals: with `integral_lev_whole` imported here AND by two components further down the chain (base_mass_flux.esm, closure.esm), the runner leaves this document's whole-column integrals unlowered (`unlowered_operator`; repro data/eqwefic/phase3_probes/dup_rule/parent_int5.esm). Both forms are the same midpoint sum.\n\nThe tendencies are observeds. The scheme's in-out interface adds them to the tendency it was called with; `dTdt_total`/`dqdt_total` reproduce cudtdqn's sum only so they can be compared with its tape; `dTdt_out` adds the dissipation heating and is what cumastrn returns.",
     "license": "MIT",
     "tags": [
       "convection",
@@ -51,6 +51,12 @@
           "bindings": {
             "NLEV": "NLEV"
           }
+        },
+        {
+          "ref": "${ESD_ROOT}/grids/column_nonuniform_1d/rules/integral_lev_nodes_cumulative_from_bottom.esm",
+          "bindings": {
+            "NLEV": "NLEV"
+          }
         }
       ],
       "subsystems": {
@@ -60,8 +66,8 @@
         "par": {
           "ref": "./ntiedtke_parameters.esm"
         },
-        "px": {
-          "ref": "./post_flux.esm",
+        "mo": {
+          "ref": "./momentum.esm",
           "bindings": {
             "NLEV": "NLEV"
           }
@@ -195,16 +201,127 @@
             "lev"
           ],
           "description": "The scheme's in-out moisture tendency."
+        },
+        "z_sfc": {
+          "type": "unknown",
+          "units": "Pa",
+          "description": "Lower bound name of the cumulative integrals (the model top in this top-down ordering)."
+        },
+        "Fu": {
+          "type": "unknown",
+          "units": "N/m^2",
+          "shape": [
+            "lev_nodes"
+          ],
+          "description": "Convective zonal momentum flux (momentum.esm), bound locally so the divergence rule sees a bare interface field."
+        },
+        "Fv": {
+          "type": "unknown",
+          "units": "N/m^2",
+          "shape": [
+            "lev_nodes"
+          ],
+          "description": "Convective meridional momentum flux."
+        },
+        "divFu": {
+          "type": "unknown",
+          "units": "N/(m^2*Pa)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Divergence of the convective zonal momentum flux."
+        },
+        "divFv": {
+          "type": "unknown",
+          "units": "N/(m^2*Pa)",
+          "shape": [
+            "lev"
+          ],
+          "description": "Divergence of the convective meridional momentum flux."
+        },
+        "dudt": {
+          "type": "unknown",
+          "units": "m/s^2",
+          "shape": [
+            "lev"
+          ],
+          "description": "Convective zonal wind tendency (cududvn)."
+        },
+        "dvdt": {
+          "type": "unknown",
+          "units": "m/s^2",
+          "shape": [
+            "lev"
+          ],
+          "description": "Convective meridional wind tendency."
+        },
+        "duv": {
+          "type": "unknown",
+          "units": "m/s^2",
+          "shape": [
+            "lev"
+          ],
+          "description": "Magnitude of the convective wind change in the cloud."
+        },
+        "ke_loss_rate": {
+          "type": "unknown",
+          "units": "m^2/s^3",
+          "shape": [
+            "lev"
+          ],
+          "description": "Kinetic energy the transport removes per unit mass, in the cloud."
+        },
+        "ke_loss_cum": {
+          "type": "unknown",
+          "units": "Pa*m^2/s^3",
+          "shape": [
+            "lev_nodes"
+          ],
+          "description": "Kinetic-energy loss integrated in pressure from the model top down to each interface."
+        },
+        "duv_cum": {
+          "type": "unknown",
+          "units": "Pa*m/s^2",
+          "shape": [
+            "lev_nodes"
+          ],
+          "description": "Wind-change magnitude integrated in pressure from the model top down to each interface."
+        },
+        "ke_loss": {
+          "type": "unknown",
+          "units": "Pa*m^2/s^3",
+          "description": "Column kinetic-energy loss: the cumulative integral at the surface."
+        },
+        "duv_sum": {
+          "type": "unknown",
+          "units": "Pa*m/s^2",
+          "description": "Column integral of the wind-change magnitude."
+        },
+        "dTdt_dis": {
+          "type": "unknown",
+          "units": "K/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "Dissipation heating: the column's kinetic-energy loss returned as heat in proportion to the local wind change."
+        },
+        "dTdt_out": {
+          "type": "unknown",
+          "units": "K/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "cumastrn's temperature tendency: dTdt_total plus the dissipation heating."
         }
       },
       "equations": [
         {
           "lhs": "T",
-          "rhs": "px.pf.fp.cl.dd.up.T_env"
+          "rhs": "mo.px.pf.fp.cl.dd.up.T_env"
         },
         {
           "lhs": "ze",
-          "rhs": "px.p_h"
+          "rhs": "mo.px.p_h"
         },
         {
           "lhs": "dz",
@@ -239,7 +356,7 @@
                     {
                       "op": ">",
                       "args": [
-                        "px.ldcum",
+                        "mo.px.ldcum",
                         0.0
                       ]
                     },
@@ -287,7 +404,7 @@
                     {
                       "op": "index",
                       "args": [
-                        "px.mfus",
+                        "mo.px.mfus",
                         {
                           "op": "min",
                           "args": [
@@ -300,7 +417,7 @@
                     {
                       "op": "index",
                       "args": [
-                        "px.mfds",
+                        "mo.px.mfds",
                         {
                           "op": "min",
                           "args": [
@@ -349,7 +466,7 @@
                         {
                           "op": "index",
                           "args": [
-                            "px.mfuq",
+                            "mo.px.mfuq",
                             {
                               "op": "min",
                               "args": [
@@ -362,7 +479,7 @@
                         {
                           "op": "index",
                           "args": [
-                            "px.mfdq",
+                            "mo.px.mfdq",
                             {
                               "op": "min",
                               "args": [
@@ -377,7 +494,7 @@
                     {
                       "op": "index",
                       "args": [
-                        "px.mful",
+                        "mo.px.mful",
                         {
                           "op": "min",
                           "args": [
@@ -420,7 +537,7 @@
                 {
                   "op": "index",
                   "args": [
-                    "px.mful",
+                    "mo.px.mful",
                     {
                       "op": "min",
                       "args": [
@@ -457,14 +574,14 @@
                     {
                       "op": "index",
                       "args": [
-                        "px.lude",
+                        "mo.px.lude",
                         "k"
                       ]
                     },
                     {
                       "op": "index",
                       "args": [
-                        "px.dmfup",
+                        "mo.px.dmfup",
                         "k"
                       ]
                     }
@@ -473,7 +590,7 @@
                 {
                   "op": "index",
                   "args": [
-                    "px.dmfdp",
+                    "mo.px.dmfdp",
                     "k"
                   ]
                 }
@@ -576,14 +693,14 @@
                                         {
                                           "op": "index",
                                           "args": [
-                                            "px.glac",
+                                            "mo.px.glac",
                                             "k"
                                           ]
                                         },
                                         {
                                           "op": "index",
                                           "args": [
-                                            "px.dpmel",
+                                            "mo.px.dpmel",
                                             "k"
                                           ]
                                         }
@@ -771,7 +888,7 @@
                         {
                           "op": "index",
                           "args": [
-                            "px.lude",
+                            "mo.px.lude",
                             "k"
                           ]
                         }
@@ -810,7 +927,7 @@
                 {
                   "op": "index",
                   "args": [
-                    "px.pf.fp.cl.dd.up.bm.dTdt",
+                    "mo.px.pf.fp.cl.dd.up.bm.dTdt",
                     "k"
                   ]
                 },
@@ -844,7 +961,7 @@
                 {
                   "op": "index",
                   "args": [
-                    "px.pf.fp.cl.dd.up.bm.dqdt",
+                    "mo.px.pf.fp.cl.dd.up.bm.dqdt",
                     "k"
                   ]
                 },
@@ -852,6 +969,457 @@
                   "op": "index",
                   "args": [
                     "dqdt",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "z_sfc",
+          "rhs": {
+            "op": "index",
+            "args": [
+              "ze",
+              1
+            ]
+          }
+        },
+        {
+          "lhs": "Fu",
+          "rhs": "mo.Fu"
+        },
+        {
+          "lhs": "Fv",
+          "rhs": "mo.Fv"
+        },
+        {
+          "lhs": "divFu",
+          "rhs": {
+            "op": "D",
+            "args": [
+              "Fu"
+            ],
+            "wrt": "lev"
+          }
+        },
+        {
+          "lhs": "divFv",
+          "rhs": {
+            "op": "D",
+            "args": [
+              "Fv"
+            ],
+            "wrt": "lev"
+          }
+        },
+        {
+          "lhs": "dudt",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": ">",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "conv",
+                        "k"
+                      ]
+                    },
+                    0.0
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    "wrf.g",
+                    {
+                      "op": "index",
+                      "args": [
+                        "divFu",
+                        "k"
+                      ]
+                    }
+                  ]
+                },
+                0.0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "dvdt",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": ">",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "conv",
+                        "k"
+                      ]
+                    },
+                    0.0
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    "wrf.g",
+                    {
+                      "op": "index",
+                      "args": [
+                        "divFv",
+                        "k"
+                      ]
+                    }
+                  ]
+                },
+                0.0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "duv",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": ">",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "mo.in_tr",
+                        "k"
+                      ]
+                    },
+                    0.0
+                  ]
+                },
+                {
+                  "op": "sqrt",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        {
+                          "op": "*",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "dudt",
+                                "k"
+                              ]
+                            },
+                            {
+                              "op": "index",
+                              "args": [
+                                "dudt",
+                                "k"
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "op": "*",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "dvdt",
+                                "k"
+                              ]
+                            },
+                            {
+                              "op": "index",
+                              "args": [
+                                "dvdt",
+                                "k"
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                0.0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "ke_loss_rate",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": ">",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "mo.in_tr",
+                        "k"
+                      ]
+                    },
+                    0.0
+                  ]
+                },
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        {
+                          "op": "*",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "mo.u",
+                                "k"
+                              ]
+                            },
+                            {
+                              "op": "index",
+                              "args": [
+                                "dudt",
+                                "k"
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "op": "*",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "mo.v",
+                                "k"
+                              ]
+                            },
+                            {
+                              "op": "index",
+                              "args": [
+                                "dvdt",
+                                "k"
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                0.0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "ke_loss_cum",
+          "rhs": {
+            "op": "integral",
+            "args": [
+              "ke_loss_rate"
+            ],
+            "var": "lev",
+            "lower": "z_sfc",
+            "upper": "lev_nodes"
+          }
+        },
+        {
+          "lhs": "duv_cum",
+          "rhs": {
+            "op": "integral",
+            "args": [
+              "duv"
+            ],
+            "var": "lev",
+            "lower": "z_sfc",
+            "upper": "lev_nodes"
+          }
+        },
+        {
+          "lhs": "ke_loss",
+          "rhs": {
+            "op": "index",
+            "args": [
+              "ke_loss_cum",
+              {
+                "op": "+",
+                "args": [
+                  "NLEV",
+                  1
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "duv_sum",
+          "rhs": {
+            "op": "index",
+            "args": [
+              "duv_cum",
+              {
+                "op": "+",
+                "args": [
+                  "NLEV",
+                  1
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "dTdt_dis",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": ">",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "mo.in_tr",
+                        "k"
+                      ]
+                    },
+                    0.0
+                  ]
+                },
+                {
+                  "op": "/",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        "ke_loss",
+                        {
+                          "op": "index",
+                          "args": [
+                            "duv",
+                            "k"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "*",
+                      "args": [
+                        "wrf.cp",
+                        {
+                          "op": "max",
+                          "args": [
+                            "par.ke_dis_floor",
+                            "duv_sum"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                0.0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "dTdt_out",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "dTdt_total",
+                    "k"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "dTdt_dis",
                     "k"
                   ]
                 }
@@ -1042,6 +1610,138 @@
                 "abs": 2.545757891109217e-13,
                 "rel": 0.0
               }
+            },
+            {
+              "variable": "dudt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, -0.0012953038588299059, -0.00040906510160685505, -0.00012900210819522627, -0.00011712511711895622, -0.00010758442701045546, -0.0001003693086107714, -9.447538938383809e-05, -8.950910066468373e-05, -8.525390073181514e-05, -8.162966975007525e-05, -7.858276924306458e-05, -7.620586330854856e-05, -7.461721998745766e-05, -7.292853693224337e-05, -7.176031630067191e-05, -7.081024867957062e-05, -6.967836067086971e-05, -6.888864353034033e-05, -6.76852364389147e-05, -6.679426746184108e-05, -6.549955447775348e-05, -6.43827047604664e-05, -6.311832362291598e-05, -6.172041690708577e-05, -6.038042950548539e-05, -5.909091496596325e-05, -0.0003793260327984856, -0.00013178015795055649, 0.0005873051192586805, 0.0005575126312454817, 0.0005508846658590446, 0.000532044443171312, 0.000514006001127654, 0.0004993454201476394, 0.00047310516349603044, 0.0004562856823397891, 0.0004315580561837714, 0.0008109615393285975, 4.074901624453018e-05, 2.0229637844195946e-06, 0.00018923011065211998, 0.00018923011065211988, 0.0001892301106521196, 0.00018923011065212017, 0.00018923011065211985, 0.0001892301106521199, 0.00018923011065211982, 0.00018923011065211998, 0.00018923011065211993, 0.00018923011065211993, 0.00018923011065211977, 0.0001892301106521201, 0.00018923011065211996, 0.0001892301106521199, 0.00018923011065211988, 0.0001892301106521199]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 1.295303858829906e-12,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dvdt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 0.0,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_out",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, -0.01562594152794041, 0.013901545238541481, 0.007147164375603192, 0.006515114786401559, 0.006597011631086866, 0.006645328174538637, 0.006615292341794152, 0.006534573085002325, 0.006420619325168909, 0.006293776006835865, 0.0061868377613404505, 0.006133227271541232, 0.006069915205124765, 0.00586674086664685, 0.005826802398232657, 0.005730749575927562, 0.005523859625095703, 0.005500710326305582, 0.005240863952811412, 0.005271663102770434, 0.0050131479602787184, 0.004986284525006484, 0.004748247674063381, 0.0042672428278658844, 0.004010273613625732, 0.003606348961501895, 0.0031372728443408416, 0.002631180052333983, 0.0020414929897731443, 0.0013786120069143439, 0.0007303645644965517, -3.509125793652598e-05, -0.0007711515804728193, -0.001571768306688315, 0.0012610779692451854, 0.0023724958020027954, 0.002206106920440629, 0.002277164207187118, 0.0013531111897020606, 0.0010373408706348475, -0.0005843973748278841, -0.0005428216040467718, -0.0005462822809592394, -0.0005324570008187247, -0.0005138110606241169, -0.0004948681505303534, -0.0004799538925173689, -0.00046902062801782417, -0.0004500832855141533, -0.0016179875268637425, -0.001661238057922611, -0.002203032426650223, -0.004410454674063405, -0.005370599894518158, -0.00584986100207622, -0.006112997421033975]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 7.182357255752632e-10,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_dis",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 1.3646402080499942e-06, 4.3096195657607583e-07, 1.3590746492878752e-07, 1.2339471013207703e-07, 1.1334331620916488e-07, 1.0574197957524678e-07, 9.953256461473631e-08, 9.430043531547666e-08, 8.98174586901404e-08, 8.599922616744915e-08, 8.278922805464439e-08, 8.028508866921025e-08, 7.861140682418472e-08, 7.683233021592989e-08, 7.56015758763412e-08, 7.460065206462557e-08, 7.340817519737447e-08, 7.25761852699014e-08, 7.130836097383325e-08, 7.036969929853643e-08, 6.900568159419473e-08, 6.782904800328726e-08, 6.649698577974178e-08, 6.502425048404703e-08, 6.361253486637797e-08, 6.225399387443584e-08, 3.9963098448893633e-07, 1.38834220971603e-07, 6.187429881184849e-07, 5.873557373482427e-07, 5.803729834543683e-07, 5.60524262065131e-07, 5.415202398539702e-07, 5.260748923070248e-07, 4.984300203702587e-07, 4.807102088311664e-07, 4.54658937021693e-07, 8.543715176987689e-07, 4.293027124611416e-08, 2.1312510580136224e-09, 1.9935941347596665e-07, 1.9935941347596665e-07, 1.9935941347596665e-07, 1.9935941347596665e-07, 1.9935941347596665e-07, 1.9935941347596665e-07, 1.9935941347596665e-07, 1.9935941347596665e-07, 1.9935941347596665e-07, 1.9935941347596665e-07, 1.9935941347596665e-07, 1.993594134761835e-07, 1.9935941347574981e-07, 1.9935941347574981e-07, 1.9935941347574981e-07, 1.9935941347574981e-07]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 1.3646402080499942e-15,
+                "rel": 0.0
+              }
             }
           ]
         },
@@ -1224,6 +1924,138 @@
               },
               "tolerance": {
                 "abs": 1.9684329416565935e-23,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dudt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 0.0,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dvdt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 0.0,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_out",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [-1.865200283646118e-05, -1.1877333236043341e-05, -9.40170320973266e-06, -0.00010412251140223816, -0.00012493850954342633, -1.2013811101496685e-05, 8.487184459227137e-06, 6.010899232933298e-05, 0.0003803050785791129, 2.913197204179596e-05, 5.3394601309264544e-06, 3.2990972158586374e-06, 1.8335695131099783e-06, 5.658015993503795e-07, -3.4271664617335773e-07, -1.3624074881590786e-06, -2.4001456040423363e-06, -3.232236394978827e-06, -3.939987891499186e-06, -4.609956249623792e-06, -5.21357515026466e-06, -5.8596224334905855e-06, -6.4935002228594385e-06, -6.918502094777068e-06, -7.519542123191059e-06, -8.082695785560645e-06, -8.362742846657056e-06, -8.559231901017483e-06, -8.78079026733758e-06, -8.882479050953407e-06, -8.802430784271564e-06, -8.39815129438648e-06, -6.855961146357004e-06, -7.531081337219803e-06, -1.0468578693689778e-05, -1.1131700375699438e-05, -1.2063517715432681e-05, -1.319529656029772e-05, -1.5185863048827741e-05, -1.7113974536187015e-05, -1.8353346604271792e-05, -1.9418555893935263e-05, -2.2149955839267932e-05, -1.9283621440990828e-05, -1.5026724213385023e-05, -1.9518478438840248e-05, -1.861057899077423e-05, -1.8924009054899216e-05, -1.940272886713501e-05, -2.0126974050072022e-05, -2.1739093426731415e-05, -2.8527472750283778e-05, -8.994940799311735e-06, -2.1640400518663228e-05, -2.3794065782567486e-05, -2.0950057660229504e-05, -2.6723109840531833e-05, -2.6815578166861087e-05, -4.622511551133357e-05]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 3.8030507857911293e-13,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_dis",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 0.0,
                 "rel": 0.0
               }
             }
@@ -1410,6 +2242,138 @@
                 "abs": 3.9926140836569295e-16,
                 "rel": 0.0
               }
+            },
+            {
+              "variable": "dudt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, -1.4850829576651677e-06, -1.4201993603144345e-06, -5.66541825999532e-07, -9.612919658339496e-08, -1.0985288065157487e-07, -1.1333532533613204e-07, -1.1069007459053866e-07, -1.079267735952411e-07, -1.0626300265658333e-07, -1.411808750025246e-07, -1.5707251088178019e-07, -1.5746681326295492e-07, -1.5652003295334645e-07, -1.5557975721409138e-07, -1.5461772801451265e-07, -1.534433495086602e-07, -1.5255787387927663e-07, -1.5095715758640788e-07, -1.4975267338556263e-07, -1.4780331671596958e-07, -1.4656720084544505e-07, -1.449387244535099e-07, -1.3554487183504256e-07, -1.4265992119340013e-07, -1.255927492267071e-07, -1.6745572822802305e-07, -7.008445943833083e-07, -2.1562681395686507e-07, 1.0184182720645169e-06, 9.956264305612785e-07, 9.10948523333605e-07, 8.407559378804348e-07, 8.027200873958893e-07, 7.816874366807622e-07, 1.3062633513742111e-06, 3.454687698805686e-07, 3.1367809882891276e-07, -1.123112443303906e-07, -1.7005074128393479e-06, 1.6455133864665932e-06, 5.3043238328362464e-08, 1.1695643129085659e-07, 6.554733906976376e-07, 6.554733906976379e-07, 6.554733906976376e-07, 6.55473390697637e-07, 6.554733906976375e-07, 6.554733906976383e-07, 6.554733906976379e-07, 6.55473390697637e-07, 6.554733906976377e-07, 6.554733906976375e-07, 6.554733906976375e-07, 6.554733906976378e-07, 6.554733906976375e-07, 6.554733906976376e-07]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 1.700507412839348e-15,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dvdt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, -2.1728556874960992e-07, -4.1099507781703967e-07, 6.404202123557604e-08, 9.84040136105713e-08, 3.141106240942734e-08, -5.8175749414144796e-09, -9.505657917034428e-09, -9.504529470038665e-09, -9.132535136495474e-09, -1.406421686759214e-08, -1.6272834202319166e-08, -1.6054999432971767e-08, -1.6299381725714144e-08, -1.6532383679411713e-08, -1.638677117452697e-08, -1.635626314632398e-08, -1.616553831697702e-08, -1.638897585772367e-08, -1.587057295837093e-08, -1.6066555650129648e-08, -1.6231585285145862e-08, -2.8841317787693672e-08, 2.0014943290244292e-08, 2.0656217394395434e-09, -9.213686561642689e-09, 1.953816961147498e-08, -4.1197590237831464e-07, -1.6100471396690984e-07, 5.983017051341314e-07, 3.2638193840150185e-07, 1.1820301930079334e-07, 8.016400394232949e-09, -2.619403504816922e-08, 3.3699482071724584e-08, 2.332552372418633e-08, -3.988799090311316e-08, -2.6463474741108558e-08, 2.1948169999026832e-08, 2.6729920670767215e-07, -4.634525802504047e-07, -1.1010664074047067e-07, -6.746808284158359e-08, 1.2347920622723072e-07, 1.2347920622723075e-07, 1.2347920622723075e-07, 1.2347920622723067e-07, 1.2347920622723072e-07, 1.2347920622723077e-07, 1.2347920622723056e-07, 1.2347920622723075e-07, 1.2347920622723075e-07, 1.2347920622723061e-07, 1.2347920622723077e-07, 1.234792062272307e-07, 1.2347920622723072e-07, 1.234792062272307e-07]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 5.983017051341314e-16,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_out",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [-1.1071174412791152e-05, -4.320319931139238e-06, -2.8741426376655e-06, -9.425777733941602e-06, 1.1278769667365241e-05, 4.328810586581412e-05, 5.762889297447959e-05, 4.9653833216724587e-05, 4.514177415123056e-05, 3.470708480389408e-05, 2.886367771465359e-05, 2.8795326180149e-05, 2.5848507767192595e-05, 1.7339478947658617e-05, 1.7733107429462957e-05, 1.7088708405042664e-05, 1.6384659880512467e-05, 1.57448395221989e-05, 1.5195832486686926e-05, 1.4729609538852268e-05, 1.4335551118811763e-05, 1.3714045379578699e-05, 1.3143531521966165e-05, 1.2730295426785496e-05, 1.1890015220275406e-05, -8.574277284258329e-06, 7.016125472618011e-06, 1.1772896125218547e-05, 1.191472710437186e-05, 1.1868979140277947e-05, 1.1946143443677244e-05, 1.2250246379281697e-05, 1.3008967056654204e-05, 1.001281674077839e-05, 5.463250308825539e-06, 4.53886596136832e-06, 2.841060218585274e-06, 1.3173172079673926e-06, -2.6662585901284052e-06, -5.552847271703526e-06, -8.856276641644144e-06, -0.00033458894812467385, -0.0002820336224710862, -0.00019762865087106553, 0.000520337125892014, 0.00029930943210331216, 0.00021449024476541729, 0.0001725401200014558, 0.0001484484369472963, 0.00013147587538847605, 0.00012043918545342615, 0.0001120185371477391, 0.0001054698986379828, 9.954350754392839e-05, 9.499877678990572e-05, 8.942015677375027e-05, 8.378359995590125e-05, 7.508980210856133e-05, 4.825215705366945e-05]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 1.1264378609341699e-12,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_dis",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 1.7237887977616972e-09, 1.6980377897615507e-09, 6.548216127455009e-10, 1.5799462938984174e-10, 1.3122326580791667e-10, 1.3033785446867237e-10, 1.2759630172240336e-10, 1.244344502620892e-10, 1.2249375564780105e-10, 1.6294988443429567e-10, 1.813645122755378e-10, 1.8178941949594917e-10, 1.8073653253809947e-10, 1.7969054198698105e-10, 1.7857416520023145e-10, 1.772292339622517e-10, 1.7619480376253717e-10, 1.7439422265837158e-10, 1.7295524893520754e-10, 1.7075320645889365e-10, 1.6936265954564146e-10, 1.6972694841950171e-10, 1.57362351188895e-10, 1.6386317957977942e-10, 1.446318633535951e-10, 1.9362884943490322e-10, 9.336930979047251e-10, 3.090690120604705e-10, 1.3565721057640404e-09, 1.2033582192008929e-09, 1.055002340883234e-09, 9.656584850290786e-10, 9.224208441418929e-10, 8.986078731363759e-10, 1.5004925674940668e-09, 3.9940947367215696e-10, 3.61541485540636e-10, 1.3143031419595406e-10, 1.977026444952793e-09, 1.963411500115024e-09, 1.4036744772701233e-10, 1.5507298028148708e-10, 7.66057572574013e-10, 7.660575726011181e-10, 7.660575726011181e-10, 7.660575726011181e-10, 7.660575726011181e-10, 7.660575725875656e-10, 7.660575725875656e-10, 7.660575725875656e-10, 7.660575725875656e-10, 7.660575725875656e-10, 7.660575725875656e-10, 7.660575725875656e-10, 7.660575725875656e-10, 7.660575725875656e-10]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 1.977026444952793e-18,
+                "rel": 0.0
+              }
             }
           ]
         },
@@ -1592,6 +2556,138 @@
               },
               "tolerance": {
                 "abs": 3.836265813275585e-15,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dudt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.00022427637617465052, -0.00012954133001689996, -0.00013377441146896933, -0.00011427489060452667, -3.481951033442422e-05, 6.124298585495165e-05, 7.745426782726944e-05, 6.927770068145026e-05, 6.596582013694198e-05, 7.344643527861867e-05, 8.499136374629894e-05, 8.810620409756148e-05, 7.288996565345894e-05, 5.361610818519705e-05, 5.825034827069806e-05, 3.984851692762139e-05, 4.5326058478802393e-05, -3.45038704118983e-07, -3.4503870411898265e-07, -3.4503870411898296e-07, -3.4503870411898334e-07, -3.450387041189831e-07, -3.4503870411898307e-07, -3.450387041189826e-07, -3.4503870411898286e-07, -3.4503870411898307e-07, -3.450387041189831e-07, -3.4503870411898296e-07, -3.450387041189829e-07, -3.4503870411898296e-07, -3.4503870411898296e-07, -3.450387041189829e-07]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 2.2427637617465052e-13,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dvdt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -2.374784118218359e-05, -1.3245354668508934e-05, -1.449776029207196e-05, -1.5728188810662847e-05, -6.403074485326375e-06, 1.6837090441961903e-06, 1.173727870522051e-06, 2.7036616722538426e-06, 3.004229031786217e-06, -4.536119167114229e-06, -2.6695789835064524e-05, -5.205976008484152e-05, -3.953124218933486e-05, -1.6451714235154963e-05, -5.580523166907366e-06, 1.0940342838952762e-05, 4.753357866947976e-06, 1.941205763312998e-05, 1.9412057633129964e-05, 1.9412057633130012e-05, 1.9412057633129978e-05, 1.941205763312997e-05, 1.9412057633129988e-05, 1.9412057633129975e-05, 1.941205763312999e-05, 1.9412057633129985e-05, 1.9412057633129978e-05, 1.941205763312998e-05, 1.9412057633129975e-05, 1.9412057633129985e-05, 1.941205763312998e-05, 1.941205763312998e-05]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 5.2059760084841523e-14,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_out",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.000475731969345361, 0.00047427701065316796, -0.001521370722912252, -0.001084808842279017, 0.00046663032844662666, 0.00016106516704894602, -3.7285881262505427e-06, 0.00010283121082466096, 0.0005428424337878823, 0.0007355418638326228, 0.0007374488050118089, 0.0007155892089940608, 0.0008738428587093949, 0.0008678386802785099, 0.0008185947663150728, 0.0007413924904540181, 0.0006476239650510252, 0.0005587288760580122, 0.0004490948049351573, 0.00036087422631680965, 0.00027966234483756125, 0.00020562294230330735, 0.00015523146430496126, 0.000143933022627607, 0.00017721648328006268, 0.0001956056512426585, 0.00017990084597840905, 2.594918921358049e-05, 0.0003589727103869087, 0.0005431525654392442, 0.0007865253443214386, 0.0010206375091844203, 0.0011729870375287918, 0.0011676885468276616, 0.0009358206767134556, 0.0005555334088576626, 0.00030375339832005975, 0.0003050038230277899, 0.00045948754756055106, 0.0006089947923885329, 0.0006591573327407424, 0.0006213441674175942, 0.0006771897445787721, 0.000265479909554271, 0.00043442669507069665, -9.867589447228091e-05, 0.00010033608363894893, 0.00013000945422984804, 6.120086859166768e-05, 9.09720426048167e-05, 8.82960545336842e-05, -0.0001722327554975622, 0.00215180088948412, 0.002315547654367519, 0.0005679178163032063, 8.278750705951972e-05, 8.53241387144677e-05, 9.692478001536947e-05, 0.00010587823148537574]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 1.0823272588176214e-11,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_dis",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.8603151805968849e-07, 1.0741097851804009e-07, 1.1099169941106417e-07, 9.514976665684488e-08, 2.920292433046534e-08, 5.0536169725291444e-08, 6.389650669441811e-08, 5.718812333996119e-08, 5.4469173593838655e-08, 6.069869277716038e-08, 7.348321103559444e-08, 8.441426310534057e-08, 6.83973530645008e-08, 4.626111682517597e-08, 4.8268559460907905e-08, 3.408587062830957e-08, 3.7592824659682476e-08, 1.6014820217896165e-08, 1.6014820217882613e-08, 1.6014820217882613e-08, 1.601482021786906e-08, 1.6014820217882613e-08, 1.6014820217882613e-08, 1.6014820217882613e-08, 1.601482021786906e-08, 1.6014820217787745e-08, 1.6014820217787745e-08, 1.6014820217896165e-08, 1.6014820217882613e-08, 1.6014820217882613e-08, 1.6014820217882613e-08, 1.6014820217882613e-08]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 1.860315180596885e-16,
                 "rel": 0.0
               }
             }
@@ -1778,6 +2874,138 @@
                 "abs": 2.8721386135302157e-15,
                 "rel": 0.0
               }
+            },
+            {
+              "variable": "dudt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -9.765259190163493e-05, -8.665243017138383e-05, -4.44563753918236e-05, -2.1951283187386657e-05, -7.778731963334355e-07, 3.230147940785967e-06, 1.379366586956891e-05, 1.6599009869606344e-05, 2.5576087063762043e-05, 2.7692742706837815e-05, 3.0801965349520995e-05, 3.321620157299247e-05, 3.4895977570135976e-05, 2.8867478666296476e-05, 2.2144732047976274e-05, 1.306304246502749e-05, 1.1160351812625725e-05, 4.256639347414571e-06, 3.0089078318579324e-06, 5.085014665209046e-06, 5.085014665209054e-06, 5.085014665209036e-06, 5.085014665209055e-06, 5.085014665209048e-06, 5.08501466520905e-06, 5.0850146652090475e-06, 5.085014665209048e-06, 5.085014665209049e-06, 5.085014665209044e-06, 5.085014665209049e-06, 5.085014665209051e-06, 5.085014665209047e-06, 5.085014665209049e-06, 5.085014665209048e-06]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 9.765259190163493e-14,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dvdt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.691768319968331e-05, -1.3970381308775851e-05, -6.443784541961739e-06, -5.566629292695173e-06, -8.279326774511299e-07, -3.5136747097632423e-06, 6.032711769266355e-07, -9.489096340592628e-07, 3.218517995878391e-06, 9.560241761157546e-08, -2.006055938616288e-06, -6.226175829699917e-06, -1.3185880226480414e-05, -1.7702190434788718e-05, -2.849222031575888e-06, -7.499707946034493e-06, -3.808462702832053e-06, -1.1886406971513075e-06, -6.446751546968273e-07, 1.0454300188687354e-05, 1.045430018868737e-05, 1.045430018868735e-05, 1.045430018868737e-05, 1.0454300188687373e-05, 1.045430018868736e-05, 1.0454300188687352e-05, 1.0454300188687368e-05, 1.0454300188687359e-05, 1.0454300188687356e-05, 1.0454300188687364e-05, 1.0454300188687366e-05, 1.0454300188687356e-05, 1.0454300188687366e-05, 1.0454300188687359e-05]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 1.7702190434788718e-14,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_out",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [-0.00016189151210710406, 0.0001501436490798369, 0.0005551986978389323, 0.000136415459564887, -5.0327627832302824e-05, -0.00024352490436285734, -0.00039204544737003744, -0.00026285627973265946, -4.965602420270443e-05, 3.7645440897904336e-05, 3.676837877719663e-05, 3.991012999904342e-05, 0.00017954448412638158, 6.359718827297911e-05, -0.00012967633665539324, -0.00015041531878523529, -0.00014249379455577582, -0.00012797130330000073, -0.00011322893988108262, -0.00011003456893377006, -0.00012061636516591534, -0.00014117972750682384, -0.00017671278328634799, -0.00024495713296346366, -0.00026509512099437416, -0.00032954993872526885, -6.592665207507982e-05, 6.843384091296437e-05, 0.00013816586247343885, 0.00019824405979223045, 0.00011506788689322744, 0.0001557138279205308, 7.786605861717279e-05, 4.271262353277299e-05, 9.686050891803048e-06, -1.974427765646792e-05, -7.649623616964827e-05, -0.0001656123258705805, -0.00024776877738200305, -0.00016214466054707296, -0.0002875868211730467, -0.0002493892131641531, -0.00021709319023804614, -0.00025885112498767016, -0.00017380523566510545, -3.483390837355689e-05, -2.0789329284647584e-05, -5.720962118466393e-05, -5.388671077987524e-05, -3.032769295682102e-05, -2.4577314817221447e-05, -0.00016834261826780691, -0.0005698804936866428, -0.0006213921452321606, -0.00038140954027513445, -8.596315264876378e-05, 5.6407527242703764e-05, 5.498845507579578e-05, 1.815039795891148e-05]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 8.10317653633114e-12,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_dis",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8.507305728026058e-08, 7.534245557567186e-08, 3.8559888223012036e-08, 1.943929056033621e-08, 9.751598515229248e-10, 4.096957592313586e-09, 1.1851723280483254e-08, 1.4271759249913428e-08, 2.212751937226648e-08, 2.3771435084712954e-08, 2.6496247577375903e-08, 2.900917346436568e-08, 3.202163740539791e-08, 2.90677579220717e-08, 1.9165606635908848e-08, 1.2929843654356944e-08, 1.0122425358853604e-08, 3.793660647557692e-09, 2.6414472166090726e-09, 9.979171635381276e-09, 9.979171635367723e-09, 9.979171635371111e-09, 9.979171635367723e-09, 9.979171635367723e-09, 9.979171635371111e-09, 9.979171635371111e-09, 9.979171635381276e-09, 9.97917163540838e-09, 9.97917163540838e-09, 9.97917163535417e-09, 9.979171635367723e-09, 9.979171635367723e-09, 9.979171635367723e-09, 9.979171635371111e-09]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 8.507305728026058e-17,
+                "rel": 0.0
+              }
             }
           ]
         },
@@ -1960,6 +3188,138 @@
               },
               "tolerance": {
                 "abs": 2.258199807058782e-15,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dudt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.00033349201067012734, -3.61072274848872e-05, 3.101505175044908e-05, -6.488582611614705e-05, 6.692465062605996e-05, 4.6845606370412665e-05, 5.49253789812698e-05, 5.0289815954686534e-05, 4.4255676668473054e-05, 4.434787691444585e-05, 4.036326814012836e-05, 3.139926803370619e-05, 2.3837835854376404e-05, 6.76845505468405e-06, 6.768455054684061e-06, 6.768455054684051e-06, 6.76845505468406e-06, 6.76845505468406e-06, 6.768455054684055e-06, 6.768455054684048e-06, 6.7684550546840616e-06, 6.7684550546840565e-06, 6.768455054684056e-06, 6.768455054684056e-06, 6.768455054684055e-06, 6.7684550546840565e-06, 6.7684550546840565e-06, 6.768455054684056e-06]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 3.3349201067012737e-13,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dvdt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -8.060199385658093e-05, -6.324211384226615e-06, 4.599157586733541e-06, -2.0709381632537656e-05, -2.04893619249478e-06, -1.7478947428208563e-05, -3.0184779114812733e-05, -3.520861585173348e-05, -2.7660878939069834e-05, -1.5818277467723754e-05, -4.336718475286254e-06, 3.7315852688954357e-06, 6.785154664305526e-06, 2.2262440576665e-05, 2.2262440576665033e-05, 2.2262440576665033e-05, 2.226244057666501e-05, 2.2262440576665047e-05, 2.2262440576665e-05, 2.2262440576665033e-05, 2.2262440576665023e-05, 2.2262440576665023e-05, 2.2262440576665006e-05, 2.2262440576665033e-05, 2.2262440576665023e-05, 2.226244057666502e-05, 2.2262440576665023e-05, 2.2262440576665023e-05]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 8.060199385658093e-14,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_out",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [-3.7601836083922535e-05, 0.00021918458514846861, 0.00045787563431076705, -9.644247620599344e-05, -0.00033272424479946494, -0.0001562422839924693, -0.00014004309196025133, -0.00012749774032272398, -5.550381320063025e-05, -1.8545782722867443e-06, -1.2994095413887408e-05, 7.272279844983132e-07, 0.00011112485663034022, 0.0001969476288650185, 0.00015020911814644933, 7.398581510642543e-05, 8.554405212635174e-05, 6.185745587572455e-05, 4.0495684515917674e-05, 2.042478990915697e-05, -5.716108717024326e-06, -3.713619662448764e-05, -7.836808072170243e-05, -0.00011692214320646599, -0.00013240368571132421, -0.00010035831655841321, -9.393501386512071e-05, -0.0001071049555321224, -0.00011440362868597731, -0.00010385663335910067, -9.417074761586264e-05, -0.00029248913937348514, 0.00033893029196982113, 0.00017280886458541654, 0.00020798982541713813, 0.00019756100487880237, 2.8623670599932396e-05, 1.8191469028581164e-05, -7.583419969425835e-06, -2.993759449666126e-05, -4.293284054652879e-05, -4.7038009266781596e-05, -5.840286889412186e-05, -5.9660387915343166e-05, -2.870581706705071e-05, -2.60243611137712e-05, -3.663562497425389e-05, -2.611657296259457e-05, -3.006215379176229e-05, -0.0001554937840865323, -0.00038048360843279897, -0.0005008111253573888, -0.00041724139705368816, -0.0002778676931939417, 4.855858469424669e-06, 4.47263631485539e-05, 5.527056086972789e-05, 5.194104628568948e-05, 4.7153857369409796e-05]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 6.371068445201183e-12,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_dis",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.7168618056824193e-07, 2.90275130923048e-08, 2.4828467201279793e-08, 5.393475357323187e-08, 5.3020494633816305e-08, 3.9593723858709936e-08, 4.962899002915132e-08, 4.861280831685441e-08, 4.1326915515713726e-08, 3.728484796306739e-08, 3.2146440967475087e-08, 2.5039128412634884e-08, 1.962626564622227e-08, 1.8425728875996235e-08, 1.8425728875996235e-08, 1.8425728875999623e-08, 1.8425728875996235e-08, 1.8425728875996235e-08, 1.8425728875992847e-08, 1.8425728875992847e-08, 1.8425728876047057e-08, 1.8425728875992847e-08, 1.8425728875992847e-08, 1.842572887599793e-08, 1.8425728875999623e-08, 1.8425728875999623e-08, 1.8425728875999623e-08, 1.8425728875999623e-08]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 2.7168618056824193e-16,
                 "rel": 0.0
               }
             }
@@ -2146,6 +3506,138 @@
                 "abs": 1.2861434213074677e-22,
                 "rel": 0.0
               }
+            },
+            {
+              "variable": "dudt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 0.0,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dvdt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 0.0,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_out",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [-6.517035217257217e-05, -0.00012346894072834402, 0.00013282839790917933, 9.105776553042233e-05, -0.0001700316643109545, -0.00010191275941906497, -5.258033525024075e-06, 3.368137913639657e-05, -3.6083594750380144e-05, -0.00010674988880055025, 7.277614258782705e-06, 6.650228875817866e-05, 6.194326127268572e-05, 6.027166457957886e-05, -8.139669789185391e-07, -3.0426041095349813e-05, -5.171558220589002e-05, -4.3427557078402826e-05, -3.8085756363773526e-05, -2.912248417086734e-05, -6.944441466162683e-07, 3.060591554687864e-05, 4.529544096077631e-05, 4.001582421617822e-05, 2.2945809196119967e-05, 8.659880239992535e-06, 7.336777964120003e-07, -1.2135587736403524e-06, -3.923162224410392e-06, -1.4773980168825188e-05, -2.5897032160083857e-05, -3.359253968085697e-05, -4.275916215768927e-05, -5.1279581372938575e-05, -5.3377487336281194e-05, -5.7585028106010824e-05, -7.268839543849916e-05, -8.663301558921115e-05, -9.226788824002983e-05, -9.212345320597401e-05, -8.700611942133927e-05, -7.770243245613447e-05, -6.976768053623793e-05, -6.056072742748944e-05, -4.384924977205382e-05, -3.223486054971024e-05, -3.0032942954356836e-05, -3.345244112564669e-05, -4.278458800001358e-05, -5.890995089074611e-05, -7.65302465847935e-05, -8.068558235844667e-05, -6.168973777441759e-05, -4.432233981592447e-05, -3.0989627701511744e-05, -3.0113034880436783e-05, -3.601906064346412e-05, -5.606380000194003e-05, -0.00010199513053504713]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 1.7003166431095452e-13,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_dis",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 0.0,
+                "rel": 0.0
+              }
             }
           ]
         },
@@ -2328,6 +3820,138 @@
               },
               "tolerance": {
                 "abs": 4.0208136045448956e-16,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dudt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -3.2115599836060217e-06, -8.465526269183245e-07, -1.5557661356052865e-07, -1.657562113373758e-07, -1.3861300436857573e-07, -1.7418710160335697e-07, -1.4125020235149823e-07, -1.2384748239546895e-07, -2.2272514682335468e-07, -1.203131495685271e-07, -1.806032132953096e-07, -1.8284187187953633e-07, -1.7430258804667e-07, -2.1392780107590953e-07, -2.3144397330701673e-07, -1.6224896303087005e-07, 4.15822641816755e-07, -5.1886363266473455e-09, -9.479771550676425e-08, -2.033684388852814e-07, -1.9699505676571619e-07, -2.8075766418013447e-08, -4.667358995516971e-07, -4.3682070394273944e-07, 1.3804324249044925e-07, -1.42582647874897e-07, -5.4452356739254795e-09, -1.5063818778604977e-07, -3.837586736361049e-07, -2.609025669967019e-07, -3.0426744589867396e-07, -2.7876119731131874e-07, -1.878020185298211e-07, -7.065362974918519e-08, -9.609503302465537e-08, -2.8696526888525597e-07, 2.4959038687769133e-07, -6.50041563038819e-08, 2.6056111938288534e-07, 2.808503859992525e-07, 1.8353282561778871e-06, 1.8353282561778852e-06, 1.8353282561778848e-06, 1.8353282561778875e-06, 1.8353282561778842e-06, 1.8353282561778856e-06, 1.8353282561778842e-06, 1.8353282561778856e-06, 1.835328256177885e-06, 1.8353282561778852e-06, 1.835328256177886e-06, 1.8353282561778856e-06]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 3.2115599836060217e-15,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dvdt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -8.735325526131821e-09, 1.7125484101571187e-08, -6.335623630276e-09, -3.6337563668306883e-09, -1.4512705536177895e-08, -2.5105103888876962e-08, -2.227505948676385e-08, -2.8040625876530508e-08, 2.1871246812266576e-08, -1.0024999497664153e-09, -3.34119621207867e-08, 3.8066046248751156e-08, -2.942075891805873e-08, -7.124376937840769e-09, -1.913091892911432e-08, 2.023303805889811e-08, 1.1671491143608711e-07, 7.61536077054189e-08, 3.181628158973225e-08, -3.0080285319792985e-08, -5.840395764549769e-08, -1.4603968005995115e-08, 1.8538443398922026e-07, 1.7260688585602067e-07, 2.9222345820982773e-08, -2.945431542354676e-08, -1.1349457573081823e-09, 8.463150194117604e-08, 1.3740305863143617e-07, 5.577796251722067e-08, 1.81885082466117e-08, -1.6583798529826245e-08, -4.949820326474095e-08, -8.100296286367046e-08, -8.018655730610059e-08, 4.2769783459690206e-08, -8.111943611477178e-08, -9.327284072409738e-08, -1.389312635919602e-07, -1.048844947066943e-07, -2.6609577219644562e-08, -2.660957721964442e-08, -2.6609577219644298e-08, -2.6609577219644483e-08, -2.6609577219644516e-08, -2.6609577219644404e-08, -2.6609577219644394e-08, -2.6609577219644364e-08, -2.6609577219644417e-08, -2.6609577219644493e-08, -2.6609577219644364e-08, -2.6609577219644423e-08]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 1.8538443398922028e-16,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_out",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [-5.804789452668047e-06, 2.229341362181003e-06, -2.7162213882547803e-06, 2.7063344532507472e-05, 3.330526396894129e-06, -8.73932094691554e-06, 4.5715606233898143e-07, 1.949871883749337e-06, 2.1371778369979974e-05, 1.747664657335301e-05, 9.21022900031811e-06, 1.366695370053526e-05, 1.976509783179512e-05, 2.1602454950009053e-05, 3.732199048694263e-05, 9.438765109519979e-06, 1.3643457854728809e-05, 1.2452063876893641e-05, 1.1501962249289493e-05, 1.1714503045685936e-05, 1.5980411213938903e-05, 1.8387766482869083e-05, 1.4966676518609e-05, 1.2973870716531351e-05, -1.1979721198514863e-07, -1.0105263463390165e-05, 4.009418058422021e-06, 4.7187073960226475e-06, 4.464044923824814e-06, 4.170095347651643e-06, 3.688609909448907e-06, 2.7270952116595865e-06, 1.4319457503846255e-06, 4.860678405602017e-06, 6.446831063630486e-07, -3.142793755059608e-07, 1.3689251246669202e-05, 9.814209994358207e-06, 4.812634766828189e-06, -7.1564172877506e-08, -3.353247006982433e-06, -7.99307344833789e-06, -0.00026550181008257287, -0.0007144918636741138, 0.000791831951080993, 4.410164751114165e-05, 0.00015459655004496407, 0.00011825682975909152, 0.00011269211745088812, 0.00011227235800467529, 0.00011224033100684889, 0.00011222042314704927, 0.00011193433240364832, 0.00011157012873403185, 0.00011052555524357534, 0.00010949909296539266, 0.00010920142937311867, 0.00010826036052786144, 0.00012037678032303183]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 1.1343938034126662e-12,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_dis",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.158371856134999e-09, 1.3599965626016582e-09, 2.500916173948291e-10, 2.66298761442127e-10, 2.23854788638432e-10, 2.8266725982792535e-10, 2.2967740588843654e-10, 2.0395661783003272e-10, 3.5945800359324994e-10, 1.9325163354908372e-10, 2.9500416587605516e-10, 2.999744896925449e-10, 2.8392195693741345e-10, 3.4379766861411033e-10, 3.730091559318361e-10, 2.626200023557625e-10, 6.936978123056077e-10, 1.2260020504625382e-10, 1.60609317783212e-10, 3.302006817150797e-10, 3.3002300443928085e-10, 5.0830665971975564e-11, 8.066329727279551e-10, 7.544025275393562e-10, 2.2663623567089914e-10, 2.33849245707829e-10, 8.934000785632077e-12, 2.7752291361906493e-10, 6.547049026284972e-10, 4.2852686413831227e-10, 4.89581574204947e-10, 4.4853309274143187e-10, 3.119456585825115e-10, 1.726434857280654e-10, 2.0102416683745645e-10, 4.660098846523061e-10, 4.215296140570521e-10, 1.8260656159917177e-10, 4.742837935743974e-10, 4.815273602217732e-10, 2.948182704150433e-09, 2.948182704150433e-09, 2.948182704150433e-09, 2.948182704150433e-09, 2.948182704150433e-09, 2.948182704150433e-09, 2.948182704150433e-09, 2.948182704150433e-09, 2.948182704150433e-09, 2.948182704150433e-09, 2.948182704150433e-09, 2.948182704150433e-09]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 5.158371856135e-18,
                 "rel": 0.0
               }
             }
@@ -2514,6 +4138,138 @@
                 "abs": 4.6722319016020466e-15,
                 "rel": 0.0
               }
+            },
+            {
+              "variable": "dudt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -8.44788595981656e-05, -6.099844568587745e-06, -5.5726936109518265e-06, -5.712724394345708e-05, -6.087475222565708e-06, -1.0784817421362252e-05, -3.483459871275883e-06, -7.46220860027108e-07, -5.1240611235035334e-05, -3.751247015089185e-05, -3.463711801629569e-05, -3.6831808754273926e-05, -3.779943043951767e-05, 1.35323664530213e-05, 6.029748200058934e-05, 8.016138454997247e-05, 6.592984235661762e-05, 2.163334849591979e-05, 1.1309532111421858e-05, 1.0833742265384722e-05, 1.3290382414260456e-05, 1.2816642869400418e-05, 1.8108542898276244e-05, 1.810854289827627e-05, 1.810854289827626e-05, 1.810854289827626e-05, 1.8108542898276265e-05, 1.8108542898276248e-05, 1.8108542898276258e-05, 1.810854289827626e-05, 1.8108542898276258e-05, 1.8108542898276268e-05, 1.810854289827625e-05, 1.8108542898276258e-05, 1.810854289827626e-05, 1.8108542898276258e-05]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 8.44788595981656e-14,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dvdt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.300658904262929e-05, -2.572834965269672e-06, -1.2237357217588925e-06, -1.020204652913394e-05, -2.6292426722496007e-06, -4.1642589429667895e-06, -6.4680933779462095e-06, -5.724423271375912e-06, -1.733723291982563e-05, -1.4206711054981724e-05, -1.0786249402088379e-05, -1.363782624409148e-05, -9.839063692811813e-06, -3.2891008129547336e-06, -2.6512423759906867e-05, -6.157889018356114e-05, -1.9270073805692105e-05, -1.3457825415673792e-05, -4.813160618579968e-06, -3.3012624848254966e-06, -4.8156422485570614e-06, 6.460474559442921e-08, 2.6932877214597638e-05, 2.693287721459771e-05, 2.693287721459767e-05, 2.693287721459765e-05, 2.693287721459766e-05, 2.6932877214597662e-05, 2.6932877214597662e-05, 2.6932877214597662e-05, 2.6932877214597672e-05, 2.693287721459767e-05, 2.693287721459766e-05, 2.693287721459767e-05, 2.6932877214597665e-05, 2.6932877214597662e-05]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 6.157889018356114e-14,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_out",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [-9.151055564871058e-05, -2.7665482775773853e-05, 0.00023699208395555615, 4.4787448132410645e-06, -0.0001916922046802938, -9.808084723772481e-05, -4.381845792522654e-05, -0.00012732829782180488, -0.00027030459023080766, -0.00010932634177152067, 0.00016679232066962868, -4.127796273678541e-05, -1.3293535630509723e-05, 2.292211320309434e-05, 4.359757440397516e-05, 4.510836515692063e-05, 4.827952943742275e-05, 4.416090087033808e-05, 3.490009839879349e-05, 2.308254079252947e-05, 2.2494363292935304e-05, 1.891689680633135e-05, 3.2930870474956464e-06, -4.602249093690881e-05, 0.00016117619631436054, 0.00013682104201283657, 9.01599057851228e-05, 0.0002267309431405985, 0.00016363445628894352, 0.00015603465089617956, 4.54358727006699e-05, 4.726272907248148e-05, 6.767430826904431e-05, 8.773607409444481e-05, 8.997777512625571e-05, 0.00019505109088790063, 0.00027354646131795427, 0.0003099765365521649, 0.00025501922578540556, 0.00045605558567464184, 0.00020859345957934233, 8.874450891125717e-05, 3.485367291447922e-05, 2.558862211201881e-05, 2.492499985069897e-05, -4.1186972368836784e-05, -3.8153730759971264e-05, 1.3595816128169654e-05, -7.124010947269561e-07, -1.069553269889299e-05, -1.6025750245790867e-05, -1.246089095170599e-05, -6.54882773393836e-05, -0.00022140465498769724, -0.00020216888729607425, -0.00015779442735124304, -0.00013658542474046125, -0.00012762787572281322, -0.00010867479550213716]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 1.3181787166889199e-11,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_dis",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8.763649757852134e-08, 6.787712316150794e-09, 5.849805940539611e-09, 5.949906715653182e-08, 6.798752609098223e-09, 1.1853308054543283e-08, 7.532320462884726e-09, 5.918891719554743e-09, 5.54625935933329e-08, 4.112726724494185e-08, 3.719543772141257e-08, 4.0269148676212404e-08, 4.004705554672139e-08, 1.4278640521412766e-08, 6.75350494860243e-08, 1.0364026578385446e-07, 7.042588415792726e-08, 2.612224092758816e-08, 1.2602064534199503e-08, 1.1612061920030718e-08, 1.44935316065196e-08, 1.3141031752551721e-08, 3.327557292144741e-08, 3.327557292144741e-08, 3.3275572921450796e-08, 3.327557292145069e-08, 3.3275572921450796e-08, 3.3275572921450796e-08, 3.3275572921450796e-08, 3.327557292144741e-08, 3.327557292144741e-08, 3.327557292144741e-08, 3.327557292144741e-08, 3.327557292144741e-08, 3.327557292144741e-08, 3.327557292144741e-08]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 1.0364026578385446e-16,
+                "rel": 0.0
+              }
             }
           ]
         },
@@ -2698,6 +4454,138 @@
                 "abs": 8.450732208874826e-16,
                 "rel": 0.0
               }
+            },
+            {
+              "variable": "dudt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -4.189249821356148e-05, 2.0649500504372477e-06, -9.98757683570375e-07, -2.8643780407449296e-05, 7.601964647766445e-06, -6.870310303938379e-06, 5.258759993931286e-06, -1.7324344540991652e-05, -1.976786913883508e-05, 1.7175621947207505e-05, 8.789421834876793e-06, 7.468337983672598e-06, 9.633588568169412e-06, 1.231805113517542e-05, 1.9041079548334323e-05, 2.6112467786948365e-06, 3.938807635994368e-06, 4.109770848408922e-06, 4.109770848408923e-06, 4.109770848408923e-06, 4.109770848408925e-06, 4.109770848408923e-06, 4.109770848408923e-06, 4.109770848408925e-06, 4.109770848408921e-06, 4.109770848408924e-06, 4.109770848408926e-06, 4.109770848408922e-06, 4.109770848408923e-06, 4.109770848408923e-06, 4.109770848408924e-06]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 4.189249821356149e-14,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dvdt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0419388424016968e-05, -1.7438028107828841e-06, -1.2992021432073872e-06, -9.212978393799803e-06, 1.2765490483540437e-06, -3.27844370695677e-06, 1.46008712730717e-06, -7.279620761267639e-06, -7.0358018134976346e-06, -6.252023799834792e-06, -1.4697650693666551e-05, -1.0447328077413757e-05, -5.981621109384204e-06, -3.4105102792483273e-07, 1.4707172278965638e-05, 1.6975062743816648e-07, 1.1448027245394206e-06, 6.60119239231734e-06, 6.601192392317326e-06, 6.60119239231734e-06, 6.601192392317342e-06, 6.601192392317333e-06, 6.6011923923173374e-06, 6.601192392317337e-06, 6.601192392317334e-06, 6.601192392317338e-06, 6.601192392317339e-06, 6.6011923923173315e-06, 6.60119239231734e-06, 6.601192392317335e-06, 6.601192392317336e-06]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 1.4707172278965638e-14,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_out",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.00014266608923207968, 9.413141378900036e-05, -7.959684444358572e-05, -3.235755139030516e-05, -5.73956967855338e-05, 4.779897608386818e-06, 0.0001289786014240235, 0.00012001499999314547, 1.744388100632932e-05, -4.6177949116099626e-05, 0.00024378515081480145, 0.00012904760660603642, 1.6954889360931702e-05, -2.8632786779780872e-05, -9.427570330444723e-05, -0.00012474421237129718, -0.00013410949031822383, -0.0001478300546295941, -0.00014957491657696664, -0.000132567118271254, -0.00010702294821385294, -6.51863738312386e-05, -3.9607031794730574e-05, -1.7981185010285117e-05, 7.716415240111019e-08, 1.6546438928344287e-05, 4.21479380747769e-05, 5.1417671784292907e-05, 2.5926867837712716e-05, 6.722942572530056e-05, 4.302230153091188e-05, 6.731650623419035e-05, 4.495173598268791e-05, 5.775702946403945e-05, 2.947278266788785e-05, 2.5905950867311054e-05, 6.411955739457796e-05, 4.0565306825912986e-05, 4.127086469835289e-05, 0.00011318227613898944, 7.321489975474943e-05, 5.203294220940501e-05, 5.5716596909675225e-05, 8.773441351964777e-06, -1.0129147889416981e-06, 2.5220467649983003e-06, -9.296748569565337e-06, -3.709748128527695e-06, -9.119723881998508e-06, -1.3297442381450441e-05, -1.399097481537049e-05, -4.159082645534052e-05, 9.500978533329053e-05, 0.00016336098642572407, 6.20254862142736e-05, 2.1274006469458836e-05, 1.1209816147208115e-05, 3.636681650261877e-06, -8.364865189597049e-06]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 2.3842085694326782e-12,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_dis",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.618168195399426e-08, 2.2652959971432383e-09, 1.3734940468022633e-09, 2.521888530776094e-08, 6.4607523490950946e-09, 6.380329570361239e-09, 4.57433421072252e-09, 1.5750107491683445e-08, 1.7586479902494362e-08, 1.5319705078158585e-08, 1.4353447641512714e-08, 1.0763637624998596e-08, 9.504195068975319e-09, 1.0328260921206936e-08, 2.0165404270246396e-08, 2.1932212491213162e-09, 3.4379019386344706e-09, 6.517398395533118e-09, 6.517398395533542e-09, 6.517398395533118e-09, 6.517398395533542e-09, 6.517398395533542e-09, 6.517398395533542e-09, 6.5173983955301535e-09, 6.5173983955301535e-09, 6.517398395543706e-09, 6.5173983955301535e-09, 6.517398395533542e-09, 6.517398395533542e-09, 6.517398395533118e-09, 6.517398395533542e-09]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 3.6181681953994265e-17,
+                "rel": 0.0
+              }
             }
           ]
         },
@@ -2880,6 +4768,138 @@
               },
               "tolerance": {
                 "abs": 7.151118138048374e-23,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dudt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 0.0,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dvdt",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 0.0,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_out",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [-1.1509599971759599e-05, -4.594365964294411e-05, -3.3724896638887e-05, 8.406180131714791e-05, -2.5077160898945294e-05, -5.6893393775681034e-05, -9.55942778091412e-06, -2.240304835820539e-05, -2.3975013376401993e-05, -1.792140878029559e-06, -1.0830566665899256e-05, 6.408989988723052e-06, -1.0951657700957587e-05, -2.393843532094158e-05, -2.2317210083783652e-05, -2.3171221971214025e-05, -2.6273050014065213e-05, -2.1098621789924335e-05, -7.3066512309408e-06, -7.0926139314592285e-06, -3.0039191178181614e-05, -5.5112835970992744e-05, -6.37219054535569e-05, -5.681509718727244e-05, -3.691403980248711e-05, -1.384203095895116e-05, 1.272342616014216e-05, 3.216864934789788e-05, 4.8218254967203707e-05, 5.5802629510401636e-05, 4.263654410062882e-05, 3.868832573652677e-05, 2.5679497417673412e-05, 4.967784667189743e-06, -2.0924435370437288e-05, -4.0060487658357895e-05, -5.449646050240738e-05, -6.241870141395e-05, -7.066579564306553e-05, -7.760514563038962e-05, -7.472163997238272e-05, -6.108450179125065e-05, -4.681063000738061e-05, -3.612110958500148e-05, -2.5378411007404356e-05, -1.5819894540393825e-05, -1.9210685420676783e-05, -2.648666122495649e-05, -2.6578403774710988e-05, -2.26186930360489e-05, -2.8793036106833974e-05, -3.488161382723726e-05, -4.218945468786464e-05, -4.554112092503365e-05, -4.395567157117895e-05, -4.0307946619028754e-05, -3.8149937608590435e-05, -3.9257185562516884e-05, -0.00011638907744774452]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 1.1638907744774453e-13,
+                "rel": 0.0
+              }
+            },
+            {
+              "variable": "dTdt_dis",
+              "time": 0.0,
+              "reduce": "Linf_error",
+              "expected": 0.0,
+              "reference": {
+                "op": "faq",
+                "output_idx": [
+                  "k"
+                ],
+                "args": [],
+                "ranges": {
+                  "k": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    {
+                      "op": "const",
+                      "args": [],
+                      "value": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    },
+                    "k"
+                  ]
+                }
+              },
+              "tolerance": {
+                "abs": 0.0,
                 "rel": 0.0
               }
             }
