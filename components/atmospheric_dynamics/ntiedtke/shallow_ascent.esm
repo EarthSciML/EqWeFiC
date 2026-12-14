@@ -2,7 +2,7 @@
   "esm": "1.2.0",
   "metadata": {
     "name": "NTiedtkeShallowAscent",
-    "description": "The SHALLOW phase of `cutypen`, the convection trigger of WRF's New Tiedtke scheme (`phys/physics_mmm/cu_ntiedtke.F90:1221-1515`, WRF 4.8): a test parcel launched from the lowest layer with a surface-flux excess, lifted through the column, and classified as a shallow cloud (`ktype = 2`) if it rises into cloud and stops within 200 hPa of its base. It runs before the deep departure-level scan, which can override its verdict (the tape shows this: the ascent runs at 14 of the 16 dumped steps and classifies as shallow at only one).\n\nLAUNCH. When the surface virtual-temperature flux is upward the parcel leaves the lowest layer with velocity w = 1.2 (0.001 + 0.6 (phi/(rho T)) (hfx/cp + 0.608 T qfx))^(1/3), a Deardorff convective velocity, and with temperature and humidity excesses 1.5 hfx/(rho cp w) and 1.5 qfx/(rho w) over the lowest half level; its kinetic energy starts at w^2/2. Otherwise nothing is launched and every array is left as cuinin handed it.\n\nONE LEVEL OF THE ASCENT is two operations. First the parcel ENTRAINS from half level k+1 to k: its dry static energy s and humidity q obey the entraining-plume ODE dphi/dz = eta (phi_env - phi) with eta = 0.8/z + 2e-4 (Jakob and Siebesma 2003), integrated by one implicit-trapezoidal step -- the routine's `dh = (coef (dhen[k+1] + dhen[k]) + (1 - coef) dh[k+1])/(1 + coef)` is exactly that step with the rate frozen at the upper end, and it is taken here, through parcel_templates.esm's `entrain_step` (the per-level step this component shares with deep_departure_scan.esm), by the shared EarthSciDiscretizations plume stencil (grids/column_nonuniform_1d/stencils/entraining_plume_lev_interior, EarthSciDiscretizations PR #45) passed eta[k] at both ends. Then the parcel is PROJECTED onto saturation at the half-level pressure by cuadjtqn's condensation-only adjustment (`up_adjust_T`/`up_adjust_q` of moist_thermodynamics.esm), the condensed water accumulates (capped at 5e-3) and the latent heat of any change of ice fraction is added back into s. The kinetic energy obeys dK/dz = 2 (B - eta K) with B the buoyant acceleration averaged over the step, the same stencil again (environment 0, rate 2 eta, source 2 B), and the parcel stops at the first level where K goes negative.\n\nWHY THE SWEEP IS FORCED FROM THE TAPE (read this before changing it). The parcel's (s, q) is carried from level to level THROUGH the projection: the s and q leaving level k are each a function of BOTH the s and the q leaving level k+1, because the saturation adjustment mixes them. That is a cycle between two distinct variables, and esm-spec 4.3.1.1 admits a recurrence on one variable only; the Rust binding rejects the two-variable form with `observed_cycle` (probed 2026-11-11 on the be1fafe6d binary: a[k] = a[k-1] + b[k-1], b[k] = a[k-1] b[k-1]), and the recurrence RFC keeps the rejection deliberately. EarthSciAST #701 proposes the extension that would admit it: a recurrence GROUP of equations over one cell frame whose every cross-read is strictly earlier along one shared axis. None of the three ways out this repository uses for apparent cycles applies (CLAUDE.md): it does not unroll, because each step goes through a nonlinear projection; it is not a quadrature rule in disguise, because the projection sits between steps -- that is exactly why PR #45's lowering rule cannot be used whole and only its STEP is; and there is no conserved sum to carry, because the moist static energy cp T + L q is conserved by the adjustment only while L is constant, which fails in the mixed-phase range the parcel climbs through and is broken outright by the freezing term. So the component steps each level from the TAPED state of the level below (`dh_tr`, `q_tr`, `T_tr`, the sh_* tape at cutypen's shallow exit) rather than from its own output. Every operation of the step map -- entrainment, projection, condensate, freezing, buoyancy, kinetic energy, stall, cloud base, cloud top, verdict -- is transcribed and pinned; what is not yet expressed is feeding the step's output back as its next input. When the spec admits such a group (EarthSciAST #701), `dh_c`, `q_c` and `T_c` become reads of `dh_up`, `q_up` and `T_up` at k+1 and nothing else moves. The condensate and the kinetic energy ARE single-variable recurrences and are written as such (l_climb, ke_climb): neither feeds back into the projection.\n\nThe closed sweep was checked outside the format against the same tape: a float64 reimplementation that carries its own state from level to level reproduces sh_ptu, sh_pqu, sh_dh to 2e-15 and sh_kup, sh_zbuo to 1e-13 of their profile maxima over all 16 steps and both tile columns, with kcbot, kctop, ktype and wbase identical, so the forcing hides no drift.\n\nCLIMB AXIS. A recurrence sweeps upward in index (esm-spec 4.3.1.1), and the scheme indexes top-down, so the two sweeps live on `climb` (j = 1 the lowest layer, kernel level NLEV + 1 - j) and are read back in kernel order as l_up and ke_up. Everything else stays in the kernel's top-down ordering, as in the rest of this scheme's components.\n\nCLOUD BASE AND TOP. The base is looked for at the first level where the parcel holds condensate: the lifting condensation level is extrapolated from the half level below by one Newton step (`lcl_pressure`) and the base placed at whichever adjacent half level is nearer -- to the condensation pressure TRUNCATED to whole pascals, because cutypen stores it in an integer (FORTRAN_BUGS N114) -- the lower one marked by writing 1e-8 of condensate into it, a marker the cloud-top test then reads. The top is the stall level if the parcel stalls with condensate below it. A cloud deeper than 200 hPa is not shallow; the deep scan deals with it.\n\nThe OUTPUT arrays (`*_out`, `lab_out`, `kcbot`, `kctop`, `ktype`, `wbase`) reproduce what cutypen leaves in its locals at the end of the shallow phase, including the levels it never touches (left as cuinin handed them, or zero for the arrays cutypen zero-initialises), because that is what the tape records and what the deep phase then overwrites. The routine's copy into cutu/cuqu/culu/culab for jk >= kctop is not exposed: the deep phase that follows overwrites the same arrays.\n\nConstants: the seven cu_ntiedtke_init arguments from lib/wrf_constants.esm at binary64; the routine's inline literals (0.6 = float32(1.5*0.4), 0.001, 1.2, 1.5, 0.8, 2e-4, 5e-3, 1e-8) at their binary32 roundings in ntiedtke_parameters.esm (FORTRAN_BUGS N109).",
+    "description": "The SHALLOW phase of `cutypen`, the convection trigger of WRF's New Tiedtke scheme (`phys/physics_mmm/cu_ntiedtke.F90:1221-1515`, WRF 4.8): a test parcel launched from the lowest layer with a surface-flux excess, lifted through the column, and classified as a shallow cloud (`ktype = 2`) if it rises into cloud and stops within 200 hPa of its base. It runs before the deep departure-level scan, which can override its verdict (the tape shows this: the ascent runs at 14 of the 16 dumped steps and classifies as shallow at only one).\n\nLAUNCH. When the surface virtual-temperature flux is upward the parcel leaves the lowest layer with velocity w = 1.2 (0.001 + 0.6 (phi/(rho T)) (hfx/cp + 0.608 T qfx))^(1/3), a Deardorff convective velocity, and with temperature and humidity excesses 1.5 hfx/(rho cp w) and 1.5 qfx/(rho w) over the lowest half level; its kinetic energy starts at w^2/2. Otherwise nothing is launched and every array is left as cuinin handed it.\n\nONE LEVEL OF THE ASCENT is two operations. First the parcel ENTRAINS from half level k+1 to k: its dry static energy s and humidity q obey the entraining-plume ODE dphi/dz = eta (phi_env - phi) with eta = 0.8/z + 2e-4 (Jakob and Siebesma 2003), integrated by one implicit-trapezoidal step -- the routine's `dh = (coef (dhen[k+1] + dhen[k]) + (1 - coef) dh[k+1])/(1 + coef)` is exactly that step with the rate frozen at the upper end, and it is taken here, through parcel_templates.esm's `entrain_step` (the per-level step this component shares with deep_departure_scan.esm), by the shared EarthSciDiscretizations plume stencil (grids/column_nonuniform_1d/stencils/entraining_plume_lev_interior, EarthSciDiscretizations PR #45) passed eta[k] at both ends. Then the parcel is PROJECTED onto saturation at the half-level pressure by cuadjtqn's condensation-only adjustment (`up_adjust_T`/`up_adjust_q` of moist_thermodynamics.esm), the condensed water accumulates (capped at 5e-3) and the latent heat of any change of ice fraction is added back into s. The kinetic energy obeys dK/dz = 2 (B - eta K) with B the buoyant acceleration averaged over the step, the same stencil again (environment 0, rate 2 eta, source 2 B), and the parcel stops at the first level where K goes negative.\n\nTHE ASCENT IS A RECURRENCE GROUP (esm-spec 4.3.1.2, EarthSciAST #703). The parcel's (s, q) is carried from level to level THROUGH the projection: the s and q leaving a level are each a function of BOTH the s and the q leaving the level below, because the saturation adjustment mixes them. That is a cycle between two distinct variables, so it is not a single-variable recurrence (4.3.1.1), and none of the three ways out this repository uses for apparent cycles applies (CLAUDE.md): it does not unroll, because each step goes through a nonlinear projection; it is not a quadrature rule in disguise, because the projection sits between steps -- which is why PR #45's lowering rule cannot be used whole and only its STEP is; and there is no conserved sum to carry, because cp T + L q is conserved by the adjustment only while L is constant, which fails in the mixed-phase range and is broken outright by the freezing term. It is exactly the shape a recurrence GROUP admits: the eleven climb-ordered members `dhm_a`, `qm_a`, `Tm_a` (entrain), `Tu_a`, `qu_a`, `dqc_a` (project), `dlf_a`, `dhu_a` (refreeze, re-form) and `dh_a`, `q_a`, `T_a` (the state carried out of the step) read one another either at the same climb cell, acyclically, or strictly one step earlier, and the base case is the launch at j = 1. Until 2026-12-13 the step was forced from the TAPED state of the level below because the spec admitted no such group; the closed form reproduces the same tape to the same tolerances (all 135 assertions), so the forcing hid no drift. The lev-ordered `dh_c`, `q_c`, `T_c`, `dh_mix`, ... are views of the group in kernel order. The condensate and the kinetic energy are single-variable recurrences on the same axis (l_climb, ke_climb): neither feeds back into the projection.\n\nCLIMB AXIS. A recurrence sweeps upward in index (esm-spec 4.3.1.1), and the scheme indexes top-down, so the two sweeps live on `climb` (j = 1 the lowest layer, kernel level NLEV + 1 - j) and are read back in kernel order as l_up and ke_up. Everything else stays in the kernel's top-down ordering, as in the rest of this scheme's components.\n\nCLOUD BASE AND TOP. The base is looked for at the first level where the parcel holds condensate: the lifting condensation level is extrapolated from the half level below by one Newton step (`lcl_pressure`) and the base placed at whichever adjacent half level is nearer -- to the condensation pressure TRUNCATED to whole pascals, because cutypen stores it in an integer (FORTRAN_BUGS N114) -- the lower one marked by writing 1e-8 of condensate into it, a marker the cloud-top test then reads. The top is the stall level if the parcel stalls with condensate below it. A cloud deeper than 200 hPa is not shallow; the deep scan deals with it.\n\nThe OUTPUT arrays (`*_out`, `lab_out`, `kcbot`, `kctop`, `ktype`, `wbase`) reproduce what cutypen leaves in its locals at the end of the shallow phase, including the levels it never touches (left as cuinin handed them, or zero for the arrays cutypen zero-initialises), because that is what the tape records and what the deep phase then overwrites. The routine's copy into cutu/cuqu/culu/culab for jk >= kctop is not exposed: the deep phase that follows overwrites the same arrays.\n\nConstants: the seven cu_ntiedtke_init arguments from lib/wrf_constants.esm at binary64; the routine's inline literals (0.6 = float32(1.5*0.4), 0.001, 1.2, 1.5, 0.8, 2e-4, 5e-3, 1e-8) at their binary32 roundings in ntiedtke_parameters.esm (FORTRAN_BUGS N109).",
     "license": "MIT",
     "tags": [
       "wrf",
@@ -62,6 +62,12 @@
         },
         "par": {
           "ref": "./ntiedtke_parameters.esm"
+        },
+        "ci": {
+          "ref": "./column_initialization.esm",
+          "bindings": {
+            "NLEV": "NLEV"
+          }
         }
       },
       "variables": {
@@ -145,30 +151,6 @@
           ],
           "description": "The level labels cuinin hands cutypen (culab, 0/1/2). Kept where the ascent does not relabel."
         },
-        "T_tr": {
-          "type": "unknown",
-          "units": "K",
-          "shape": [
-            "lev"
-          ],
-          "description": "TEACHER TRAJECTORY: the parcel temperature cutypen carries out of each level, as taped (sh_ptu). Read only one level below the level being stepped, as the state the step starts from; see the component description for why the sweep is forced from the tape rather than closed on itself."
-        },
-        "q_tr": {
-          "type": "unknown",
-          "units": "kg/kg",
-          "shape": [
-            "lev"
-          ],
-          "description": "TEACHER TRAJECTORY: the parcel mixing ratio carried out of each level (sh_pqu); as T_tr."
-        },
-        "dh_tr": {
-          "type": "unknown",
-          "units": "J/kg",
-          "shape": [
-            "lev"
-          ],
-          "description": "TEACHER TRAJECTORY: the parcel dry static energy carried out of each level (sh_dh); as T_tr."
-        },
         "phi_h": {
           "type": "unknown",
           "units": "m^2/s^2",
@@ -225,6 +207,94 @@
           "units": "kg/kg",
           "description": "Moisture excess given to the parcel at launch, max(1.5 qfx/(rho w_launch), 0)."
         },
+        "dhm_a": {
+          "type": "unknown",
+          "units": "J/kg",
+          "shape": [
+            "climb"
+          ],
+          "description": "Parcel dry static energy after entraining over climb step j (kernel level NLEV + 1 - j) from the level below: the shared plume step from the parcel's OWN state carried out of step j - 1 (`dh_a[j-1]`). 0 at j = 1, where nothing is entrained."
+        },
+        "qm_a": {
+          "type": "unknown",
+          "units": "kg/kg",
+          "shape": [
+            "climb"
+          ],
+          "description": "Parcel mixing ratio after entraining over climb step j, from `q_a[j-1]` (cutypen's zqold)."
+        },
+        "Tm_a": {
+          "type": "unknown",
+          "units": "K",
+          "shape": [
+            "climb"
+          ],
+          "description": "Parcel temperature after entraining, (dhm_a - phi_h)/cp."
+        },
+        "Tu_a": {
+          "type": "unknown",
+          "units": "K",
+          "shape": [
+            "climb"
+          ],
+          "description": "Parcel temperature after condensing to saturation at the half-level pressure (cuadjtqn kcall = 1). At j = 1 the launch temperature is kept, unadjusted."
+        },
+        "qu_a": {
+          "type": "unknown",
+          "units": "kg/kg",
+          "shape": [
+            "climb"
+          ],
+          "description": "Parcel mixing ratio after condensing."
+        },
+        "dqc_a": {
+          "type": "unknown",
+          "units": "kg/kg",
+          "shape": [
+            "climb"
+          ],
+          "description": "Vapour condensed at climb step j."
+        },
+        "dlf_a": {
+          "type": "unknown",
+          "units": "kg/kg",
+          "shape": [
+            "climb"
+          ],
+          "description": "Condensate that changes phase over climb step j: the new condensate times the change of ice fraction between the parcel temperature carried out of step j - 1 and the adjusted one."
+        },
+        "dhu_a": {
+          "type": "unknown",
+          "units": "J/kg",
+          "shape": [
+            "climb"
+          ],
+          "description": "Parcel dry static energy re-formed from the adjusted temperature plus the freezing heat."
+        },
+        "dh_a": {
+          "type": "unknown",
+          "units": "J/kg",
+          "shape": [
+            "climb"
+          ],
+          "description": "Parcel dry static energy CARRIED OUT of climb step j: the launch value s_env + cp dT_excess in the lowest layer, dhu_a above it."
+        },
+        "q_a": {
+          "type": "unknown",
+          "units": "kg/kg",
+          "shape": [
+            "climb"
+          ],
+          "description": "Parcel mixing ratio carried out of climb step j: q_h + dq_excess in the lowest layer, qu_a above."
+        },
+        "T_a": {
+          "type": "unknown",
+          "units": "K",
+          "shape": [
+            "climb"
+          ],
+          "description": "Parcel temperature carried out of climb step j: from the launch dry static energy in the lowest layer, the ADJUSTED temperature above (cutypen keeps the freezing heat in dh only, not in ptu)."
+        },
         "eta": {
           "type": "unknown",
           "units": "1/m",
@@ -263,7 +333,7 @@
           "shape": [
             "lev"
           ],
-          "description": "Parcel dry static energy carried OUT of level k: at the lowest layer the launch value s_env + cp dT_excess, above it the teacher trajectory dh_tr."
+          "description": "Parcel dry static energy carried OUT of level k:. (the lev-ordered view of the climb-ordered recurrence group)."
         },
         "q_c": {
           "type": "unknown",
@@ -271,7 +341,7 @@
           "shape": [
             "lev"
           ],
-          "description": "Parcel mixing ratio carried out of level k: q_h + dq_excess at the lowest layer, the teacher trajectory above."
+          "description": "Parcel mixing ratio carried out of level k:. (the lev-ordered view of the climb-ordered recurrence group)."
         },
         "T_c": {
           "type": "unknown",
@@ -279,7 +349,7 @@
           "shape": [
             "lev"
           ],
-          "description": "Parcel temperature carried out of level k: (dh_c - phi_h)/cp at the lowest layer, the teacher trajectory above."
+          "description": "Parcel temperature carried out of level k:. (the lev-ordered view of the climb-ordered recurrence group)."
         },
         "dh_mix": {
           "type": "unknown",
@@ -287,7 +357,7 @@
           "shape": [
             "lev"
           ],
-          "description": "Parcel dry static energy after entraining from half level k+1 to k: one implicit-trapezoidal step of ds/dz = eta (s_env - s), the shared ESD plume stencil with the rate frozen at the upper end as the scheme writes it (eta[k] at both ends)."
+          "description": "Parcel dry static energy after entraining from half level k+1 to k: one implicit-trapezoidal step of ds/dz = eta (s_env - s), the shared ESD plume stencil with the rate frozen at the upper end as the scheme writes it (eta[k] at both ends). (the lev-ordered view of the climb-ordered recurrence group)."
         },
         "q_mix": {
           "type": "unknown",
@@ -295,7 +365,7 @@
           "shape": [
             "lev"
           ],
-          "description": "Parcel mixing ratio after entraining, the same step on dq/dz = eta (q_h - q). This is cutypen's zqold, the humidity before condensation."
+          "description": "Parcel mixing ratio after entraining, the same step on dq/dz = eta (q_h - q). This is cutypen's zqold, the humidity before condensation. (the lev-ordered view of the climb-ordered recurrence group)."
         },
         "T_mix": {
           "type": "unknown",
@@ -303,7 +373,7 @@
           "shape": [
             "lev"
           ],
-          "description": "Parcel temperature after entraining, (dh_mix - phi_h)/cp."
+          "description": "Parcel temperature after entraining, (dh_mix - phi_h)/cp. (the lev-ordered view of the climb-ordered recurrence group)."
         },
         "T_up": {
           "type": "unknown",
@@ -311,7 +381,7 @@
           "shape": [
             "lev"
           ],
-          "description": "Parcel temperature after condensing to saturation at the half-level pressure: cuadjtqn's kcall = 1 (condensation-only) adjustment, `up_adjust_T` of moist_thermodynamics.esm. This is what cutypen carries out of level k."
+          "description": "Parcel temperature after condensing to saturation at the half-level pressure: cuadjtqn's kcall = 1 (condensation-only) adjustment, `up_adjust_T` of moist_thermodynamics.esm. This is what cutypen carries out of level k. (the lev-ordered view of the climb-ordered recurrence group)."
         },
         "q_up": {
           "type": "unknown",
@@ -319,7 +389,7 @@
           "shape": [
             "lev"
           ],
-          "description": "Parcel mixing ratio after condensing, `up_adjust_q`."
+          "description": "Parcel mixing ratio after condensing, `up_adjust_q`. (the lev-ordered view of the climb-ordered recurrence group)."
         },
         "dq_cond": {
           "type": "unknown",
@@ -327,7 +397,7 @@
           "shape": [
             "lev"
           ],
-          "description": "Vapour condensed at level k, max(q_mix - q_up, 0)."
+          "description": "Vapour condensed at level k, max(q_mix - q_up, 0). (the lev-ordered view of the climb-ordered recurrence group)."
         },
         "dl_frz": {
           "type": "unknown",
@@ -335,7 +405,7 @@
           "shape": [
             "lev"
           ],
-          "description": "Condensate that changes phase between half levels k+1 and k: the newly condensed water times the change of the ICE fraction 1 - foealfa between the two levels' parcel temperatures (cutypen's zlglac). Its latent heat L_f is added to the parcel."
+          "description": "Condensate that changes phase between half levels k+1 and k: the newly condensed water times the change of the ICE fraction 1 - foealfa between the two levels' parcel temperatures (cutypen's zlglac). Its latent heat L_f is added to the parcel. (the lev-ordered view of the climb-ordered recurrence group)."
         },
         "dh_up": {
           "type": "unknown",
@@ -343,7 +413,7 @@
           "shape": [
             "lev"
           ],
-          "description": "Parcel dry static energy carried out of level k, re-formed from the adjusted temperature plus the freezing heat: phi_h + cp (T_up + (L_f/cp) dl_frz)."
+          "description": "Parcel dry static energy carried out of level k, re-formed from the adjusted temperature plus the freezing heat: phi_h + cp (T_up + (L_f/cp) dl_frz). (the lev-ordered view of the climb-ordered recurrence group)."
         },
         "l_climb": {
           "type": "unknown",
@@ -605,122 +675,59 @@
       "equations": [
         {
           "lhs": "T",
-          "rhs": {
-            "op": "input_sh_T",
-            "args": []
-          }
+          "rhs": "ci.T"
         },
         {
           "lhs": "q",
-          "rhs": {
-            "op": "input_sh_q",
-            "args": []
-          }
+          "rhs": "ci.q"
         },
         {
           "lhs": "p",
-          "rhs": {
-            "op": "input_sh_p",
-            "args": []
-          }
+          "rhs": "ci.p"
         },
         {
           "lhs": "phi",
-          "rhs": {
-            "op": "input_sh_phi",
-            "args": []
-          }
+          "rhs": "ci.geo"
         },
         {
           "lhs": "T_h",
-          "rhs": {
-            "op": "input_sh_T_h",
-            "args": []
-          }
+          "rhs": "ci.T_h"
         },
         {
           "lhs": "q_h",
-          "rhs": {
-            "op": "input_sh_q_h",
-            "args": []
-          }
+          "rhs": "ci.q_h"
         },
         {
           "lhs": "T0",
-          "rhs": {
-            "op": "input_sh_T0",
-            "args": []
-          }
+          "rhs": "ci.Tu"
         },
         {
           "lhs": "q0",
-          "rhs": {
-            "op": "input_sh_q0",
-            "args": []
-          }
+          "rhs": "ci.qu"
         },
         {
           "lhs": "l0",
-          "rhs": {
-            "op": "input_sh_l0",
-            "args": []
-          }
+          "rhs": "ci.lu"
         },
         {
           "lhs": "lab0",
-          "rhs": {
-            "op": "input_sh_lab0",
-            "args": []
-          }
-        },
-        {
-          "lhs": "T_tr",
-          "rhs": {
-            "op": "input_sh_T_tr",
-            "args": []
-          }
-        },
-        {
-          "lhs": "q_tr",
-          "rhs": {
-            "op": "input_sh_q_tr",
-            "args": []
-          }
-        },
-        {
-          "lhs": "dh_tr",
-          "rhs": {
-            "op": "input_sh_dh_tr",
-            "args": []
-          }
+          "rhs": "ci.lab"
         },
         {
           "lhs": "phi_h",
-          "rhs": {
-            "op": "input_sh_phi_h",
-            "args": []
-          }
+          "rhs": "ci.geoh"
         },
         {
           "lhs": "p_h",
-          "rhs": {
-            "op": "input_sh_p_h",
-            "args": []
-          }
+          "rhs": "ci.paph"
         },
         {
           "lhs": "hfx",
-          "rhs": {
-            "op": "input_sh_hfx",
-            "args": []
-          }
+          "rhs": "ci.hfx"
         },
         {
           "lhs": "qfx",
-          "rhs": {
-            "op": "input_sh_qfx",
-            "args": []
-          }
+          "rhs": "ci.qfx"
         },
         {
           "lhs": "rho_sfc",
@@ -980,6 +987,762 @@
           }
         },
         {
+          "lhs": "dhm_a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "climb"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "j",
+                    1
+                  ]
+                },
+                0.0,
+                {
+                  "op": "apply_expression_template",
+                  "args": [],
+                  "name": "entrain_step",
+                  "bindings": {
+                    "prev": {
+                      "op": "index",
+                      "args": [
+                        "dh_a",
+                        {
+                          "op": "-",
+                          "args": [
+                            "j",
+                            1
+                          ]
+                        }
+                      ]
+                    },
+                    "env_prev": {
+                      "op": "index",
+                      "args": [
+                        "s_env",
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "+",
+                              "args": [
+                                "NLEV",
+                                2
+                              ]
+                            },
+                            "j"
+                          ]
+                        }
+                      ]
+                    },
+                    "env": {
+                      "op": "index",
+                      "args": [
+                        "s_env",
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "+",
+                              "args": [
+                                "NLEV",
+                                1
+                              ]
+                            },
+                            "j"
+                          ]
+                        }
+                      ]
+                    },
+                    "eta": {
+                      "op": "index",
+                      "args": [
+                        "eta",
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "+",
+                              "args": [
+                                "NLEV",
+                                1
+                              ]
+                            },
+                            "j"
+                          ]
+                        }
+                      ]
+                    },
+                    "dz": {
+                      "op": "index",
+                      "args": [
+                        "dz",
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "+",
+                              "args": [
+                                "NLEV",
+                                1
+                              ]
+                            },
+                            "j"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "qm_a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "climb"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "j",
+                    1
+                  ]
+                },
+                0.0,
+                {
+                  "op": "apply_expression_template",
+                  "args": [],
+                  "name": "entrain_step",
+                  "bindings": {
+                    "prev": {
+                      "op": "index",
+                      "args": [
+                        "q_a",
+                        {
+                          "op": "-",
+                          "args": [
+                            "j",
+                            1
+                          ]
+                        }
+                      ]
+                    },
+                    "env_prev": {
+                      "op": "index",
+                      "args": [
+                        "q_h",
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "+",
+                              "args": [
+                                "NLEV",
+                                2
+                              ]
+                            },
+                            "j"
+                          ]
+                        }
+                      ]
+                    },
+                    "env": {
+                      "op": "index",
+                      "args": [
+                        "q_h",
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "+",
+                              "args": [
+                                "NLEV",
+                                1
+                              ]
+                            },
+                            "j"
+                          ]
+                        }
+                      ]
+                    },
+                    "eta": {
+                      "op": "index",
+                      "args": [
+                        "eta",
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "+",
+                              "args": [
+                                "NLEV",
+                                1
+                              ]
+                            },
+                            "j"
+                          ]
+                        }
+                      ]
+                    },
+                    "dz": {
+                      "op": "index",
+                      "args": [
+                        "dz",
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "+",
+                              "args": [
+                                "NLEV",
+                                1
+                              ]
+                            },
+                            "j"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "Tm_a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "climb"
+              }
+            },
+            "expr": {
+              "op": "apply_expression_template",
+              "args": [],
+              "name": "temperature_from_dse",
+              "bindings": {
+                "dse": {
+                  "op": "index",
+                  "args": [
+                    "dhm_a",
+                    "j"
+                  ]
+                },
+                "phi": {
+                  "op": "index",
+                  "args": [
+                    "phi_h",
+                    {
+                      "op": "-",
+                      "args": [
+                        {
+                          "op": "+",
+                          "args": [
+                            "NLEV",
+                            1
+                          ]
+                        },
+                        "j"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "Tu_a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "climb"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "j",
+                    1
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "Tm_a",
+                    "j"
+                  ]
+                },
+                {
+                  "op": "apply_expression_template",
+                  "args": [],
+                  "name": "up_adjust_T",
+                  "bindings": {
+                    "pp": {
+                      "op": "index",
+                      "args": [
+                        "p_h",
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "+",
+                              "args": [
+                                "NLEV",
+                                1
+                              ]
+                            },
+                            "j"
+                          ]
+                        }
+                      ]
+                    },
+                    "qq": {
+                      "op": "index",
+                      "args": [
+                        "qm_a",
+                        "j"
+                      ]
+                    },
+                    "tt": {
+                      "op": "index",
+                      "args": [
+                        "Tm_a",
+                        "j"
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "qu_a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "climb"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "j",
+                    1
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "qm_a",
+                    "j"
+                  ]
+                },
+                {
+                  "op": "apply_expression_template",
+                  "args": [],
+                  "name": "up_adjust_q",
+                  "bindings": {
+                    "pp": {
+                      "op": "index",
+                      "args": [
+                        "p_h",
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "+",
+                              "args": [
+                                "NLEV",
+                                1
+                              ]
+                            },
+                            "j"
+                          ]
+                        }
+                      ]
+                    },
+                    "qq": {
+                      "op": "index",
+                      "args": [
+                        "qm_a",
+                        "j"
+                      ]
+                    },
+                    "tt": {
+                      "op": "index",
+                      "args": [
+                        "Tm_a",
+                        "j"
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "dqc_a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "climb"
+              }
+            },
+            "expr": {
+              "op": "max",
+              "args": [
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "qm_a",
+                        "j"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "qu_a",
+                        "j"
+                      ]
+                    }
+                  ]
+                },
+                0.0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "dlf_a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "climb"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "j",
+                    1
+                  ]
+                },
+                0.0,
+                {
+                  "op": "apply_expression_template",
+                  "args": [],
+                  "name": "freezing_amount",
+                  "bindings": {
+                    "dq": {
+                      "op": "index",
+                      "args": [
+                        "dqc_a",
+                        "j"
+                      ]
+                    },
+                    "tt": {
+                      "op": "index",
+                      "args": [
+                        "Tu_a",
+                        "j"
+                      ]
+                    },
+                    "tt_below": {
+                      "op": "index",
+                      "args": [
+                        "T_a",
+                        {
+                          "op": "-",
+                          "args": [
+                            "j",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "dhu_a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "climb"
+              }
+            },
+            "expr": {
+              "op": "apply_expression_template",
+              "args": [],
+              "name": "parcel_dse",
+              "bindings": {
+                "dl": {
+                  "op": "index",
+                  "args": [
+                    "dlf_a",
+                    "j"
+                  ]
+                },
+                "phi": {
+                  "op": "index",
+                  "args": [
+                    "phi_h",
+                    {
+                      "op": "-",
+                      "args": [
+                        {
+                          "op": "+",
+                          "args": [
+                            "NLEV",
+                            1
+                          ]
+                        },
+                        "j"
+                      ]
+                    }
+                  ]
+                },
+                "tt": {
+                  "op": "index",
+                  "args": [
+                    "Tu_a",
+                    "j"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "dh_a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "climb"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "j",
+                    1
+                  ]
+                },
+                {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "s_env",
+                        "NLEV"
+                      ]
+                    },
+                    {
+                      "op": "*",
+                      "args": [
+                        "dT_excess",
+                        "wrf.cp"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "dhu_a",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "q_a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "climb"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "j",
+                    1
+                  ]
+                },
+                {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "q_h",
+                        "NLEV"
+                      ]
+                    },
+                    "dq_excess"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "qu_a",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "T_a",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "j"
+            ],
+            "ranges": {
+              "j": {
+                "from": "climb"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "j",
+                    1
+                  ]
+                },
+                {
+                  "op": "apply_expression_template",
+                  "args": [],
+                  "name": "temperature_from_dse",
+                  "bindings": {
+                    "dse": {
+                      "op": "index",
+                      "args": [
+                        "dh_a",
+                        "j"
+                      ]
+                    },
+                    "phi": {
+                      "op": "index",
+                      "args": [
+                        "phi_h",
+                        "NLEV"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "Tu_a",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
           "lhs": "eta",
           "rhs": {
             "op": "faq",
@@ -1145,48 +1908,29 @@
           "lhs": "dh_c",
           "rhs": {
             "op": "faq",
+            "args": [],
             "output_idx": [
               "k"
             ],
-            "args": [],
             "ranges": {
               "k": {
                 "from": "lev"
               }
             },
             "expr": {
-              "op": "ifelse",
+              "op": "index",
               "args": [
+                "dh_a",
                 {
-                  "op": "==",
-                  "args": [
-                    "k",
-                    "NLEV"
-                  ]
-                },
-                {
-                  "op": "+",
+                  "op": "-",
                   "args": [
                     {
-                      "op": "index",
+                      "op": "+",
                       "args": [
-                        "s_env",
-                        "k"
+                        "NLEV",
+                        1
                       ]
                     },
-                    {
-                      "op": "*",
-                      "args": [
-                        "dT_excess",
-                        "wrf.cp"
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "op": "index",
-                  "args": [
-                    "dh_tr",
                     "k"
                   ]
                 }
@@ -1198,42 +1942,29 @@
           "lhs": "q_c",
           "rhs": {
             "op": "faq",
+            "args": [],
             "output_idx": [
               "k"
             ],
-            "args": [],
             "ranges": {
               "k": {
                 "from": "lev"
               }
             },
             "expr": {
-              "op": "ifelse",
+              "op": "index",
               "args": [
+                "q_a",
                 {
-                  "op": "==",
-                  "args": [
-                    "k",
-                    "NLEV"
-                  ]
-                },
-                {
-                  "op": "+",
+                  "op": "-",
                   "args": [
                     {
-                      "op": "index",
+                      "op": "+",
                       "args": [
-                        "q_h",
-                        "k"
+                        "NLEV",
+                        1
                       ]
                     },
-                    "dq_excess"
-                  ]
-                },
-                {
-                  "op": "index",
-                  "args": [
-                    "q_tr",
                     "k"
                   ]
                 }
@@ -1245,50 +1976,29 @@
           "lhs": "T_c",
           "rhs": {
             "op": "faq",
+            "args": [],
             "output_idx": [
               "k"
             ],
-            "args": [],
             "ranges": {
               "k": {
                 "from": "lev"
               }
             },
             "expr": {
-              "op": "ifelse",
+              "op": "index",
               "args": [
+                "T_a",
                 {
-                  "op": "==",
+                  "op": "-",
                   "args": [
-                    "k",
-                    "NLEV"
-                  ]
-                },
-                {
-                  "op": "apply_expression_template",
-                  "args": [],
-                  "name": "temperature_from_dse",
-                  "bindings": {
-                    "dse": {
-                      "op": "index",
+                    {
+                      "op": "+",
                       "args": [
-                        "dh_c",
-                        "k"
+                        "NLEV",
+                        1
                       ]
                     },
-                    "phi": {
-                      "op": "index",
-                      "args": [
-                        "phi_h",
-                        "k"
-                      ]
-                    }
-                  }
-                },
-                {
-                  "op": "index",
-                  "args": [
-                    "T_tr",
                     "k"
                   ]
                 }
@@ -1300,68 +2010,33 @@
           "lhs": "dh_mix",
           "rhs": {
             "op": "faq",
+            "args": [],
             "output_idx": [
               "k"
             ],
-            "args": [],
             "ranges": {
               "k": {
                 "from": "lev"
               }
             },
             "expr": {
-              "op": "apply_expression_template",
-              "args": [],
-              "name": "entrain_step",
-              "bindings": {
-                "prev": {
-                  "op": "index",
+              "op": "index",
+              "args": [
+                "dhm_a",
+                {
+                  "op": "-",
                   "args": [
-                    "dh_c",
                     {
                       "op": "+",
                       "args": [
-                        "k",
+                        "NLEV",
                         1
                       ]
-                    }
-                  ]
-                },
-                "env_prev": {
-                  "op": "index",
-                  "args": [
-                    "s_env",
-                    {
-                      "op": "+",
-                      "args": [
-                        "k",
-                        1
-                      ]
-                    }
-                  ]
-                },
-                "env": {
-                  "op": "index",
-                  "args": [
-                    "s_env",
-                    "k"
-                  ]
-                },
-                "eta": {
-                  "op": "index",
-                  "args": [
-                    "eta",
-                    "k"
-                  ]
-                },
-                "dz": {
-                  "op": "index",
-                  "args": [
-                    "dz",
+                    },
                     "k"
                   ]
                 }
-              }
+              ]
             }
           }
         },
@@ -1369,68 +2044,33 @@
           "lhs": "q_mix",
           "rhs": {
             "op": "faq",
+            "args": [],
             "output_idx": [
               "k"
             ],
-            "args": [],
             "ranges": {
               "k": {
                 "from": "lev"
               }
             },
             "expr": {
-              "op": "apply_expression_template",
-              "args": [],
-              "name": "entrain_step",
-              "bindings": {
-                "prev": {
-                  "op": "index",
+              "op": "index",
+              "args": [
+                "qm_a",
+                {
+                  "op": "-",
                   "args": [
-                    "q_c",
                     {
                       "op": "+",
                       "args": [
-                        "k",
+                        "NLEV",
                         1
                       ]
-                    }
-                  ]
-                },
-                "env_prev": {
-                  "op": "index",
-                  "args": [
-                    "q_h",
-                    {
-                      "op": "+",
-                      "args": [
-                        "k",
-                        1
-                      ]
-                    }
-                  ]
-                },
-                "env": {
-                  "op": "index",
-                  "args": [
-                    "q_h",
-                    "k"
-                  ]
-                },
-                "eta": {
-                  "op": "index",
-                  "args": [
-                    "eta",
-                    "k"
-                  ]
-                },
-                "dz": {
-                  "op": "index",
-                  "args": [
-                    "dz",
+                    },
                     "k"
                   ]
                 }
-              }
+              ]
             }
           }
         },
@@ -1438,35 +2078,33 @@
           "lhs": "T_mix",
           "rhs": {
             "op": "faq",
+            "args": [],
             "output_idx": [
               "k"
             ],
-            "args": [],
             "ranges": {
               "k": {
                 "from": "lev"
               }
             },
             "expr": {
-              "op": "apply_expression_template",
-              "args": [],
-              "name": "temperature_from_dse",
-              "bindings": {
-                "dse": {
-                  "op": "index",
+              "op": "index",
+              "args": [
+                "Tm_a",
+                {
+                  "op": "-",
                   "args": [
-                    "dh_mix",
-                    "k"
-                  ]
-                },
-                "phi": {
-                  "op": "index",
-                  "args": [
-                    "phi_h",
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
                     "k"
                   ]
                 }
-              }
+              ]
             }
           }
         },
@@ -1474,42 +2112,33 @@
           "lhs": "T_up",
           "rhs": {
             "op": "faq",
+            "args": [],
             "output_idx": [
               "k"
             ],
-            "args": [],
             "ranges": {
               "k": {
                 "from": "lev"
               }
             },
             "expr": {
-              "op": "apply_expression_template",
-              "args": [],
-              "name": "up_adjust_T",
-              "bindings": {
-                "tt": {
-                  "op": "index",
+              "op": "index",
+              "args": [
+                "Tu_a",
+                {
+                  "op": "-",
                   "args": [
-                    "T_mix",
-                    "k"
-                  ]
-                },
-                "qq": {
-                  "op": "index",
-                  "args": [
-                    "q_mix",
-                    "k"
-                  ]
-                },
-                "pp": {
-                  "op": "index",
-                  "args": [
-                    "p_h",
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
                     "k"
                   ]
                 }
-              }
+              ]
             }
           }
         },
@@ -1517,42 +2146,33 @@
           "lhs": "q_up",
           "rhs": {
             "op": "faq",
+            "args": [],
             "output_idx": [
               "k"
             ],
-            "args": [],
             "ranges": {
               "k": {
                 "from": "lev"
               }
             },
             "expr": {
-              "op": "apply_expression_template",
-              "args": [],
-              "name": "up_adjust_q",
-              "bindings": {
-                "tt": {
-                  "op": "index",
+              "op": "index",
+              "args": [
+                "qu_a",
+                {
+                  "op": "-",
                   "args": [
-                    "T_mix",
-                    "k"
-                  ]
-                },
-                "qq": {
-                  "op": "index",
-                  "args": [
-                    "q_mix",
-                    "k"
-                  ]
-                },
-                "pp": {
-                  "op": "index",
-                  "args": [
-                    "p_h",
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
                     "k"
                   ]
                 }
-              }
+              ]
             }
           }
         },
@@ -1560,38 +2180,32 @@
           "lhs": "dq_cond",
           "rhs": {
             "op": "faq",
+            "args": [],
             "output_idx": [
               "k"
             ],
-            "args": [],
             "ranges": {
               "k": {
                 "from": "lev"
               }
             },
             "expr": {
-              "op": "max",
+              "op": "index",
               "args": [
+                "dqc_a",
                 {
                   "op": "-",
                   "args": [
                     {
-                      "op": "index",
+                      "op": "+",
                       "args": [
-                        "q_mix",
-                        "k"
+                        "NLEV",
+                        1
                       ]
                     },
-                    {
-                      "op": "index",
-                      "args": [
-                        "q_up",
-                        "k"
-                      ]
-                    }
+                    "k"
                   ]
-                },
-                0.0
+                }
               ]
             }
           }
@@ -1600,48 +2214,33 @@
           "lhs": "dl_frz",
           "rhs": {
             "op": "faq",
+            "args": [],
             "output_idx": [
               "k"
             ],
-            "args": [],
             "ranges": {
               "k": {
                 "from": "lev"
               }
             },
             "expr": {
-              "op": "apply_expression_template",
-              "args": [],
-              "name": "freezing_amount",
-              "bindings": {
-                "dq": {
-                  "op": "index",
+              "op": "index",
+              "args": [
+                "dlf_a",
+                {
+                  "op": "-",
                   "args": [
-                    "dq_cond",
-                    "k"
-                  ]
-                },
-                "tt": {
-                  "op": "index",
-                  "args": [
-                    "T_up",
-                    "k"
-                  ]
-                },
-                "tt_below": {
-                  "op": "index",
-                  "args": [
-                    "T_c",
                     {
                       "op": "+",
                       "args": [
-                        "k",
+                        "NLEV",
                         1
                       ]
-                    }
+                    },
+                    "k"
                   ]
                 }
-              }
+              ]
             }
           }
         },
@@ -1649,42 +2248,33 @@
           "lhs": "dh_up",
           "rhs": {
             "op": "faq",
+            "args": [],
             "output_idx": [
               "k"
             ],
-            "args": [],
             "ranges": {
               "k": {
                 "from": "lev"
               }
             },
             "expr": {
-              "op": "apply_expression_template",
-              "args": [],
-              "name": "parcel_dse",
-              "bindings": {
-                "phi": {
-                  "op": "index",
+              "op": "index",
+              "args": [
+                "dhu_a",
+                {
+                  "op": "-",
                   "args": [
-                    "phi_h",
-                    "k"
-                  ]
-                },
-                "tt": {
-                  "op": "index",
-                  "args": [
-                    "T_up",
-                    "k"
-                  ]
-                },
-                "dl": {
-                  "op": "index",
-                  "args": [
-                    "dl_frz",
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
                     "k"
                   ]
                 }
-              }
+              ]
             }
           }
         },
@@ -2138,25 +2728,35 @@
                 "from": "lev"
               }
             },
-            "filter": { "op": "and", "args": [{ "op": "and", "args": [{
-                  "op": ">",
+            "filter": {
+              "op": "and",
+              "args": [
+                {
+                  "op": "and",
                   "args": [
-                    "i",
-                    "k"
-                  ]
-                }, {
-                  "op": "<=",
-                  "args": [
-                    "i",
                     {
-                      "op": "-",
+                      "op": ">",
                       "args": [
-                        "NLEV",
-                        1
+                        "i",
+                        "k"
+                      ]
+                    },
+                    {
+                      "op": "<=",
+                      "args": [
+                        "i",
+                        {
+                          "op": "-",
+                          "args": [
+                            "NLEV",
+                            1
+                          ]
+                        }
                       ]
                     }
                   ]
-                }] }, {
+                },
+                {
                   "op": "<",
                   "args": [
                     {
@@ -2168,7 +2768,9 @@
                     },
                     0.0
                   ]
-                }] },
+                }
+              ]
+            },
             "expr": 1.0
           }
         },
@@ -2188,31 +2790,47 @@
             "expr": {
               "op": "ifelse",
               "args": [
-                { "op": "and", "args": [{ "op": "and", "args": [{ "op": "and", "args": [{
-                      "op": ">",
+                {
+                  "op": "and",
+                  "args": [
+                    {
+                      "op": "and",
                       "args": [
-                        "active",
-                        0.0
-                      ]
-                    }, {
-                      "op": ">=",
-                      "args": [
-                        "k",
-                        2
-                      ]
-                    }] }, {
-                      "op": "<=",
-                      "args": [
-                        "k",
                         {
-                          "op": "-",
+                          "op": "and",
                           "args": [
-                            "NLEV",
-                            1
+                            {
+                              "op": ">",
+                              "args": [
+                                "active",
+                                0.0
+                              ]
+                            },
+                            {
+                              "op": ">=",
+                              "args": [
+                                "k",
+                                2
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "op": "<=",
+                          "args": [
+                            "k",
+                            {
+                              "op": "-",
+                              "args": [
+                                "NLEV",
+                                1
+                              ]
+                            }
                           ]
                         }
                       ]
-                    }] }, {
+                    },
+                    {
                       "op": "==",
                       "args": [
                         {
@@ -2224,7 +2842,9 @@
                         },
                         0.0
                       ]
-                    }] },
+                    }
+                  ]
+                },
                 1.0,
                 0.0
               ]
@@ -2450,31 +3070,41 @@
             "expr": {
               "op": "ifelse",
               "args": [
-                { "op": "and", "args": [{ "op": "and", "args": [{
-                      "op": ">",
+                {
+                  "op": "and",
+                  "args": [
+                    {
+                      "op": "and",
                       "args": [
                         {
-                          "op": "index",
+                          "op": ">",
                           "args": [
-                            "reached",
-                            "k"
+                            {
+                              "op": "index",
+                              "args": [
+                                "reached",
+                                "k"
+                              ]
+                            },
+                            0.0
                           ]
                         },
-                        0.0
-                      ]
-                    }, {
-                      "op": ">",
-                      "args": [
                         {
-                          "op": "index",
+                          "op": ">",
                           "args": [
-                            "l_up",
-                            "k"
+                            {
+                              "op": "index",
+                              "args": [
+                                "l_up",
+                                "k"
+                              ]
+                            },
+                            0.0
                           ]
-                        },
-                        0.0
+                        }
                       ]
-                    }] }, {
+                    },
+                    {
                       "op": "or",
                       "args": [
                         {
@@ -2510,7 +3140,9 @@
                           ]
                         }
                       ]
-                    }] },
+                    }
+                  ]
+                },
                 1.0,
                 0.0
               ]
@@ -2533,113 +3165,25 @@
             "expr": {
               "op": "ifelse",
               "args": [
-                { "op": "and", "args": [{ "op": "and", "args": [{
-                      "op": ">",
+                {
+                  "op": "and",
+                  "args": [
+                    {
+                      "op": "and",
                       "args": [
                         {
-                          "op": "index",
+                          "op": ">",
                           "args": [
-                            "is_base",
-                            "k"
-                          ]
-                        },
-                        0.0
-                      ]
-                    }, {
-                      "op": ">",
-                      "args": [
-                        {
-                          "op": "apply_expression_template",
-                          "args": [],
-                          "name": "base_is_low",
-                          "bindings": {
-                            "p_lcl": {
-                              "op": "index",
-                              "args": [
-                                "p_lcl_int",
-                                "k"
-                              ]
-                            },
-                            "p_here": {
-                              "op": "index",
-                              "args": [
-                                "p_h",
-                                "k"
-                              ]
-                            },
-                            "p_below": {
-                              "op": "index",
-                              "args": [
-                                "p_h",
-                                {
-                                  "op": "+",
-                                  "args": [
-                                    "k",
-                                    1
-                                  ]
-                                }
-                              ]
-                            }
-                          }
-                        },
-                        0.0
-                      ]
-                    }] }, {
-                      "op": ">",
-                      "args": [
-                        {
-                          "op": "index",
-                          "args": [
-                            "ke_up",
                             {
-                              "op": "+",
+                              "op": "index",
                               "args": [
-                                "k",
-                                1
+                                "is_base",
+                                "k"
                               ]
-                            }
+                            },
+                            0.0
                           ]
                         },
-                        0.0
-                      ]
-                    }] },
-                1.0,
-                0.0
-              ]
-            }
-          }
-        },
-        {
-          "lhs": "base_high",
-          "rhs": {
-            "op": "faq",
-            "output_idx": [
-              "k"
-            ],
-            "args": [],
-            "ranges": {
-              "k": {
-                "from": "lev"
-              }
-            },
-            "expr": {
-              "op": "ifelse",
-              "args": [
-                { "op": "and", "args": [{ "op": "and", "args": [{
-                      "op": ">",
-                      "args": [
-                        {
-                          "op": "index",
-                          "args": [
-                            "is_base",
-                            "k"
-                          ]
-                        },
-                        0.0
-                      ]
-                    }, {
-                      "op": "not",
-                      "args": [
                         {
                           "op": ">",
                           "args": [
@@ -2681,7 +3225,117 @@
                           ]
                         }
                       ]
-                    }] }, {
+                    },
+                    {
+                      "op": ">",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "ke_up",
+                            {
+                              "op": "+",
+                              "args": [
+                                "k",
+                                1
+                              ]
+                            }
+                          ]
+                        },
+                        0.0
+                      ]
+                    }
+                  ]
+                },
+                1.0,
+                0.0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "base_high",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "and",
+                  "args": [
+                    {
+                      "op": "and",
+                      "args": [
+                        {
+                          "op": ">",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "is_base",
+                                "k"
+                              ]
+                            },
+                            0.0
+                          ]
+                        },
+                        {
+                          "op": "not",
+                          "args": [
+                            {
+                              "op": ">",
+                              "args": [
+                                {
+                                  "op": "apply_expression_template",
+                                  "args": [],
+                                  "name": "base_is_low",
+                                  "bindings": {
+                                    "p_lcl": {
+                                      "op": "index",
+                                      "args": [
+                                        "p_lcl_int",
+                                        "k"
+                                      ]
+                                    },
+                                    "p_here": {
+                                      "op": "index",
+                                      "args": [
+                                        "p_h",
+                                        "k"
+                                      ]
+                                    },
+                                    "p_below": {
+                                      "op": "index",
+                                      "args": [
+                                        "p_h",
+                                        {
+                                          "op": "+",
+                                          "args": [
+                                            "k",
+                                            1
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
+                                0.0
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
                       "op": ">",
                       "args": [
                         {
@@ -2693,7 +3347,9 @@
                         },
                         0.0
                       ]
-                    }] },
+                    }
+                  ]
+                },
                 1.0,
                 0.0
               ]
@@ -3875,49 +4531,69 @@
             "expr": {
               "op": "ifelse",
               "args": [
-                { "op": "or", "args": [{ "op": "or", "args": [{
-                      "op": ">",
+                {
+                  "op": "or",
+                  "args": [
+                    {
+                      "op": "or",
                       "args": [
                         {
-                          "op": "index",
+                          "op": ">",
                           "args": [
-                            "base_high",
-                            "k"
-                          ]
-                        },
-                        0.0
-                      ]
-                    }, {
-                      "op": ">",
-                      "args": [
-                        {
-                          "op": "index",
-                          "args": [
-                            "base_low",
-                            "k"
-                          ]
-                        },
-                        0.0
-                      ]
-                    }] }, { "op": "and", "args": [{ "op": "and", "args": [{
-                          "op": ">=",
-                          "args": [
-                            "k",
-                            2
-                          ]
-                        }, {
-                          "op": "<=",
-                          "args": [
-                            "k",
                             {
-                              "op": "-",
+                              "op": "index",
                               "args": [
-                                "NLEV",
-                                1
+                                "base_high",
+                                "k"
+                              ]
+                            },
+                            0.0
+                          ]
+                        },
+                        {
+                          "op": ">",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "base_low",
+                                "k"
+                              ]
+                            },
+                            0.0
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "and",
+                      "args": [
+                        {
+                          "op": "and",
+                          "args": [
+                            {
+                              "op": ">=",
+                              "args": [
+                                "k",
+                                2
+                              ]
+                            },
+                            {
+                              "op": "<=",
+                              "args": [
+                                "k",
+                                {
+                                  "op": "-",
+                                  "args": [
+                                    "NLEV",
+                                    1
+                                  ]
+                                }
                               ]
                             }
                           ]
-                        }] }, {
+                        },
+                        {
                           "op": ">",
                           "args": [
                             {
@@ -3935,7 +4611,11 @@
                             },
                             0.0
                           ]
-                        }] }] },
+                        }
+                      ]
+                    }
+                  ]
+                },
                 1.0,
                 0.0
               ]
@@ -4082,7 +4762,7 @@
       "tests": [
         {
           "id": "step918_col1_shallow_ascent",
-          "description": "cutypen's shallow test parcel, step 918, TILE COLUMN 1 of 2: the parcel is NOT LAUNCHED: the surface virtual-temperature flux is downward (buoy_flux >= 0), so no level is reached and every array is left as cuinin handed it. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: the environment the ascent saw (sh_*), cuinin's parcel (ci_*) and the TEACHER TRAJECTORY sh_ptu/sh_pqu/sh_dh, from which each level is stepped (see the component description). Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
+          "description": "cutypen's shallow test parcel, step 918, TILE COLUMN 1 of 2: the parcel is NOT LAUNCHED: the surface virtual-temperature flux is downward (buoy_flux >= 0), so no level is reached and every array is left as cuinin handed it. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: cu_ntiedtke_run's own arguments (the in_* tape of the s5 replay nt64s5/<step>.json, whose stage tapes are bit-identical to nt64's apart from uninitialised denormal locals), which the mounted column_initialization.esm turns into the half-level environment and the initial parcel. Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
           "parameter_overrides": {},
           "expression_template_imports": [
             {
@@ -4500,7 +5180,7 @@
         },
         {
           "id": "step60_col1_shallow_ascent",
-          "description": "cutypen's shallow test parcel, step 60, TILE COLUMN 1 of 2: a DRY ascent that stalls at the first level above the launch layer (kernel 58): the launch kinetic energy is spent within one step. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: the environment the ascent saw (sh_*), cuinin's parcel (ci_*) and the TEACHER TRAJECTORY sh_ptu/sh_pqu/sh_dh, from which each level is stepped (see the component description). Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
+          "description": "cutypen's shallow test parcel, step 60, TILE COLUMN 1 of 2: a DRY ascent that stalls at the first level above the launch layer (kernel 58): the launch kinetic energy is spent within one step. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: cu_ntiedtke_run's own arguments (the in_* tape of the s5 replay nt64s5/<step>.json, whose stage tapes are bit-identical to nt64's apart from uninitialised denormal locals), which the mounted column_initialization.esm turns into the half-level environment and the initial parcel. Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
           "parameter_overrides": {},
           "expression_template_imports": [
             {
@@ -4918,7 +5598,7 @@
         },
         {
           "id": "step230_col1_shallow_ascent",
-          "description": "cutypen's shallow test parcel, step 230, TILE COLUMN 1 of 2: a DRY ascent through 11 levels that stalls without condensing: no cloud base, ktype 0. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: the environment the ascent saw (sh_*), cuinin's parcel (ci_*) and the TEACHER TRAJECTORY sh_ptu/sh_pqu/sh_dh, from which each level is stepped (see the component description). Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
+          "description": "cutypen's shallow test parcel, step 230, TILE COLUMN 1 of 2: a DRY ascent through 11 levels that stalls without condensing: no cloud base, ktype 0. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: cu_ntiedtke_run's own arguments (the in_* tape of the s5 replay nt64s5/<step>.json, whose stage tapes are bit-identical to nt64's apart from uninitialised denormal locals), which the mounted column_initialization.esm turns into the half-level environment and the initial parcel. Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
           "parameter_overrides": {},
           "expression_template_imports": [
             {
@@ -5336,7 +6016,7 @@
         },
         {
           "id": "step601_col2_shallow_ascent",
-          "description": "cutypen's shallow test parcel, step 601, TILE COLUMN 2 of 2: a short DRY ascent (4 levels) in tile column 2, whose launch differs from column 1's at the same step. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: the environment the ascent saw (sh_*), cuinin's parcel (ci_*) and the TEACHER TRAJECTORY sh_ptu/sh_pqu/sh_dh, from which each level is stepped (see the component description). Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
+          "description": "cutypen's shallow test parcel, step 601, TILE COLUMN 2 of 2: a short DRY ascent (4 levels) in tile column 2, whose launch differs from column 1's at the same step. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: cu_ntiedtke_run's own arguments (the in_* tape of the s5 replay nt64s5/<step>.json, whose stage tapes are bit-identical to nt64's apart from uninitialised denormal locals), which the mounted column_initialization.esm turns into the half-level environment and the initial parcel. Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
           "parameter_overrides": {},
           "expression_template_imports": [
             {
@@ -5754,7 +6434,7 @@
         },
         {
           "id": "step2134_col1_shallow_ascent",
-          "description": "cutypen's shallow test parcel, step 2134, TILE COLUMN 1 of 2: a marginal DRY ascent: the stall level's kinetic energy is only -0.067 m^2/s^2, the closest call to continuing in the tape. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: the environment the ascent saw (sh_*), cuinin's parcel (ci_*) and the TEACHER TRAJECTORY sh_ptu/sh_pqu/sh_dh, from which each level is stepped (see the component description). Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
+          "description": "cutypen's shallow test parcel, step 2134, TILE COLUMN 1 of 2: a marginal DRY ascent: the stall level's kinetic energy is only -0.067 m^2/s^2, the closest call to continuing in the tape. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: cu_ntiedtke_run's own arguments (the in_* tape of the s5 replay nt64s5/<step>.json, whose stage tapes are bit-identical to nt64's apart from uninitialised denormal locals), which the mounted column_initialization.esm turns into the half-level environment and the initial parcel. Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
           "parameter_overrides": {},
           "expression_template_imports": [
             {
@@ -6172,7 +6852,7 @@
         },
         {
           "id": "step364_col1_shallow_ascent",
-          "description": "cutypen's shallow test parcel, step 364, TILE COLUMN 1 of 2: a SATURATED ascent through 36 levels that rises into cloud, hits the 5e-3 condensate CAP, and is rejected as TOO DEEP (base at kernel 46, top at 23, more than 200 hPa): ktype 0. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: the environment the ascent saw (sh_*), cuinin's parcel (ci_*) and the TEACHER TRAJECTORY sh_ptu/sh_pqu/sh_dh, from which each level is stepped (see the component description). Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
+          "description": "cutypen's shallow test parcel, step 364, TILE COLUMN 1 of 2: a SATURATED ascent through 36 levels that rises into cloud, hits the 5e-3 condensate CAP, and is rejected as TOO DEEP (base at kernel 46, top at 23, more than 200 hPa): ktype 0. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: cu_ntiedtke_run's own arguments (the in_* tape of the s5 replay nt64s5/<step>.json, whose stage tapes are bit-identical to nt64's apart from uninitialised denormal locals), which the mounted column_initialization.esm turns into the half-level environment and the initial parcel. Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
           "parameter_overrides": {},
           "expression_template_imports": [
             {
@@ -6590,7 +7270,7 @@
         },
         {
           "id": "step1801_col2_shallow_ascent",
-          "description": "cutypen's shallow test parcel, step 1801, TILE COLUMN 2 of 2: a saturated ascent through 29 levels in tile column 2, cloud base 47 and top 30, also rejected as too deep. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: the environment the ascent saw (sh_*), cuinin's parcel (ci_*) and the TEACHER TRAJECTORY sh_ptu/sh_pqu/sh_dh, from which each level is stepped (see the component description). Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
+          "description": "cutypen's shallow test parcel, step 1801, TILE COLUMN 2 of 2: a saturated ascent through 29 levels in tile column 2, cloud base 47 and top 30, also rejected as too deep. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: cu_ntiedtke_run's own arguments (the in_* tape of the s5 replay nt64s5/<step>.json, whose stage tapes are bit-identical to nt64's apart from uninitialised denormal locals), which the mounted column_initialization.esm turns into the half-level environment and the initial parcel. Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
           "parameter_overrides": {},
           "expression_template_imports": [
             {
@@ -7008,7 +7688,7 @@
         },
         {
           "id": "step1730_col1_shallow_ascent",
-          "description": "cutypen's shallow test parcel, step 1730, TILE COLUMN 1 of 2: the one SHALLOW cloud in the tape, tile column 1: base at kernel 48, top at 32, ktype 2 and cloud-base velocity 1.80 m/s (the deep scan overrides it afterwards: the step's final ktype is 1). Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: the environment the ascent saw (sh_*), cuinin's parcel (ci_*) and the TEACHER TRAJECTORY sh_ptu/sh_pqu/sh_dh, from which each level is stepped (see the component description). Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
+          "description": "cutypen's shallow test parcel, step 1730, TILE COLUMN 1 of 2: the one SHALLOW cloud in the tape, tile column 1: base at kernel 48, top at 32, ktype 2 and cloud-base velocity 1.80 m/s (the deep scan overrides it afterwards: the step's final ktype is 1). Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: cu_ntiedtke_run's own arguments (the in_* tape of the s5 replay nt64s5/<step>.json, whose stage tapes are bit-identical to nt64's apart from uninitialised denormal locals), which the mounted column_initialization.esm turns into the half-level environment and the initial parcel. Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
           "parameter_overrides": {},
           "expression_template_imports": [
             {
@@ -7426,7 +8106,7 @@
         },
         {
           "id": "step1730_col2_shallow_ascent",
-          "description": "cutypen's shallow test parcel, step 1730, TILE COLUMN 2 of 2: the same SHALLOW cloud in tile column 2, cloud-base velocity 1.85 m/s: the two columns share a base and a top but not a launch. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: the environment the ascent saw (sh_*), cuinin's parcel (ci_*) and the TEACHER TRAJECTORY sh_ptu/sh_pqu/sh_dh, from which each level is stepped (see the component description). Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
+          "description": "cutypen's shallow test parcel, step 1730, TILE COLUMN 2 of 2: the same SHALLOW cloud in tile column 2, cloud-base velocity 1.85 m/s: the two columns share a base and a top but not a launch. Reference: the real64 replay of the chem170 single-column run (em_scm_xy, Weisman-Klemp sounding, dx = 20 km, 59 levels, dt = 60 s, cu_physics = 16) through kernels/ntiedtke_driver of WRF fork branch earthsciml-instrumented-chem170, the sh_* tape spliced in at the end of cutypen's shallow phase (fork commit 177342a5); the seven cu_ntiedtke_init arguments at binary64, the scheme's literals at their binary32 roundings (FORTRAN_BUGS N109). Inputs: cu_ntiedtke_run's own arguments (the in_* tape of the s5 replay nt64s5/<step>.json, whose stage tapes are bit-identical to nt64's apart from uninitialised denormal locals), which the mounted column_initialization.esm turns into the half-level environment and the initial parcel. Algebraic observeds at t = 0 with no ODE state; the empty time_span is one static evaluation. Arrays are compared as Linf errors at 1e-9 of each profile's maximum (the project baseline for a double-precision kernel reference); labels, levels and the type are integers compared exactly.",
           "parameter_overrides": {},
           "expression_template_imports": [
             {
