@@ -1,0 +1,1500 @@
+{
+  "esm": "1.2.0",
+  "metadata": {
+    "name": "NTiedtkeWRFColumns",
+    "description": "The WRF side of New Tiedtke (cu_physics = 16): `cu_ntiedtke_pre_run` and `cu_ntiedtke_post_run` of `phys/module_cu_ntiedtke.F` (WRF 4.8), one column. It sits between the WRF model's columns, ordered BOTTOM-UP (index 1 at the surface), and the scheme, ordered TOP-DOWN (index 1 at the model top; ntiedtke.esm and the chain it mounts). Every field is reversed once on the way in and once on the way out.\n\nPRE-RUN. Heights above the ground are the cumulative layer thicknesses, z_i at the interfaces and the mean of the two at the layer centres. The pressure velocity is omega = -g rho (w_k + w_k+1)/2 from the interface vertical velocity. The land flag is |XLAND - 2| (1 over land, 0 over water). FORCING. The cumulus driver hands the scheme thften = (RTHFTEN + RTHRATEN + RTHBLTEN) pi and qvften = RQVFTEN + RQVBLTEN. RTHRATEN and the boundary layer's RTHBLTEN and RQVBLTEN are this step's. RTHFTEN and RQVFTEN are the advective tendencies the dynamics left at the end of the PREVIOUS step: WRF keeps the last Runge-Kutta stage's advection of theta_m and q_v, decouples it from the layer mass, and turns the theta_m tendency into a dry-theta one. The document HOLDS the host's coupled advective tendencies of theta_m and q_v in `adv_theta_held`/`adv_qv_held`, captured by a run-config map at the end of each step, which start at zero. At the model's first step cu_ntiedtke_pre_run zeroes the WHOLE forcing, the radiation's and the boundary layer's parts included (itimestep == 1), so both are multiplied by `forcing_on_in`, which the document holds at 0 for the first step and 1 after. This component then does what phy_prep does at the start of the next step: it uncouples them with that step's mass and map factor and makes the theta_m one a dry-theta tendency. The map evaluates the advection at the step's end state, where WRF uses the last Runge-Kutta stage's intermediate state; that difference is the price of capturing from outside the split.\n\nPOST-RUN. The scheme's rates come back in the model's order. They are already rates (ntiedtke.esm), so the post-run's (state after - state before)/dt is not repeated here.\n\nThe scheme's inputs and outputs reach it through coupling-target parameters (`*_in`); couplings/lib/eqweather_3d_ntiedtke_coupling.esm wires them.",
+    "license": "MIT",
+    "tags": [
+      "convection",
+      "new-tiedtke",
+      "wrf",
+      "cu_physics-16"
+    ]
+  },
+  "metaparameters": {
+    "NLEV": {
+      "type": "integer",
+      "default": 59,
+      "description": "Number of model layers in the scheme's top-down ordering (the kernel's klev); 59 is the chem170 single-column reference."
+    }
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": "NLEV"
+    },
+    "lev_nodes": {
+      "kind": "interval",
+      "size": {
+        "op": "+",
+        "args": [
+          "NLEV",
+          1
+        ]
+      }
+    }
+  },
+  "models": {
+    "NTiedtkeWRFColumns": {
+      "expression_template_imports": [],
+      "subsystems": {
+        "wrf": {
+          "ref": "../../../lib/wrf_constants.esm"
+        }
+      },
+      "variables": {
+        "t_in": {
+          "type": "parameter",
+          "units": "K",
+          "default": 280.0,
+          "description": "Coupling target: WRF t_phy.",
+          "shape": [
+            "lev"
+          ]
+        },
+        "qv_in": {
+          "type": "parameter",
+          "units": "kg/kg",
+          "default": 0.0,
+          "description": "Coupling target: WRF qv.",
+          "shape": [
+            "lev"
+          ]
+        },
+        "u_in": {
+          "type": "parameter",
+          "units": "m/s",
+          "default": 0.0,
+          "description": "Coupling target: WRF u_phy.",
+          "shape": [
+            "lev"
+          ]
+        },
+        "v_in": {
+          "type": "parameter",
+          "units": "m/s",
+          "default": 0.0,
+          "description": "Coupling target: WRF v_phy.",
+          "shape": [
+            "lev"
+          ]
+        },
+        "w_in": {
+          "type": "parameter",
+          "units": "m/s",
+          "default": 0.0,
+          "description": "Coupling target: WRF w at the interfaces.",
+          "shape": [
+            "lev_nodes"
+          ]
+        },
+        "rho_in": {
+          "type": "parameter",
+          "units": "kg/m^3",
+          "default": 1.0,
+          "description": "Coupling target: WRF rho.",
+          "shape": [
+            "lev"
+          ]
+        },
+        "dz8w_in": {
+          "type": "parameter",
+          "units": "m",
+          "default": 100.0,
+          "description": "Coupling target: WRF dz8w, layer thickness.",
+          "shape": [
+            "lev"
+          ]
+        },
+        "p_in": {
+          "type": "parameter",
+          "units": "Pa",
+          "default": 50000.0,
+          "description": "Coupling target: WRF pcps (p_hyd).",
+          "shape": [
+            "lev"
+          ]
+        },
+        "p8w_in": {
+          "type": "parameter",
+          "units": "Pa",
+          "default": 50000.0,
+          "description": "Coupling target: WRF p8w (p_hyd_w).",
+          "shape": [
+            "lev_nodes"
+          ]
+        },
+        "pi_in": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.8,
+          "description": "Coupling target: WRF pi_phy.",
+          "shape": [
+            "lev"
+          ]
+        },
+        "adv_theta_held": {
+          "type": "parameter",
+          "units": "Pa*K/s",
+          "default": 0.0,
+          "description": "Coupling target: the host's coupled advective tendency of theta_m (WRF t_tend from advect_scalar, before set_tend's msfty) as the PREVIOUS step left it; the document holds it (zero at the first step).",
+          "shape": [
+            "lev"
+          ]
+        },
+        "adv_qv_held": {
+          "type": "parameter",
+          "units": "Pa/s",
+          "default": 0.0,
+          "description": "Coupling target: the host's coupled advective tendency of q_v (WRF advect_tend, before msfty) as the previous step left it, held likewise.",
+          "shape": [
+            "lev"
+          ]
+        },
+        "msfty_in": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.0,
+          "description": "Coupling target: map factor msfty."
+        },
+        "mass_in": {
+          "type": "parameter",
+          "units": "Pa",
+          "default": 1.0,
+          "description": "Coupling target: the layer mass c1h mu_t + c2h of this step (WRFPhysicsInterface.mass).",
+          "shape": [
+            "lev"
+          ]
+        },
+        "forcing_on_in": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.0,
+          "description": "Coupling target: 1 from the model's second step on, 0 at its first, where cu_ntiedtke_pre_run zeroes the whole forcing (itimestep == 1)."
+        },
+        "rthraten_in": {
+          "type": "parameter",
+          "units": "K/s",
+          "default": 0.0,
+          "description": "Coupling target: RTHRATEN, uncoupled (WRFPhysicsInterface.rthraten_uncoupled).",
+          "shape": [
+            "lev"
+          ]
+        },
+        "rthblten_in": {
+          "type": "parameter",
+          "units": "K/s",
+          "default": 0.0,
+          "description": "Coupling target: RTHBLTEN, the boundary layer's uncoupled theta tendency of this step (YSU's, before the cumulus).",
+          "shape": [
+            "lev"
+          ]
+        },
+        "rqvblten_in": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.0,
+          "description": "Coupling target: RQVBLTEN, the boundary layer's water-vapour tendency of this step.",
+          "shape": [
+            "lev"
+          ]
+        },
+        "xland_in": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.0,
+          "description": "Coupling target: WRF XLAND (1 land, 2 water)."
+        },
+        "rthcuten_k_in": {
+          "type": "parameter",
+          "units": "K/s",
+          "default": 0.0,
+          "description": "Coupling target: the scheme's rthcuten in its own top-down order (NTiedtke.rthcuten).",
+          "shape": [
+            "lev"
+          ]
+        },
+        "rqvcuten_k_in": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.0,
+          "description": "Coupling target: the scheme's rqvcuten in its own top-down order (NTiedtke.rqvcuten).",
+          "shape": [
+            "lev"
+          ]
+        },
+        "rqccuten_k_in": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.0,
+          "description": "Coupling target: the scheme's rqccuten in its own top-down order (NTiedtke.rqccuten).",
+          "shape": [
+            "lev"
+          ]
+        },
+        "rqicuten_k_in": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.0,
+          "description": "Coupling target: the scheme's rqicuten in its own top-down order (NTiedtke.rqicuten).",
+          "shape": [
+            "lev"
+          ]
+        },
+        "rucuten_k_in": {
+          "type": "parameter",
+          "units": "m/s^2",
+          "default": 0.0,
+          "description": "Coupling target: the scheme's rucuten in its own top-down order (NTiedtke.rucuten).",
+          "shape": [
+            "lev"
+          ]
+        },
+        "rvcuten_k_in": {
+          "type": "parameter",
+          "units": "m/s^2",
+          "default": 0.0,
+          "description": "Coupling target: the scheme's rvcuten in its own top-down order (NTiedtke.rvcuten).",
+          "shape": [
+            "lev"
+          ]
+        },
+        "rqvften": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "RQVFTEN: the held water-vapour advection uncoupled with this step's mass, advect_tend msfty/(c1h mu_t + c2h) (phy_prep, module_big_step_utilities_em.F)."
+        },
+        "rthften": {
+          "type": "unknown",
+          "units": "K/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "RTHFTEN: the held theta_m advection uncoupled likewise and, as use_theta_m = 1 makes phy_prep do, turned into the dry-theta tendency th/theta_m (RTHFTEN - (R_v/R_d) th RQVFTEN), with th = t_phy/pi_phy and theta_m = th (1 + (R_v/R_d) q_v)."
+        },
+        "thften": {
+          "type": "unknown",
+          "units": "K/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "Temperature forcing the cumulus driver hands the scheme, (RTHFTEN + RTHRATEN + RTHBLTEN) pi (model order); zero at the model's first step."
+        },
+        "qvften": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "Moisture forcing, RQVFTEN + RQVBLTEN (model order); zero at the first step."
+        },
+        "zi": {
+          "type": "unknown",
+          "units": "m",
+          "shape": [
+            "lev_nodes"
+          ],
+          "description": "Interface height above the ground (model order): the sum of the layer thicknesses below."
+        },
+        "zl": {
+          "type": "unknown",
+          "units": "m",
+          "shape": [
+            "lev"
+          ],
+          "description": "Layer-centre height above the ground (model order)."
+        },
+        "omega": {
+          "type": "unknown",
+          "units": "Pa/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "Pressure velocity (model order)."
+        },
+        "pt": {
+          "type": "unknown",
+          "units": "K",
+          "shape": [
+            "lev"
+          ],
+          "description": "Temperature in the scheme's top-down order."
+        },
+        "pqv": {
+          "type": "unknown",
+          "units": "kg/kg",
+          "shape": [
+            "lev"
+          ],
+          "description": "Water-vapour mixing ratio in the scheme's top-down order."
+        },
+        "pu": {
+          "type": "unknown",
+          "units": "m/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "x-wind in the scheme's top-down order."
+        },
+        "pv": {
+          "type": "unknown",
+          "units": "m/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "y-wind in the scheme's top-down order."
+        },
+        "pomg": {
+          "type": "unknown",
+          "units": "Pa/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "Pressure velocity in the scheme's top-down order."
+        },
+        "poz": {
+          "type": "unknown",
+          "units": "m",
+          "shape": [
+            "lev"
+          ],
+          "description": "Layer-centre height in the scheme's top-down order."
+        },
+        "pap": {
+          "type": "unknown",
+          "units": "Pa",
+          "shape": [
+            "lev"
+          ],
+          "description": "Layer pressure in the scheme's top-down order."
+        },
+        "ptf": {
+          "type": "unknown",
+          "units": "K/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "Temperature forcing in the scheme's top-down order."
+        },
+        "pqvf": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "Moisture forcing in the scheme's top-down order."
+        },
+        "exner": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Exner function in the scheme's top-down order."
+        },
+        "paph": {
+          "type": "unknown",
+          "units": "Pa",
+          "shape": [
+            "lev_nodes"
+          ],
+          "description": "Interface pressure in the scheme's order."
+        },
+        "pzz": {
+          "type": "unknown",
+          "units": "m",
+          "shape": [
+            "lev_nodes"
+          ],
+          "description": "Interface height in the scheme's order."
+        },
+        "slimsk": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Land flag, 1 over land and 0 over water."
+        },
+        "rthcuten": {
+          "type": "unknown",
+          "units": "K/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "Potential-temperature tendency in the model's bottom-up order."
+        },
+        "rqvcuten": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "Water-vapour tendency in the model's bottom-up order."
+        },
+        "rqccuten": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "Cloud-water tendency in the model's bottom-up order."
+        },
+        "rqicuten": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ],
+          "description": "Cloud-ice tendency in the model's bottom-up order."
+        },
+        "rucuten": {
+          "type": "unknown",
+          "units": "m/s^2",
+          "shape": [
+            "lev"
+          ],
+          "description": "x-wind tendency in the model's bottom-up order."
+        },
+        "rvcuten": {
+          "type": "unknown",
+          "units": "m/s^2",
+          "shape": [
+            "lev"
+          ],
+          "description": "y-wind tendency in the model's bottom-up order."
+        }
+      },
+      "equations": [
+        {
+          "lhs": "rqvften",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "/",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "adv_qv_held",
+                        "k"
+                      ]
+                    },
+                    "msfty_in"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "mass_in",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "rthften",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "/",
+              "args": [
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "/",
+                      "args": [
+                        {
+                          "op": "*",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "adv_theta_held",
+                                "k"
+                              ]
+                            },
+                            "msfty_in"
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "mass_in",
+                            "k"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "*",
+                      "args": [
+                        {
+                          "op": "*",
+                          "args": [
+                            "wrf.rvovrd",
+                            {
+                              "op": "/",
+                              "args": [
+                                {
+                                  "op": "index",
+                                  "args": [
+                                    "t_in",
+                                    "k"
+                                  ]
+                                },
+                                {
+                                  "op": "index",
+                                  "args": [
+                                    "pi_in",
+                                    "k"
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "rqvften",
+                            "k"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "+",
+                  "args": [
+                    1.0,
+                    {
+                      "op": "*",
+                      "args": [
+                        "wrf.rvovrd",
+                        {
+                          "op": "index",
+                          "args": [
+                            "qv_in",
+                            "k"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "thften",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    "forcing_on_in",
+                    {
+                      "op": "+",
+                      "args": [
+                        {
+                          "op": "+",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "rthften",
+                                "k"
+                              ]
+                            },
+                            {
+                              "op": "index",
+                              "args": [
+                                "rthraten_in",
+                                "k"
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "rthblten_in",
+                            "k"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "pi_in",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "qvften",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "forcing_on_in",
+                {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "rqvften",
+                        "k"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "rqvblten_in",
+                        "k"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "zi",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "ranges": {
+              "m": {
+                "from": "lev_nodes"
+              }
+            },
+            "expr": {
+              "op": "faq",
+              "output_idx": [],
+              "reduce": "+",
+              "args": [],
+              "ranges": {
+                "j": {
+                  "from": "lev"
+                }
+              },
+              "expr": {
+                "op": "index",
+                "args": [
+                  "dz8w_in",
+                  "j"
+                ]
+              },
+              "filter": {
+                "op": "<",
+                "args": [
+                  "j",
+                  "m"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "lhs": "zl",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                0.5,
+                {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "zi",
+                        "k"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "zi",
+                        {
+                          "op": "+",
+                          "args": [
+                            "k",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "omega",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        -0.5,
+                        "wrf.g"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "rho_in",
+                        "k"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "w_in",
+                        "k"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "w_in",
+                        {
+                          "op": "+",
+                          "args": [
+                            "k",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "pt",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "t_in",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "pqv",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "qv_in",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "pu",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "u_in",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "pv",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v_in",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "pomg",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "omega",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "poz",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "zl",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "pap",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "p_in",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "ptf",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "thften",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "pqvf",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "qvften",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "exner",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "pi_in",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "paph",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "ranges": {
+              "m": {
+                "from": "lev_nodes"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "p8w_in",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        2
+                      ]
+                    },
+                    "m"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "pzz",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m"
+            ],
+            "ranges": {
+              "m": {
+                "from": "lev_nodes"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "zi",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        2
+                      ]
+                    },
+                    "m"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "slimsk",
+          "rhs": {
+            "op": "abs",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "xland_in",
+                  2.0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "rthcuten",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "rthcuten_k_in",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "rqvcuten",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "rqvcuten_k_in",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "rqccuten",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "rqccuten_k_in",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "rqicuten",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "rqicuten_k_in",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "rucuten",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "rucuten_k_in",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "rvcuten",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "rvcuten_k_in",
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "NLEV",
+                        1
+                      ]
+                    },
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "tests": []
+    }
+  }
+}

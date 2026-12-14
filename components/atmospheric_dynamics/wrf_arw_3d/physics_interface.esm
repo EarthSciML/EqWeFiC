@@ -2,7 +2,7 @@
   "esm": "2.4.0",
   "metadata": {
     "name": "WRFPhysicsInterface",
-    "description": "The interface between the WRF-ARW dynamics on the C-grid and the column physics (surface layer, boundary layer, and later land surface and radiation), as WRF runs it once per big step at RK stage 1 (first_rk_step_part1/part2, dyn_em). Before the column schemes, phy_prep (module_big_step_utilities_em.F) hands them the time-n state at the mass points; the thermodynamic and geometric part of that (dry theta, Exner function, temperature, pressure, density, heights, dz8w, p8w/t8w, the hydrostatic pressure) is WRFColumnGeometry (wrf_arw/column_geometry.esm), mounted in every column of the 3-D document with `lift_over`. Note what WRF hands the column drivers (first_rk_step_part1): P_PHY = p_hyd and P8W = p_hyd_w, the HYDROSTATIC pressures, beside T_PHY and PI_PHY from the non-hydrostatic p. What is genuinely 3-D stays here: the winds at the mass points,\n\n  u_phy = (u(i) + u(i+1))/2,  v_phy = (v(j) + v(j+1))/2,\n\nthe lowest-layer values the surface layer reads (u1, v1, t1, qv1, p1, dz1) and the surface pressure psfc = p_hyd_w(1) (module_surface_driver.F's PSFC = p8w(kts), where first_rk_step_part1 passes P8W = p_hyd_w). After the column schemes WRF turns their uncoupled mass-point rates into tendencies of the coupled prognostics: calculate_phy_tend (module_em.F) multiplies each by the layer mass c1h mut + c2h; update_phy_ten (module_physics_addtendc.F) adds the theta rate, and the radiation's coupled RTHRATEN (`rthraten`, held between radiation calls by the document), into t_tendf and averages the momentum rates onto the faces (add_a2c_u/v: (r(i-1) + r(i))/2, with phy_bc's zero-gradient halo, so an open edge face takes the one cell it touches, the ESD stencils wrf_avg_x/wrf_avg_y on open boundaries); conv_t_tendf_to_moist (use_theta_m = 1) turns the dry-theta tendency into one of theta_m = theta (1 + (R_v/R_d) q_v),\n\n  t_tendf = (1 + (R_v/R_d) q_v) (mass dth/dt + RTHRATEN) + (R_v/R_d) theta mass dq_v/dt,\n\nthe product rule at the time-n state; and rk_addtend_dry adds ru_tendf/msfuy, rv_tendf/msfvx and t_tendf/msfty to the dry tendencies (the host multiplies Theta's by msfty). The coupled moisture rates (WRF moist_tend) enter rk_update_scalar in every stage without a map factor. WRF evaluates all of this once per big step, so the 3-D document freezes it at RK stage 1 (an EarthSciIntegrator `frozen` operator), exactly as it does the Rayleigh damping and the diffusion.",
+    "description": "The interface between the WRF-ARW dynamics on the C-grid and the column physics (surface layer, boundary layer, gravity-wave drag, cumulus, land surface and radiation), as WRF runs it once per big step at RK stage 1 (first_rk_step_part1/part2, dyn_em). Before the column schemes, phy_prep (module_big_step_utilities_em.F) hands them the time-n state at the mass points; the thermodynamic and geometric part of that (dry theta, Exner function, temperature, pressure, density, heights, dz8w, p8w/t8w, the hydrostatic pressure) is WRFColumnGeometry (wrf_arw/column_geometry.esm), mounted in every column of the 3-D document with `lift_over`. Note what WRF hands the column drivers (first_rk_step_part1): P_PHY = p_hyd and P8W = p_hyd_w, the HYDROSTATIC pressures, beside T_PHY and PI_PHY from the non-hydrostatic p. What is genuinely 3-D stays here: the winds at the mass points,\n\n  u_phy = (u(i) + u(i+1))/2,  v_phy = (v(j) + v(j+1))/2,\n\nthe lowest-layer values the surface layer reads (u1, v1, t1, qv1, p1, dz1) and the surface pressure psfc = p_hyd_w(1) (module_surface_driver.F's PSFC = p8w(kts), where first_rk_step_part1 passes P8W = p_hyd_w). After the column schemes WRF turns their uncoupled mass-point rates into tendencies of the coupled prognostics: calculate_phy_tend (module_em.F) multiplies each by the layer mass c1h mut + c2h; update_phy_ten (module_physics_addtendc.F) adds the theta rate, and the radiation's coupled RTHRATEN (`rthraten`, held between radiation calls by the document), into t_tendf and averages the momentum rates onto the faces (add_a2c_u/v: (r(i-1) + r(i))/2, with phy_bc's zero-gradient halo, so an open edge face takes the one cell it touches, the ESD stencils wrf_avg_x/wrf_avg_y on open boundaries); conv_t_tendf_to_moist (use_theta_m = 1) turns the dry-theta tendency into one of theta_m = theta (1 + (R_v/R_d) q_v),\n\n  t_tendf = (1 + (R_v/R_d) q_v) (mass dth/dt + RTHRATEN) + (R_v/R_d) theta mass dq_v/dt,\n\nthe product rule at the time-n state; and rk_addtend_dry adds ru_tendf/msfuy, rv_tendf/msfvx and t_tendf/msfty to the dry tendencies (the host multiplies Theta's by msfty). The coupled moisture rates (WRF moist_tend) enter rk_update_scalar in every stage without a map factor. WRF evaluates all of this once per big step, so the 3-D document freezes it at RK stage 1 (an EarthSciIntegrator `frozen` operator), exactly as it does the Rayleigh damping and the diffusion.",
     "license": "MIT",
     "tags": [
       "wrf",
@@ -317,6 +317,72 @@
           "default": 0.0,
           "description": "The boundary-layer scheme's cloud-ice tendency on the mass points, uncoupled (WRF RQIBLTEN as the PBL driver leaves it; YSU.dqidt in each column)."
         },
+        "du_cu_dt": {
+          "type": "parameter",
+          "units": "m/s^2",
+          "shape": [
+            "x",
+            "y",
+            "lev"
+          ],
+          "default": 0.0,
+          "description": "The cumulus scheme's x-wind tendency on the mass points, uncoupled (WRF RUCUTEN as the cumulus driver leaves it; NTiedtkeWRFColumns.rucuten in each column for cu_physics = 16). update_phy_ten adds it beside the boundary layer's (module_physics_addtendc.F, CASE NTIEDTKESCHEME). 0 when no cumulus scheme is mounted."
+        },
+        "dv_cu_dt": {
+          "type": "parameter",
+          "units": "m/s^2",
+          "shape": [
+            "x",
+            "y",
+            "lev"
+          ],
+          "default": 0.0,
+          "description": "The cumulus scheme's y-wind tendency on the mass points, uncoupled (WRF RVCUTEN as the cumulus driver leaves it; NTiedtkeWRFColumns.rvcuten in each column for cu_physics = 16). update_phy_ten adds it beside the boundary layer's (module_physics_addtendc.F, CASE NTIEDTKESCHEME). 0 when no cumulus scheme is mounted."
+        },
+        "dth_cu_dt": {
+          "type": "parameter",
+          "units": "K/s",
+          "shape": [
+            "x",
+            "y",
+            "lev"
+          ],
+          "default": 0.0,
+          "description": "The cumulus scheme's potential-temperature tendency on the mass points, uncoupled (WRF RTHCUTEN as the cumulus driver leaves it; NTiedtkeWRFColumns.rthcuten in each column for cu_physics = 16). update_phy_ten adds it beside the boundary layer's (module_physics_addtendc.F, CASE NTIEDTKESCHEME). 0 when no cumulus scheme is mounted."
+        },
+        "dqv_cu_dt": {
+          "type": "parameter",
+          "units": "1/s",
+          "shape": [
+            "x",
+            "y",
+            "lev"
+          ],
+          "default": 0.0,
+          "description": "The cumulus scheme's water-vapour tendency on the mass points, uncoupled (WRF RQVCUTEN as the cumulus driver leaves it; NTiedtkeWRFColumns.rqvcuten in each column for cu_physics = 16). update_phy_ten adds it beside the boundary layer's (module_physics_addtendc.F, CASE NTIEDTKESCHEME). 0 when no cumulus scheme is mounted."
+        },
+        "dqc_cu_dt": {
+          "type": "parameter",
+          "units": "1/s",
+          "shape": [
+            "x",
+            "y",
+            "lev"
+          ],
+          "default": 0.0,
+          "description": "The cumulus scheme's cloud-water tendency on the mass points, uncoupled (WRF RQCCUTEN as the cumulus driver leaves it; NTiedtkeWRFColumns.rqccuten in each column for cu_physics = 16). update_phy_ten adds it beside the boundary layer's (module_physics_addtendc.F, CASE NTIEDTKESCHEME). 0 when no cumulus scheme is mounted."
+        },
+        "dqi_cu_dt": {
+          "type": "parameter",
+          "units": "1/s",
+          "shape": [
+            "x",
+            "y",
+            "lev"
+          ],
+          "default": 0.0,
+          "description": "The cumulus scheme's cloud-ice tendency on the mass points, uncoupled (WRF RQICUTEN as the cumulus driver leaves it; NTiedtkeWRFColumns.rqicuten in each column for cu_physics = 16). update_phy_ten adds it beside the boundary layer's (module_physics_addtendc.F, CASE NTIEDTKESCHEME). 0 when no cumulus scheme is mounted."
+        },
         "rthraten": {
           "type": "parameter",
           "units": "Pa*K/s",
@@ -468,7 +534,7 @@
             "y",
             "lev"
           ],
-          "description": "Coupled x-momentum boundary-layer tendency at the mass points, (c1h mut + c2h) du_dt (WRF RUBLTEN after calculate_phy_tend)."
+          "description": "Coupled x-momentum boundary-layer tendency at the mass points, (c1h mut + c2h) du_dt (WRF RUBLTEN after calculate_phy_tend). With a cumulus scheme mounted it also carries the cumulus momentum tendency (RUCUTEN/RVCUTEN), which update_phy_ten averages onto the faces the same way; the average is linear, so averaging the sum is the same."
         },
         "rvblten": {
           "type": "unknown",
@@ -478,7 +544,7 @@
             "y",
             "lev"
           ],
-          "description": "Coupled y-momentum boundary-layer tendency at the mass points, (c1h mut + c2h) dv_dt (WRF RVBLTEN after calculate_phy_tend)."
+          "description": "Coupled y-momentum boundary-layer tendency at the mass points, (c1h mut + c2h) dv_dt (WRF RVBLTEN after calculate_phy_tend). With a cumulus scheme mounted it also carries the cumulus momentum tendency (RUCUTEN/RVCUTEN), which update_phy_ten averages onto the faces the same way; the average is linear, so averaging the sum is the same."
         },
         "ru_tendf": {
           "type": "unknown",
@@ -928,8 +994,14 @@
               {
                 "op": "+",
                 "args": [
-                  "du_dt",
-                  "du_gwd_dt"
+                  {
+                    "op": "+",
+                    "args": [
+                      "du_dt",
+                      "du_gwd_dt"
+                    ]
+                  },
+                  "du_cu_dt"
                 ]
               }
             ]
@@ -944,8 +1016,14 @@
               {
                 "op": "+",
                 "args": [
-                  "dv_dt",
-                  "dv_gwd_dt"
+                  {
+                    "op": "+",
+                    "args": [
+                      "dv_dt",
+                      "dv_gwd_dt"
+                    ]
+                  },
+                  "dv_cu_dt"
                 ]
               }
             ]
@@ -997,7 +1075,13 @@
                         "op": "*",
                         "args": [
                           "mass",
-                          "dth_dt"
+                          {
+                            "op": "+",
+                            "args": [
+                              "dth_dt",
+                              "dth_cu_dt"
+                            ]
+                          }
                         ]
                       },
                       "rthraten"
@@ -1008,10 +1092,26 @@
               {
                 "op": "*",
                 "args": [
-                  "wrf.rvovrd",
-                  "th_phy",
-                  "mass",
-                  "dqv_dt"
+                  {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "*",
+                        "args": [
+                          "wrf.rvovrd",
+                          "th_phy"
+                        ]
+                      },
+                      "mass"
+                    ]
+                  },
+                  {
+                    "op": "+",
+                    "args": [
+                      "dqv_dt",
+                      "dqv_cu_dt"
+                    ]
+                  }
                 ]
               }
             ]
@@ -1117,7 +1217,13 @@
             "op": "*",
             "args": [
               "mass",
-              "dqv_dt"
+              {
+                "op": "+",
+                "args": [
+                  "dqv_dt",
+                  "dqv_cu_dt"
+                ]
+              }
             ]
           }
         },
@@ -1127,7 +1233,13 @@
             "op": "*",
             "args": [
               "mass",
-              "dqc_dt"
+              {
+                "op": "+",
+                "args": [
+                  "dqc_dt",
+                  "dqc_cu_dt"
+                ]
+              }
             ]
           }
         },
@@ -1137,7 +1249,13 @@
             "op": "*",
             "args": [
               "mass",
-              "dqi_dt"
+              {
+                "op": "+",
+                "args": [
+                  "dqi_dt",
+                  "dqi_cu_dt"
+                ]
+              }
             ]
           }
         }
