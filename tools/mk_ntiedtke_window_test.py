@@ -43,6 +43,9 @@ OUTS = [('rthcuten', 'RTHCUTEN'), ('rqvcuten', 'RQVCUTEN'), ('rqccuten', 'RQCCUT
         ('rucuten', 'RUCUTEN'), ('rvcuten', 'RVCUTEN')]
 
 
+NDEP_DESC = ("Departure levels New Tiedtke's cutypen scan tries, (NLEV - 2) - (NLEV/2 + 1) + 1 with Fortran integer division: 18 for the 40 eta "
+             "layers. Bound into the scheme with NLEV; the scheme's own default, 28, is for NLEV = 59.")
+
 def main():
     nc = netCDF4.Dataset(os.path.join(RUN, 'wrfout_d01_2012-06-25_00:00:00'))
     f = lambda n, t=0: np.asarray(nc[n][t], float)
@@ -157,13 +160,14 @@ def main():
                                      'RAINCV/RAINC, on real columns at the 36 km grid.')},
         'metaparameters': {'NX': {'type': 'integer', 'default': NX, 'description': 'Window columns along x.'},
                            'NY': {'type': 'integer', 'default': NY, 'description': 'Window rows along y.'},
-                           'NLEV': {'type': 'integer', 'default': nl, 'description': 'Eta layers.'}},
+                           'NLEV': {'type': 'integer', 'default': nl, 'description': 'Eta layers.'},
+                           'NDEP': {'type': 'integer', 'default': (nl - 2) - (nl // 2 + 1) + 1, 'description': NDEP_DESC}},
         'index_sets': {'x': {'kind': 'interval', 'size': 'NX'}, 'y': {'kind': 'interval', 'size': 'NY'},
                        'lev': {'kind': 'interval', 'size': 'NLEV'},
                        'lev_nodes': {'kind': 'interval', 'size': {'op': '+', 'args': ['NLEV', 1]}}},
         'models': {
             'WinIn': {'variables': win, 'equations': [], 'tests': tests},
-            'Cu': {'ref': '../components/atmospheric_dynamics/ntiedtke/ntiedtke.esm', 'bindings': {'NLEV': 'NLEV'},
+            'Cu': {'ref': '../components/atmospheric_dynamics/ntiedtke/ntiedtke.esm', 'bindings': {'NLEV': 'NLEV', 'NDEP': 'NDEP'},
                    'lift_over': ['x', 'y'], 'expression_template_imports': [{'ref': 'tests/ntiedtke_couple_inputs.esm'}]},
             'CuCol': {'ref': '../components/atmospheric_dynamics/ntiedtke/ntiedtke_wrf_columns.esm', 'bindings': {'NLEV': 'NLEV'},
                       'lift_over': ['x', 'y']},
