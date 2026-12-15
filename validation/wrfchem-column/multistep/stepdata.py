@@ -10,6 +10,13 @@ wrf_state(K, where) gives WRF-Chem's chemistry state at ktau K:
           "end":   chem_driver's last process' exit (wetdep_ls dump chem_out)
 as {"gas": {CBMZ name: ppmv[59]}, "r": [59, 8, 10] mol/mol, "n": [59, 8] 1/mol,
     "hysw": [59, 8], "water": [59, 8]}.
+
+WRF-Chem calls dry_dep_driver (vertical mixing and dry deposition) only from ktau 3 (chem_driver.F: ktau > 2), so
+the wesely, chem_vertmx and mosaic_drydep inputs exist from step 3 and step_forcing(1) and (2) leave them out.
+
+The dumps: WRFCHEM_COLUMN_FORCING (wrfchem_paths "forcing"), if set, names one compressed file holding only the
+variables read here (examples/chem-column/extract_forcing.py writes it, keyed "<process>|<call>|<variable>", with
+the chem_opt = 170 species names); dump() then reads it instead of the per-call JSON dumps.
 """
 import json
 import sys
@@ -27,7 +34,7 @@ sys.path.insert(0, str(P.TOOLS))  # EqWeFiC's tools/ (esm_dump, fill_emissions_t
 sys.path.insert(0, f"{DATA}/chem170_full")
 from esm_dump import load  # noqa: E402
 from fill_emissions_tests import pe  # noqa: E402
-from replay_column import KPP2CHEM, DENS2CON_A, chem_names  # noqa: E402
+from wrfchem_names import KPP2CHEM, DENS2CON_A, chem_names  # noqa: E402,F401
 
 # The WRF-Chem run of jobs/wrf_span.sh (wrfchem_paths: WRFCHEM_COLUMN_RUN): its per-call dumps and one-minute history.
 # Resolved when first used, so importing this module needs no run.
@@ -49,8 +56,29 @@ def fl(a):
     return [float(x) for x in np.asarray(a, dtype=float).reshape(-1, order="F")]
 
 
+FIRST_DRYDEP_STEP = 3  # chem_driver.F calls dry_dep_driver when ktau > 2
+
+
+@lru_cache(maxsize=1)
+def _compact(path):
+    """The compact forcing file and its index {(process, call): [(variable, key)]}."""
+    z = np.load(path, allow_pickle=False)
+    idx = {}
+    for key in z.files:
+        if key.count("|") == 2:
+            s, call, v = key.split("|")
+            idx.setdefault((s, int(call)), []).append((v, key))
+    return z, idx
+
+
 @lru_cache(maxsize=None)
 def dump(s, call, dumps=DUMPS):
+    forcing = P.get_optional("forcing") if dumps is None else None
+    if forcing:
+        z, idx = _compact(forcing)
+        if (s, call) not in idx:
+            raise KeyError(f"{forcing} has no {s} call {call}")
+        return {v: (z[key][()] if z[key].ndim == 0 else z[key]) for v, key in idx[(s, call)]}
     dumps = dumps or P.dumps()
     return load(f"{dumps}/esm_dump_{s}_{call}.json")["vars"]
 
@@ -71,12 +99,8 @@ def step_forcing(K, dumps=DUMPS, wrfout=WRFOUT):
     k = dump("cbmz_kpp", K, dumps)
     e = dump("emissions", K, dumps)
     wl = dump("wetdep_ls", K, dumps)
-    we = dump("wesely", K - 2, dumps)
-    vx = dump("chem_vertmx", K - 2, dumps)
-    dd = dump("mosaic_drydep", K - 2, dumps)
     mo = dump("mosaic", K, dumps)
     assert int(e["ktau"]) == K and int(wl["ktau"]) == K and int(mo["ktau"]) == K, K
-    assert int(we["ktau"]) == K and int(vx["ktau"]) == K and int(dd["ktau"]) == K, K
     po = {}
     for j, i in PHOTO.items():
         po[f"CBMZColumn.{j}"] = fl(np.asarray(k["jv"])[i - 1])
@@ -93,12 +117,19 @@ def step_forcing(K, dumps=DUMPS, wrfout=WRFOUT):
         "EqAtmChemScm.phi_p": fl(frame("PH", K, wrfout)), "EqAtmChemScm.w": fl(frame("W", K, wrfout)[:-1]),
         "EqAtmChemScm.mu_p": float(frame("MU", K, wrfout)), "EqAtmChemScm.mu_b": float(frame("MUB", K, wrfout)),
         "EqAtmChemScm.p_top": float(wrf(wrfout).variables["P_TOP"][K]), "EqAtmChemScm.alt_wrf": fl(e["alt"]),
-        "EqAtmChemScm.tsk": float(we["ta"]), "EqAtmChemScm.ust": float(we["ustar"]),
-        "EqAtmChemScm.rmol": float(we["rmol"]), "EqAtmChemScm.exch_h": fl(vx["ekmfull"]),
-        "EqAtmChemScm.znt": float(we["zntt"]), "EqAtmChemScm.gsw": float(e["gsw"]),
+        "EqAtmChemScm.gsw": float(e["gsw"]),
         "EqAtmChemScm.rainncv": float(wl["rain"]), "EqAtmChemScm.raincv": 0.0,
-        "AerChem.aer_res": float(dd["aer_res"]),
     })
+    if K >= FIRST_DRYDEP_STEP:  # the dry-deposition hooks' call K - 2 is step K
+        we = dump("wesely", K - 2, dumps)
+        vx = dump("chem_vertmx", K - 2, dumps)
+        dd = dump("mosaic_drydep", K - 2, dumps)
+        assert int(we["ktau"]) == K and int(vx["ktau"]) == K and int(dd["ktau"]) == K, K
+        po.update({
+            "EqAtmChemScm.tsk": float(we["ta"]), "EqAtmChemScm.ust": float(we["ustar"]),
+            "EqAtmChemScm.rmol": float(we["rmol"]), "EqAtmChemScm.exch_h": fl(vx["ekmfull"]),
+            "EqAtmChemScm.znt": float(we["zntt"]), "AerChem.aer_res": float(dd["aer_res"]),
+        })
     st = mosaic_split(mo, "rsub_in")
     po["Aerosol.hysw"] = st["hysw"].tolist()
     return po
@@ -125,7 +156,10 @@ def mosaic_split(mo, key):
 
 @lru_cache(maxsize=1)
 def names():
-    return chem_names()
+    forcing = P.get_optional("forcing")
+    if forcing:
+        return [str(x) for x in _compact(forcing)[0]["chem_names"]]
+    return chem_names(f"{DATA}/wrf-chem170/Registry/registry.chem")
 
 
 def chem_state(chem, mw):
