@@ -16,6 +16,16 @@ has Aerosol.substep_phase_held = 0 (set_case_mode.py tolerance):
     formed Jacobian while each full step at least halves the residual, so every attempt still converges to the
     same residual. On this column the results move by at most 1.7e-6 of WRF-Chem's one-step change and runs are
     3-7% faster; a planner without #221 refuses the key, and the Julia runtime refuses it.
+    Each such node falls back on failure to pseudo-transient continuation with a floor on its pseudo-time step
+    (recover [{"method": {"ptc": {"dt0": 1, "dt_min": 1}, "maxiter": 1000}}], EarthSciIntegrator PR #248,
+    decision D234). The Newton iteration fails in dry upper-level sections that are nearly pure ammonium bisulfate
+    (chem-column example, chemistry steps 1 and 7): with the liquid a single salt, its ZSR water shrinks with the
+    dissolved salt, so the saturation ratio stays level while the salt precipitates and falls only in the last per
+    cent; from no solid the full Newton step leaves the box, every backtracking trial projects onto the bound, where
+    the row is held and steps back to zero, and the iteration cycles (or crawls by 2^-7 steps). A plain `ptc`
+    fallback stalls on the same plateau, its step shrunk by an earlier transient and never grown back while the
+    residual stays level; `dt_min` keeps the flow moving. Where Newton converges, nothing changes (the fallback runs
+    only after a failed attempt), and the fallback converges to the same residual 1e-10.
 """
 import json
 import sys
@@ -89,11 +99,13 @@ if mesa == "newton":
     for n in solves(d["schedule"], []):
         n["method"] = {"newton": {"chord": True}, "linesearch": "backtracking", "linsolve": "block_lu", "step_scope": "block",
                        "scale": {"Mesa.e_salt": "Mesa.salt_scale"}, "converged": {"residual": resid},
-                       "maxiter": 200}
+                       "maxiter": 200,
+                       "recover": [{"method": {"ptc": {"dt0": 1.0, "dt_min": 1.0}, "maxiter": 1000}}]}
         n["warm_start"] = "previous"
 note = (" 2026-12-09 tolerance schedule (tolerance_schedule.py): no per-sub-step phase bookkeeping (phase_jsolid, "
         "mesa_restart, phase_update, phase_release, jhyst_store dropped; the model's Aerosol.substep_phase_held = 0)"
-        + (f"; MESA solves by semismooth Newton to residual {resid}, newton.chord (EarthSciIntegrator D220)" if mesa == "newton" else "") + ".")
+        + (f"; MESA solves by semismooth Newton to residual {resid}, newton.chord (EarthSciIntegrator D220), falling back to "
+           "ptc with dt_min (D234)" if mesa == "newton" else "") + ".")
 if note not in d.get("description", ""):
     d["description"] = d.get("description", "") + note
 json.dump(d, open(dst, "w"), indent=1, ensure_ascii=False)
