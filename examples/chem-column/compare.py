@@ -211,6 +211,8 @@ def main():
     lines = ["# Single-column WRF-Chem chem_opt 170 comparison", "",
              "# 1. Free runs against WRF-Chem's history"]
     for run in ("free-wrf-chem", "free-tolerance"):
+        if not (build / "runs" / run).is_dir():
+            continue
         rows = free_series(build, run, mw, wrf, m)
         with open(out / f"{run}.csv", "w", newline="") as f:
             wr = csv.writer(f)

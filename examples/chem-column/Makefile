@@ -58,7 +58,8 @@ free-wrf-chem: $(RUNS)/free-wrf-chem.done
 free-tolerance: $(RUNS)/free-tolerance.done
 reset-wrf-chem: $(RUNS)/reset-wrf-chem.done
 reset-tolerance: $(RUNS)/reset-tolerance.done
-compare: $(RUNS)/free-wrf-chem.done $(RUNS)/free-tolerance.done $(RUNS)/reset-wrf-chem.done $(BUILD)/python.done
+# The WRF-Chem-rule runs are required; the tolerance runs (about 11 hours each) are included when they exist.
+compare: $(RUNS)/free-wrf-chem.done $(RUNS)/reset-wrf-chem.done $(BUILD)/python.done
 	$(PY) compare.py $(BUILD)
 	$(PY) viz/plot.py $(BUILD)
 
