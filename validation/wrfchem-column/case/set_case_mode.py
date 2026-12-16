@@ -28,6 +28,12 @@ the repository has them.
   Mesa.g (where the case mounts MESA)  GasParticle.mesa_rate  GasParticle.mesa_rate_cp   MOSAIC's rate for its relaxation,
                                                              or the complementarity residual for a converged solve
 
+  MESA's shared-ion limits             not mounted  mounted   MesaIon (couplings/mosaic_mesa_shared_ion.esm: the
+                                                             multipliers of the limits n_i >= 0 on each liquid
+                                                             species) and I2EFloor, ZsrFloor, ActFloor (g_cp's
+                                                             activities at the floored liquid), wired by
+                                                             couplings/lib/mosaic_mesa_shared_ion.esm
+
   <M>.xt_poor (every mounted component  each component's     2 (Aerosol.mode_xt_poor)   the sulfate ratio X_T at and
   that has it: Ps, Conform, FormElec*,  default, MOSAIC's    in every component        above which a section is
   I2E, Act, Eq, Tiny, Liq, Sol, Mix)    literal (no coupling)                          sulfate-poor (X_T >= xt_poor)
@@ -47,6 +53,8 @@ import sys
 from pathlib import Path
 
 MODES = {"wrf-chem": 1.0, "tolerance": 0.0}
+SHARED_ION_MOUNTS = ("I2EFloor", "ZsrFloor", "ActFloor", "MesaIon")
+SHARED_ION_LIB = "lib/mosaic_mesa_shared_ion.esm"
 XT_POOR_TOLERANCE = 2.0
 SWITCHES = [
     ("skip_evaporating_liquid", "Rates", "skip_evaporating_liquid",
@@ -110,8 +118,27 @@ def main():
                 c["from"] = src
                 c["description"] = ("MOSAIC's MESA rates S - 1 on the bins mesa_ptc decides, for its relaxation"
                                     if mode == "wrf-chem" else
-                                    "MESA's complementarity residual (S - 1 with the liquid floor; -E/scale where "
-                                    "MESA does not decide), for the semismooth Newton solve")
+                                    "MESA's complementarity residual (ln S at the floored liquid less the shared-ion "
+                                    "multipliers; -E/scale where MESA does not decide), for the semismooth Newton "
+                                    "solve")
+    # MESA's shared-ion limits (tolerance mode only): the multipliers (MesaIon) and the second liquid-thermodynamics
+    # chain that evaluates g_cp's activities at the floored liquid, wired by couplings/lib/mosaic_mesa_shared_ion.esm
+    for name in SHARED_ION_MOUNTS:
+        doc["models"].pop(name, None)
+    doc["coupling"] = [c for c in doc["coupling"]
+                       if not (c.get("type") == "coupling_import" and c.get("ref") == SHARED_ION_LIB)]
+    if (mode == "tolerance" and "Mesa" in doc["models"] and has_var(case, doc, "Eq", "ion_mult")
+            and (case / "couplings" / SHARED_ION_LIB).exists()):
+        for name, like in (("I2EFloor", "I2E"), ("ZsrFloor", "Zsr"), ("ActFloor", "Act")):
+            doc["models"][name] = {k: v for k, v in doc["models"][like].items()}
+        doc["models"]["MesaIon"] = {"ref": "./mosaic_mesa_shared_ion.esm", "model": "MesaIon",
+                                    "bindings": dict(doc["models"]["Mesa"].get("bindings", {}))}
+        doc["coupling"].append({
+            "type": "coupling_import", "ref": SHARED_ION_LIB,
+            "bind": {"Column": "GasParticle", "Lg": "Lg", "Const": "Const", "Eq": "Eq", "Ion": "MesaIon",
+                     "I2EFloor": "I2EFloor", "ZsrFloor": "ZsrFloor", "ActFloor": "ActFloor"},
+            "description": "tolerance mode (set_case_mode.py): MESA's shared-ion limits, the multipliers MesaIon and "
+                           "g_cp's activities at the floored liquid (I2EFloor, ZsrFloor, ActFloor)"})
     # The sulfate-poor threshold: one value in every component in the tolerance mode, each component's own MOSAIC
     # literal (its default) in the WRF-Chem-rule mode
     xt_mounts = [m for m in doc["models"] if m != "Aerosol" and has_var(case, doc, m, "xt_poor")]

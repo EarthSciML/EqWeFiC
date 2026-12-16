@@ -83,9 +83,10 @@ component's default.
 | #222 | D221: a `relax` solve's `last_pass`, states set after the solve from observeds at the iterate each section's last pass started from | `add_mesa_lag_water.py` (`mesa_phase`'s `last_pass`, on the solve node that #203 and #210 set up) |
 | #221 | D220: `newton.chord`, a solve's Newton iteration keeping its last formed Jacobian while each full step at least halves the residual | `tolerance_schedule.py --mesa newton` (writes `newton.chord: true` on every MESA solve node) |
 | #223 | D222: `controller: "KPP"`, KPP's own step-size rule restarted every invocation | `run_configs/set_gaschem_kpp.py` (`mx_w_r15`, step t) |
+| #250 | D235: `newton.shift`, a diagonal shift of a solve's Newton system tied to the residual (finite steps where the Newton matrix is singular) | `tolerance_schedule.py --mesa newton` on a case with MESA's shared-ion limits (writes `newton.shift: 1`) |
 
 The WRF-Chem-rule configs use #203, #204, #205, #210, #222 and #223; the tolerance configs also #211, #212, #214,
-#215, #219 and #221. `MSRUN_SERVE=1` uses #218. The December 2026 working runs were made with integration builds
+#215, #219 and #221, and with MESA's shared-ion limits #250. `MSRUN_SERVE=1` uses #218. The December 2026 working runs were made with integration builds
 that carried these PRs before they were merged (for #222, the reference branch `relax-last-pass-on-seeded`, its
 change on #210's stack).
 `jobs/build_integrator.sh` builds both binaries. The planner also reads EarthSciDiscretizations' rules from
