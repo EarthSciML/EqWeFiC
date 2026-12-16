@@ -16,12 +16,31 @@ has Aerosol.substep_phase_held = 0 (set_case_mode.py tolerance):
     formed Jacobian while each full step at least halves the residual, so every attempt still converges to the
     same residual. On this column the results move by at most 1.7e-6 of WRF-Chem's one-step change and runs are
     3-7% faster; a planner without #221 refuses the key, and the Julia runtime refuses it.
+    With MESA's shared-ion limits (a case whose model mounts MesaIon, set_case_mode.py tolerance) the solve also
+    finds the multipliers MesaIon.ion_mult, its residual is ln S at the floored liquid less the multipliers
+    (model_edits/add_mesa_shared_ion.py), and the method differs in two ways:
+      * `newton.shift: 1` (EarthSciIntegrator decision D235): each section's Newton system gets a diagonal shift on
+        its free rows equal to its largest residual relative to its box width. Letovicite is ammonium sulfate plus
+        ammonium bisulfate, so where all three are free their three rows of the Newton matrix are dependent (the
+        exchange +AS +AB -letovicite leaves the liquid unchanged) and plain Newton takes a step of order 1e12 that
+        the box projection turns into an overdraw of the section's ammonium (reset step 1 of the chem-column
+        example). The shifted step moves along that exchange by a bounded amount, in the direction of decreasing
+        Gibbs energy, until one salt reaches a bound; the shift vanishes with the residual, so the converged answer
+        is the same to the solve's tolerance.
+      * the scale of Mesa.e_salt is a constant, SHARED_ION_SCALE = 1e-3 (nmol/m^3 per unit ln S), not
+        Mesa.salt_scale: the scale sets which branch of the min-map min(E, -scale * g) the iteration takes, and with
+        the salt totals as the scale a salt whose ln S is off by order one is sent to its bound (all or nothing), and
+        the iteration cycles between bounds or crawls (reset steps 1, 7, 35 and free step 18 fail). With the shift
+        every constant from 1e-4 to 1e-1 converges at those four steps (1e-3 and 1e-4 in the fewest iterations); 1,
+        1e-6, the salt totals and the box widths times a constant do not.
+    No `recover` ladder: plain Newton converges everywhere this was checked (EqWeFiC PR description).
 """
 import json
 import sys
 from pathlib import Path
 
 DROP_SUB = {"phase_jsolid", "mesa_restart", "phase_update"}
+SHARED_ION_SCALE = 1e-3  # nmol/m^3 per unit ln S: Mesa.e_salt's solve scale with the shared-ion residual
 DROP_TOP = {"phase_release", "jhyst_store"}
 
 
@@ -99,6 +118,11 @@ if mesa == "newton":
         n["method"] = {"newton": {"chord": True}, "linesearch": "backtracking", "linsolve": "block_lu", "step_scope": "block",
                        "scale": {"Mesa.e_salt": "Mesa.salt_scale"}, "converged": {"residual": resid},
                        "maxiter": 200}
+        if shared_ion:
+            # The shared-ion residual (ln S) with a residual-tied shift of the Newton system (EarthSciIntegrator
+            # newton.shift, decision D235) and a constant scale; see the module docstring.
+            n["method"]["newton"]["shift"] = 1.0
+            n["method"]["scale"] = {"Mesa.e_salt": SHARED_ION_SCALE}
         n["warm_start"] = "previous"
 note = (" 2026-12-09 tolerance schedule (tolerance_schedule.py): no per-sub-step phase bookkeeping (phase_jsolid, "
         "mesa_restart, phase_update, phase_release, jhyst_store dropped; the model's Aerosol.substep_phase_held = 0)"

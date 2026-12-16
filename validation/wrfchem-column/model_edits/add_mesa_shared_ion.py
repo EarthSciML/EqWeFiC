@@ -133,9 +133,12 @@ doc, fmt = load(p)
 m = next(iter(doc["models"].values()))
 if "g_cp" not in m["variables"]:
     raise SystemExit(f"{p}: no g_cp (run add_mesa_complementarity.py first)")
-for v in ("liquid_floor", "ln_sat_floor", "cp_sat_floor"):
+# The tolerance-mode liquid-floor penalty goes; so do the variables of this script's amount-form variant (S^(1/nu)
+# times the saturated amount), should a checkout hold it.
+OLD = ("liquid_floor", "molal", "gam_floor", "nu_act", "sat_root", "n_sat_floor", "shortfall_factor")
+for v in OLD:
     m["variables"].pop(v, None)
-m["equations"] = [e for e in m["equations"] if lhs_key(e) not in ("liquid_floor", "ln_sat_floor")]
+m["equations"] = [e for e in m["equations"] if lhs_key(e) not in OLD]
 set_vars(m, {
     "cp_liquid_floor": {
         "type": "parameter", "units": "1", "default": 1e-6,
@@ -147,14 +150,10 @@ set_vars(m, {
         "description": "Coupling target (tolerance mode): the electrolyte activities at the floored liquid a_l_floor "
                        "(a second ions_to_electrolytes -> ZSR water -> MTEM activities chain, "
                        "couplings/lib/mosaic_mesa_shared_ion.esm). Read only by g_cp."},
-    "molal": {
-        "type": "parameter", "units": "mol/kg", "default": 1.0,
-        "description": "One mol/kg: the unit molality MOSAIC's dimensionless equilibrium constants keq_sl are in."},
-    "gam_floor": {
-        "type": "parameter", "units": "1", "shape": ["lev", "bin", "el"], "default": 1.0,
-        "description": "Coupling target (tolerance mode): the MTEM mean activity coefficients at the floored liquid "
-                       "a_l_floor (the activity is the product of the ion molalities to their stoichiometric powers "
-                       "times gam to their sum). Read only by g_cp, through n_sat_floor."},
+    "cp_sat_floor": {
+        "type": "parameter", "units": "1", "default": 1e-100,
+        "description": "The least saturation ratio g_cp takes the logarithm of: it keeps ln S finite where MOSAIC "
+                       "switches an activity off (act_on), where g_cp is then about -230."},
     "water_floor": {
         "type": "parameter", "units": "kg/m^3", "shape": ["lev", "bin"], "default": 0.0,
         "description": "Coupling target (tolerance mode): the ZSR water of the floored liquid a_l_floor. Read only "
@@ -187,25 +186,10 @@ set_vars(m, {
         "type": "unknown", "units": "nmol/m^3", "shape": ["lev", "bin", "salt"],
         "description": "The amount scale of g_cp's pinned branch: the salt's total electrolyte amount, floored at 1e-3 "
                        "of the section's largest (as Mesa.salt_scale) and at 1e-30."},
-    "nu_act": {
-        "type": "unknown", "units": "1", "shape": ["salt"],
-        "description": "The number of ions per formula unit of each salt (the power of gam in its activity)."},
-    "sat_root": {
+    "ln_sat_floor": {
         "type": "unknown", "units": "1", "shape": ["lev", "bin", "salt"],
-        "description": "S^(1/nu_act) at the floored liquid: activity_floor / keq_sl (0 for Na3H(SO4)2, as sat0; "
-                       "floored at 1e-300, which keeps the root's derivative finite where an activity is off) to the "
-                       "power 1/nu_act, the ratio of the salt's mean ionic molality to its saturated value."},
-    "n_sat_floor": {
-        "type": "unknown", "units": "nmol/m^3", "shape": ["lev", "bin", "salt"],
-        "description": "The amount of the salt the floored liquid's water holds at saturation: water_floor K^(1/nu) / "
-                       "(mol_per_nmol gam c^(1/nu)), c the product of the stoichiometric coefficients to their own "
-                       "powers, so that n_sat_floor * sat_root is the salt's dissolved amount as its activity counts "
-                       "it (exactly that for a liquid of the one salt)."},
-    "shortfall_factor": {
-        "type": "unknown", "units": "1", "shape": ["lev", "bin", "salt"],
-        "description": "1 + sum_i (nu_si / sum_i nu_si) liquid_shortfall_i: the first-order continuation of the "
-                       "salt's mean molality below the floor (1 above it, 0 where every species the salt holds is "
-                       "used up, negative past that)."},
+        "description": "ln max(S, cp_sat_floor), S the saturation ratio at the floored liquid (activity_floor / "
+                       "keq_sl; 0 for Na3H(SO4)2, as sat0)."},
     "g_cp": {
         "type": "unknown", "units": "1", "shape": ["lev", "bin", "salt"],
         "description": "THE COMPLEMENTARITY RESIDUAL paired with the solid E_s for a converged solve (E_s >= 0, "
@@ -225,7 +209,6 @@ set_vars(m, {
                        "(GasParticle.mesa_rate_cp)."},
 }, "e_salt_max")
 SAT_F = op("/", ife(op("==", "s", 8), 0.0, ix("activity_floor", "k", "b", "s")), ix("keq_sl", "k", "s"))
-CSTOICH = faq([], {"j": "ion"}, op("^", ix("tp.stoich", "s", "j"), ix("tp.stoich", "s", "j")), reduce="*")
 set_eqs(m, [
     {"lhs": "q_liquid", "rhs": faq(["k", "b", "i"], KBI,
                                    ife(op(">", ix("a_t", "k", "b", "i"), 0.0),
@@ -241,23 +224,14 @@ set_eqs(m, [
                                                                    reduce="max")), 1e-30)))},
     {"lhs": "cp_pull", "rhs": faq(["k", "b", "s"], KBS,
                                   op("-", op("/", ix("elec_s", "k", "b", "s"), ix("cp_scale", "k", "b", "s"))))},
-    {"lhs": "nu_act", "rhs": faq(["s"], {"s": "salt"}, faq([], {"j": "ion"}, ix("tp.stoich", "s", "j"), reduce="+"))},
-    {"lhs": "sat_root", "rhs": faq(["k", "b", "s"], KBS, op("^", op("max", SAT_F, 1e-300), op("/", 1.0, ix("nu_act", "s"))))},
-    {"lhs": "n_sat_floor", "rhs": faq(["k", "b", "s"], KBS,
-                                      op("/", op("*", op("*", ix("water_floor", "k", "b"), "molal"),
-                                                 op("^", ix("keq_sl", "k", "s"), op("/", 1.0, ix("nu_act", "s")))),
-                                         op("*", op("*", "tp.mol_per_nmol", op("max", ix("gam_floor", "k", "b", "s"), 1e-300)),
-                                            op("^", CSTOICH, op("/", 1.0, ix("nu_act", "s"))))))},
-    {"lhs": "shortfall_factor", "rhs": faq(["k", "b", "s"], KBS,
-                                           op("+", 1.0, op("/", faq([], {"i": "sp"}, op("*", NU, ix("liquid_shortfall", "k", "b", "i")), reduce="+"),
-                                                           op("max", faq([], {"i": "sp"}, NU, reduce="+"), 1))))},
+    {"lhs": "ln_sat_floor", "rhs": faq(["k", "b", "s"], KBS, op("log", op("max", SAT_F, "cp_sat_floor")))},
     {"lhs": "g_cp", "rhs": faq(["k", "b", "s"], KBS,
                                ife(op("and", op(">", ix("water_floor", "k", "b"), 0.0),
                                       op("and", op("!=", "s", 8), op("and", op("!=", "s", 13), op("!=", "s", 14)))),
-                                   op("*", op("/", ix("n_sat_floor", "k", "b", "s"), ix("cp_scale", "k", "b", "s")),
-                                      op("-", op("*", ix("sat_root", "k", "b", "s"), ix("shortfall_factor", "k", "b", "s")),
-                                         op("exp", op("/", faq([], {"i": "sp"}, op("*", NU, ix("ion_mult", "k", "b", "i")), reduce="+"),
-                                                      ix("nu_act", "s"))))),
+                                   op("+", ix("ln_sat_floor", "k", "b", "s"),
+                                      faq([], {"i": "sp"},
+                                          op("*", NU, op("-", ix("liquid_shortfall", "k", "b", "i"),
+                                                         ix("ion_mult", "k", "b", "i"))), reduce="+")),
                                    ix("cp_pull", "k", "b", "s")))},
 ], "e_salt_max")
 save(p, doc, fmt)
@@ -370,7 +344,6 @@ lib = {
         vm("Const.keq_hso4", "ActFloor.keq_hso4", "bisulfate dissociation constant"),
         vm("Const.k_w", "ActFloor.k_w", "water's ion product"),
         vm("ActFloor.activity", "Eq.activity_floor", "the activities at the floored liquid, for g_cp"),
-        vm("ActFloor.gam", "Eq.gam_floor", "the mean activity coefficients at the floored liquid, for g_cp's n_sat"),
         vm("ZsrFloor.water", "Eq.water_floor", "the water of the floored liquid, for g_cp's exchange test"),
         vm("Eq.q_liquid", "Ion.q_liquid", "the fraction of each species left in the liquid: the shared limits"),
         vm("Ion.ion_mult", "Eq.ion_mult", "the multipliers of the shared limits, into g_cp"),
