@@ -13,7 +13,7 @@
 4. Run config: operator mix_floor (a map of Aerosol.r, n, water_out, hysw_out and the 64 mixed gases to their floored
    values), applied before gas mixing (pblst = max(epsilc, chem)) and after particle mixing (chem = max(epsilc,
    pblst)); the particle mixing leaf freezes Aerosol.vd_mixed, as dry_dep_driver computes ddvel once before vertmx
-   (the tolerance-mode configs already freeze it).
+   (run_configs/set_tolerance_mode.py freezes it in the tolerance-mode configs too).
 """
 import json
 import sys
