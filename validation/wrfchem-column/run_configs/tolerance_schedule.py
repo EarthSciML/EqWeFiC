@@ -19,6 +19,7 @@ has Aerosol.substep_phase_held = 0 (set_case_mode.py tolerance):
 """
 import json
 import sys
+from pathlib import Path
 
 DROP_SUB = {"phase_jsolid", "mesa_restart", "phase_update"}
 DROP_TOP = {"phase_release", "jhyst_store"}
@@ -85,8 +86,16 @@ for k in DROP_SUB | DROP_TOP:
 d["operators"].get("mesa", {}).pop("seeded", None)
 if sub.get("after") in DROP_SUB:
     raise SystemExit("subcycle after names a dropped node")
+# MESA's shared-ion limits: a tolerance-mode case built with them (set_case_mode.py) mounts MesaIon, whose
+# multipliers the MESA solve finds with the solid salts (its residual is part of the mesa operator)
+model = Path(src).resolve().parent / d["model"]
+shared_ion = model.exists() and "MesaIon" in json.load(open(model)).get("models", {})
 if mesa == "newton":
+    if shared_ion:
+        d["operators"]["mesa"]["select"] = {"components": ["Mesa", "MesaIon"]}
     for n in solves(d["schedule"], []):
+        if shared_ion and "unknowns" in n:
+            n["unknowns"] = sorted(set(n["unknowns"]) | {"MesaIon.ion_mult"})
         n["method"] = {"newton": {"chord": True}, "linesearch": "backtracking", "linsolve": "block_lu", "step_scope": "block",
                        "scale": {"Mesa.e_salt": "Mesa.salt_scale"}, "converged": {"residual": resid},
                        "maxiter": 200}
