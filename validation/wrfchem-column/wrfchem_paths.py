@@ -18,6 +18,9 @@ naming the variable.
   wrf_run                WRFCHEM_COLUMN_RUN        (none) the WRF-Chem run that jobs/wrf_span.sh writes: dumps/ (the
                                                    per-call esm_dump_<process>_<call>.json files) and the one-minute
                                                    history wrfout_d01_1997-06-20_12:00:00.
+  forcing                WRFCHEM_COLUMN_FORCING    (optional) one compressed file holding only the dump variables
+                                                   multistep/stepdata.py reads (examples/chem-column's
+                                                   extract_forcing.py writes it); when set, it replaces dumps/.
   cases                  WRFCHEM_COLUMN_CASES      (none) the directory that holds the cases (the analysis scripts
                                                    name a case by its directory name there).
   runs                   WRFCHEM_COLUMN_RUNS       the cases directory: where stand-alone run outputs of the
@@ -37,7 +40,8 @@ REPO = HERE.parents[1]          # the EqWeFiC checkout this directory is in
 TOOLS = REPO / "tools"          # EqWeFiC's tools/ (esm_dump.py, fill_emissions_tests.py, esm_compact_json.py)
 
 _ENV = {"data": "EQWEFIC_DATA", "wrf_run": "WRFCHEM_COLUMN_RUN", "cases": "WRFCHEM_COLUMN_CASES",
-        "runs": "WRFCHEM_COLUMN_RUNS", "run_plan": "RUN_PLAN", "astem_tape": "WRF_ASTEM_TAPE"}
+        "runs": "WRFCHEM_COLUMN_RUNS", "run_plan": "RUN_PLAN", "astem_tape": "WRF_ASTEM_TAPE",
+        "forcing": "WRFCHEM_COLUMN_FORCING"}
 _DEFAULT = {"data": "/projects/illinois/eng/cee/ctessum/ctessum/data/eqwefic"}
 _FILE = HERE / "config.json"
 _CFG = json.loads(_FILE.read_text()) if _FILE.exists() else {}
@@ -54,6 +58,11 @@ def get(key):
     if not v:
         raise SystemExit(f"set {_ENV[key]} (or '{key}' in {_FILE}); see {HERE / 'wrfchem_paths.py'}")
     return str(v)
+
+
+def get_optional(key):
+    """The path for `key`, or None when it is not set (no default)."""
+    return os.environ.get(_ENV[key]) or _CFG.get(key) or _DEFAULT.get(key)
 
 
 def data():

@@ -175,7 +175,45 @@
           "type": "parameter",
           "units": "1",
           "default": 1e-06,
-          "description": "eps of the complementarity residual g_cp: the fraction of each species' total below which the residual's liquid floor P(q) = max(0, 1 - q/eps)^2/eps acts on the salts that hold it."
+          "description": "delta of the complementarity residual g_cp, as a fraction of each species' total: the activities g_cp reads are evaluated at the liquid floored at delta (a_l_floor), and below it ln S is continued linearly (liquid_shortfall)."
+        },
+        "activity_floor": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin",
+            "el"
+          ],
+          "default": 0.0,
+          "description": "Coupling target (tolerance mode): the electrolyte activities at the floored liquid a_l_floor (a second ions_to_electrolytes -> ZSR water -> MTEM activities chain, couplings/lib/mosaic_mesa_shared_ion.esm). Read only by g_cp."
+        },
+        "cp_sat_floor": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1e-100,
+          "description": "The least saturation ratio g_cp takes the logarithm of: it keeps ln S finite where MOSAIC switches an activity off (act_on), where g_cp is then about -230."
+        },
+        "water_floor": {
+          "type": "parameter",
+          "units": "kg/m^3",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "default": 0.0,
+          "description": "Coupling target (tolerance mode): the ZSR water of the floored liquid a_l_floor. Read only by g_cp, whose salts exchange where it is positive."
+        },
+        "ion_mult": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin",
+            "sp"
+          ],
+          "default": 0.0,
+          "description": "Coupling target (tolerance mode): the multiplier lambda_i of the limit n_i >= 0 on each liquid species, in units of RT (MesaIon.ion_mult, couplings/mosaic_mesa_shared_ion.esm). Read only by g_cp."
         },
         "elec_t_sum": {
           "type": "unknown",
@@ -442,9 +480,19 @@
             "bin",
             "sp"
           ],
-          "description": "The fraction of each species left in the liquid by mass balance (a_l_state / a_t, before ions_to_electrolytes' clip; negative where the solid takes more than the total), 1 for a species the section does not hold."
+          "description": "The fraction of each species left in the liquid by mass balance (a_l_state / a_t, before ions_to_electrolytes' clip; negative where the solids take more than the total), 1 for a species the section does not hold. Its sign is the shared-ion limit of the tolerance-mode solve (MesaIon)."
         },
-        "liquid_floor": {
+        "a_l_floor": {
+          "type": "unknown",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin",
+            "sp"
+          ],
+          "description": "The liquid by mass balance floored at cp_liquid_floor of each species' total: the liquid at which g_cp's activities are evaluated (tolerance mode). Not the liquid the section holds or hands on (a_l_state, I2E.a)."
+        },
+        "liquid_shortfall": {
           "type": "unknown",
           "units": "1",
           "shape": [
@@ -452,7 +500,7 @@
             "bin",
             "sp"
           ],
-          "description": "P(q_liquid) = max(0, 1 - q/eps)^2 / eps, eps = cp_liquid_floor: zero while the liquid keeps at least eps of the species, rising to 1/eps at q = 0 and beyond it."
+          "description": "min(0, a_l_state - delta) / delta, delta = cp_liquid_floor * a_t: how far below the floor the liquid of each species is, in units of the floor (0 above it and for a species the section does not hold). nu times it continues ln S linearly below the floor with the slope of ln n^nu at the floor."
         },
         "cp_scale": {
           "type": "unknown",
@@ -464,6 +512,16 @@
           ],
           "description": "The amount scale of g_cp's pinned branch: the salt's total electrolyte amount, floored at 1e-3 of the section's largest (as Mesa.salt_scale) and at 1e-30."
         },
+        "ln_sat_floor": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin",
+            "salt"
+          ],
+          "description": "ln max(S, cp_sat_floor), S the saturation ratio at the floored liquid (activity_floor / keq_sl; 0 for Na3H(SO4)2, as sat0)."
+        },
         "g_cp": {
           "type": "unknown",
           "units": "1",
@@ -472,7 +530,7 @@
             "bin",
             "salt"
           ],
-          "description": "THE COMPLEMENTARITY RESIDUAL paired with the solid E_s for a converged solve (E_s >= 0, g_s <= 0, E_s g_s = 0 within 0 <= E_s <= e_salt_max): S_s - 1 - sum_i nu_si liquid_floor_i on a salt the section exchanges (its liquid holds water; not Na3H(SO4)2, Ca(NO3)2 or CaCl2), else -E_s/cp_scale_s, which pins the salt at no solid. Unlike g and flux it has none of MOSAIC's 1% switch-offs (model_off's frac_l and present tests), is never flat where the solid overdraws an ion (the liquid floor keeps falling), and keeps eps of every species in the liquid, so the liquid never runs dry; S <= 1 holds at every solution where the floor is inactive. MOSAIC's own relaxation (the WRF-Chem-rule solve) uses g and flux."
+          "description": "THE COMPLEMENTARITY RESIDUAL paired with the solid E_s for a converged solve (E_s >= 0, g_s <= 0, E_s g_s = 0 within 0 <= E_s <= e_salt_max), the stationarity condition of the section's Gibbs energy in chemical-potential form: ln S_s + sum_i nu_si (liquid_shortfall_i - ion_mult_i) on a salt the section exchanges (its floored liquid holds water; not Na3H(SO4)2, Ca(NO3)2 or CaCl2), else -E_s/cp_scale_s, which pins the salt at no solid. ion_mult_i, the multiplier of the shared limit n_i >= 0 (MesaIon), is zero unless the solids take all of species i; then the salts that hold it may stay supersaturated, all by the same exp(nu lambda). S is evaluated at the floored liquid, continued below the floor; MOSAIC's 1% switch-offs (model_off's frac_l and present tests) are not applied. MOSAIC's own relaxation (the WRF-Chem-rule solve) uses g and flux. Derivation: validation/wrfchem-column/model_edits/add_mesa_shared_ion.py."
         },
         "cp_pull": {
           "type": "unknown",
@@ -2662,7 +2720,7 @@
           }
         },
         {
-          "lhs": "liquid_floor",
+          "lhs": "a_l_floor",
           "rhs": {
             "op": "faq",
             "output_idx": [
@@ -2683,42 +2741,131 @@
               }
             },
             "expr": {
-              "op": "/",
+              "op": "max",
               "args": [
                 {
-                  "op": "^",
+                  "op": "index",
+                  "args": [
+                    "a_l_state",
+                    "k",
+                    "b",
+                    "i"
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    "cp_liquid_floor",
+                    {
+                      "op": "index",
+                      "args": [
+                        "a_t",
+                        "k",
+                        "b",
+                        "i"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "liquid_shortfall",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b",
+              "i"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "i": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": ">",
                   "args": [
                     {
-                      "op": "max",
+                      "op": "index",
+                      "args": [
+                        "a_t",
+                        "k",
+                        "b",
+                        "i"
+                      ]
+                    },
+                    0.0
+                  ]
+                },
+                {
+                  "op": "/",
+                  "args": [
+                    {
+                      "op": "min",
                       "args": [
                         0.0,
                         {
                           "op": "-",
                           "args": [
-                            1.0,
                             {
-                              "op": "/",
+                              "op": "index",
                               "args": [
+                                "a_l_state",
+                                "k",
+                                "b",
+                                "i"
+                              ]
+                            },
+                            {
+                              "op": "*",
+                              "args": [
+                                "cp_liquid_floor",
                                 {
                                   "op": "index",
                                   "args": [
-                                    "q_liquid",
+                                    "a_t",
                                     "k",
                                     "b",
                                     "i"
                                   ]
-                                },
-                                "cp_liquid_floor"
+                                }
                               ]
                             }
                           ]
                         }
                       ]
                     },
-                    2
+                    {
+                      "op": "*",
+                      "args": [
+                        "cp_liquid_floor",
+                        {
+                          "op": "index",
+                          "args": [
+                            "a_t",
+                            "k",
+                            "b",
+                            "i"
+                          ]
+                        }
+                      ]
+                    }
                   ]
                 },
-                "cp_liquid_floor"
+                0.0
               ]
             }
           }
@@ -2844,6 +2991,75 @@
           }
         },
         {
+          "lhs": "ln_sat_floor",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b",
+              "s"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "s": {
+                "from": "salt"
+              }
+            },
+            "expr": {
+              "op": "log",
+              "args": [
+                {
+                  "op": "max",
+                  "args": [
+                    {
+                      "op": "/",
+                      "args": [
+                        {
+                          "op": "ifelse",
+                          "args": [
+                            {
+                              "op": "==",
+                              "args": [
+                                "s",
+                                8
+                              ]
+                            },
+                            0.0,
+                            {
+                              "op": "index",
+                              "args": [
+                                "activity_floor",
+                                "k",
+                                "b",
+                                "s"
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "keq_sl",
+                            "k",
+                            "s"
+                          ]
+                        }
+                      ]
+                    },
+                    "cp_sat_floor"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
           "lhs": "g_cp",
           "rhs": {
             "op": "faq",
@@ -2876,12 +3092,12 @@
                         {
                           "op": "index",
                           "args": [
-                            "wet",
+                            "water_floor",
                             "k",
                             "b"
                           ]
                         },
-                        0.5
+                        0.0
                       ]
                     },
                     {
@@ -2918,21 +3134,15 @@
                   ]
                 },
                 {
-                  "op": "-",
+                  "op": "+",
                   "args": [
                     {
-                      "op": "-",
+                      "op": "index",
                       "args": [
-                        {
-                          "op": "index",
-                          "args": [
-                            "sat0",
-                            "k",
-                            "b",
-                            "s"
-                          ]
-                        },
-                        1.0
+                        "ln_sat_floor",
+                        "k",
+                        "b",
+                        "s"
                       ]
                     },
                     {
@@ -2980,12 +3190,26 @@
                             "reduce": "+"
                           },
                           {
-                            "op": "index",
+                            "op": "-",
                             "args": [
-                              "liquid_floor",
-                              "k",
-                              "b",
-                              "i"
+                              {
+                                "op": "index",
+                                "args": [
+                                  "liquid_shortfall",
+                                  "k",
+                                  "b",
+                                  "i"
+                                ]
+                              },
+                              {
+                                "op": "index",
+                                "args": [
+                                  "ion_mult",
+                                  "k",
+                                  "b",
+                                  "i"
+                                ]
+                              }
                             ]
                           }
                         ]

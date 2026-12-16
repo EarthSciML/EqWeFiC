@@ -1,0 +1,143 @@
+# Single-column WRF-Chem chemistry: CBM-Z and MOSAIC
+
+Run WRF-Chem's `chem_opt = 170` chemistry (CBM-Z gas chemistry through KPP and the 8-section MOSAIC aerosol) on WRF's idealized `em_scm_xy` column, then run EqWeFiC's EqAtmChem column with MOSAIC's aerosol as state (`couplings/eqatmchem_scm_aerosol.esm`) over the same 430 chemistry steps of 60 s and compare the two. The column is the Weisman–Klemp sounding over Kansas (37.6 N, 96.7 W) with 59 levels to 20 km. The run starts at 1997-06-20 12 UTC (about 05:30 local solar time, under an hour after sunrise) and ends at 19:10 UTC (about 12:40 solar time). Anthropogenic emissions are synthetic and hourly; biogenic emissions are Gunther's.
+
+WRF-Chem runs the whole model: dynamics, physics and chemistry. EqWeFiC runs the chemistry: emissions, vertical mixing and dry deposition, gas chemistry, and MOSAIC's aerosol processes, in WRF-Chem's order. Each step takes WRF-Chem's meteorology, photolysis rates, emission rates and deposition inputs for that step. There are two kinds of run:
+
+- **Free runs.** Our chemistry state is carried from step to step. The first step starts from WRF-Chem's initial state. Each later step starts from our end state plus WRF-Chem's change between its steps (what its dynamics did to the chemistry), so our errors accumulate over the 430 steps. WRF-Chem's change between steps includes its floor of 1e-16 on every species at the start of its chemistry, so where our value is below WRF-Chem's and WRF-Chem's value drops, our start value can be slightly negative (at most −1.3e-15 ppmv of a gas and −5.4e-14 mol/mol of a particle species here). These values are passed on as they are, since clipping them would add mass; they are far below anything the comparison reports, and WRF-Chem's own states have none.
+- **Reset runs.** Every step starts from WRF-Chem's state at that step, so each step's error is its own.
+
+Each kind runs in two modes (see `validation/wrfchem-column/README.md`):
+
+- **WRF-Chem rule** (validation): every MOSAIC procedure as WRF-Chem does it, so a step should reproduce WRF-Chem's.
+- **Tolerance** (science): the same equations integrated to convergence (ASTEM sub-steps by step-doubling error control at relative tolerance 1e-5). MESA, the solid-salt equilibrium, is a complementarity problem with MOSAIC's shared-ion limits (a salt can only form while the liquid ions it shares stay non-negative), solved by semismooth Newton with EarthSciIntegrator's `newton.shift`, which keeps the step finite where the salts' Newton matrix is singular. The particle deposition velocity is held at its start-of-step value over the vertical mixing step, as in the WRF-Chem-rule mode. WRF-Chem's own MOSAIC step is not converged, so this mode is not expected to match WRF-Chem.
+
+## Build and run
+
+On Linux, install Git, GNU Make, GCC and GFortran, m4, Flex, Bison (with `yacc`), tcsh, Perl, the netCDF C and Fortran development libraries and `ncgen`, Python 3.12 with venv, and Rustup. For example, on Ubuntu 24.04 the system dependencies are available with the following command.
+
+```sh
+sudo apt-get install build-essential git gfortran m4 flex bison tcsh perl \
+    libnetcdf-dev libnetcdff-dev netcdf-bin libhdf5-dev python3.12-venv
+```
+
+Clone EqWeFiC and enter the example directory. The first build needs internet access. Allow 8 GB of RAM and about 25 GB of disk (the WRF-Chem run writes 12 GB of per-step dumps before they are reduced to a 54 MB file).
+
+```sh
+git clone https://github.com/EarthSciML/EqWeFiC.git
+cd EqWeFiC/examples/chem-column
+rustup toolchain install 1.100.1 --profile minimal
+make reference
+make compare
+make run
+```
+
+`make reference` fetches and builds the instrumented WRF-Chem and runs it. `make compare` builds the release `esm` CLI and EarthSciIntegrator's `run_plan`, builds the two cases, plans them, runs the WRF-Chem-rule free and reset runs (about 8 minutes each), and writes the comparison. `make run` runs the free runs of both modes. Running `make compare` again afterwards adds the tolerance runs to the comparison. `JOBS=16` allows 16 build jobs. `THREADS=16` (the default) runs the grouped gas-chemistry and ASTEM sub-step levels on 16 threads; it does not change results.
+
+### Pins
+
+The Makefile pins EarthSciAST, EarthSciASTDiff and EarthSciDiscretizations to commits on their main branches. EarthSciIntegrator is the head of [EarthSciIntegrator #250](https://github.com/EarthSciML/EarthSciIntegrator/pull/250) (open; branch `newton-lm-shift` of the ctessum-claude fork, on main at b0c9bce6), which adds `newton.shift` (decision D235). The tolerance mode's MESA solve needs it: this branch includes [EqWeFiC #97](https://github.com/EarthSciML/EqWeFiC/pull/97) (open), which gives tolerance-mode MESA the shared-ion limits and solves it by Newton with that shift (see Tolerance below). Once #250 is merged, the pin moves to EarthSciML's main.
+
+WRF-Chem is EqWeFiC's instrumented WRF v4.8.0, which writes a JSON dump around each chemistry process: branch `earthsciml-instrumented-chem170-example` of the ctessum-claude fork of WRF. It is the `earthsciml-instrumented-chem170` commit 57535398 that built the validation runs' `wrf.exe`, plus one commit that lists `module_esm_mesa_tape` in `chem/Makefile_org`, without which a clean build with KPP does not link. The build is serial GNU (`configure` option 32, no nesting) with `WRF_CHEM=1` and `WRF_KPP=1`. On a clean tree the first `compile` stops before KPP's code is generated, so the Makefile runs `compile` a second time. `wrf.exe` can crash in a library's exit handler after it prints `SUCCESS COMPLETE WRF`; the Makefile goes by that line.
+
+## Outputs and comparison
+
+| Command | Result |
+| --- | --- |
+| `make build` | Builds `.build/target/release/esm` and `.build/target/release/examples/run_plan` |
+| `make reference` | Builds WRF-Chem, runs `ideal.exe` and `wrf.exe` in `.build/wrf-run` with one-minute history, and reduces the dumps to `.build/forcing.npz` |
+| `make cases` | Builds the WRF-Chem-rule and tolerance cases in `.build/cases` |
+| `make plan` | Plans each case twice, for steps 1–2 and for steps 3–430 |
+| `make free-wrf-chem`, `make free-tolerance` | Free runs: `.build/runs/free-*/end_<step>.npz` |
+| `make reset-wrf-chem`, `make reset-tolerance` | Reset runs: `.build/runs/reset-*/end_<step>.npz` |
+| `make run` | Both free runs |
+| `make compare` | Writes `.build/compare/report.txt`, CSV tables and figures in `.build/compare/figures` |
+| `make clean` | Removes this example's `.build` |
+
+**Forcing.** WRF-Chem dumps every chemistry process of every step (about 28 MB a step). `extract_forcing.py` keeps only what the drivers read, checks that each step's end state equals the history frame of that step, and writes `.build/forcing.npz`; the dumps are then deleted. The validation scripts read that file when `WRFCHEM_COLUMN_FORCING` is set.
+
+**Steps 1 and 2.** WRF-Chem calls `dry_dep_driver` (vertical mixing, dry deposition and the concentration floors) only from the third step, so steps 1 and 2 have no mixing or deposition. Their plan comes from `first_steps.py`, which moves those operators into an `every` node that never fires.
+
+**The runs.** Each run calls `validation/wrfchem-column/multistep/msrun.py` twice, with the steps-1–2 plan and then the main plan, through `run_plan --serve`, which loads the plan once and takes each step's start and forcing as values. A stopped run continues from its last finished step. The `esm run` command has no per-step values, so the example builds `run_plan` from the pinned EarthSciIntegrator.
+
+**The comparison.** `compare.py` reports:
+
+1. Free runs: ozone, nitric oxide, nitrogen dioxide, nitric acid, ammonia, sulfuric acid, hydrogen chloride and other gases (ppbv), and aerosol mass by species and by section, at the surface and over the column (air-mass weighted mean for gases, burden in µg m⁻² for aerosol), against WRF-Chem at every history time. The relative error is (ours − WRF-Chem) / max(|WRF-Chem|, 1e-3 × the largest |WRF-Chem| of the series).
+2. Reset runs: each step's column error in units of WRF-Chem's own change over that step (`validation/wrfchem-column/multistep/metrics.py`), averaged over all steps with 95% moving-block bootstrap intervals, and per hour.
+3. Gas-plus-particle totals: ammonia + ammonium, nitric acid + nitrate, sulfuric acid + sulfate, hydrogen chloride + chloride.
+
+`viz/plot.py` draws the free-run time series, their relative errors and the reset-run errors per step.
+
+## Results
+
+### WRF-Chem rule
+
+**Free run.** Over all 430 steps the gases stay within 1e-5 of WRF-Chem except the ones that trade with the particles: at most 5e-3 for nitric acid, 2e-2 for ammonia and 6e-3 for sulfuric acid. The gas-plus-particle totals stay within 7e-5 at the surface and 1.2e-5 over the column. Most of the larger aerosol errors are in how a total is split between gas and particle. Surface nitrate, chloride and ammonium differ by up to 98%, 130% and 15% between minutes 140 and 330, when little of each is in the particles at the lowest level (0.04 µg/kg of nitrate at the end). Over the column, ammonium stays within 2e-2, chloride within 3e-3 and sulfate within 1e-4, while nitrate swings by up to 38% around minute 254. The dry aerosol mass of each section stays within 3.2e-2 over the column. These swings come and go rather than grow: at the end of the run every column burden is within 2e-2 of WRF-Chem's, nitrate's included.
+
+**Reset runs.** The table gives the mean absolute column error per step, in units of WRF-Chem's change over the step, with 95% intervals.
+
+| Quantity | Mean absolute error |
+| --- | --- |
+| ammonia | 1.4e-4 [8.7e-5, 2.0e-4] |
+| nitric acid | 3.0e-5 [2.4e-5, 3.5e-5] |
+| hydrogen chloride | 4.7e-4 [4.1e-4, 5.3e-4] |
+| sulfuric acid | 2.5e-4 [1.9e-4, 3.1e-4] |
+| sulfate | 1.7e-4 [1.6e-4, 1.8e-4] |
+| nitrate | 1.3e-4 [9.7e-5, 1.7e-4] |
+| ammonium | 1.6e-4 [1.1e-4, 2.2e-4] |
+| chloride | 5.4e-4 [4.9e-4, 6.0e-4] |
+| aerosol water | 3.5e-3 [2.7e-3, 4.4e-3] |
+| ammonia + ammonium | 2.7e-5 [2.5e-5, 2.9e-5] |
+| nitric acid + nitrate | 2.2e-5 [1.6e-5, 2.6e-5] |
+| sulfuric acid + sulfate | 2.0e-4 [1.8e-4, 2.4e-4] |
+
+The errors of ammonia, ammonium and nitrate rise about tenfold after step 300, and sulfuric acid's after step 230. Hydrogen chloride + chloride shows an error of one unit at steps 1 and 2. With no deposition in those steps the total only moves between gas and particle: WRF-Chem's column total changes by 1e-8 of itself through rounding, and ours does not change. That unit is a rounding-sized denominator, not a model difference. Without those two steps the total's mean error is 3.3e-4.
+
+### Tolerance
+
+All 430 steps of both tolerance runs converged, including the steps that failed in earlier versions of this mode (free step 351 and reset steps 35 and 368 in particle mixing; reset steps 1, 7 and 35 and free step 18 in MESA). This mode has no fallback for MESA, so every MESA solve converged on its first attempt. On the steps checked in [EqWeFiC #97](https://github.com/EarthSciML/EqWeFiC/pull/97), its results agree to 9e-10 (median relative difference) with an earlier formulation that left out the shared-ion limits and needed a ladder of fallback solves, well inside the 1e-5 tolerance of the time integration. The tolerance mode is converged and WRF-Chem's ASTEM step is not, so it is not expected to match WRF-Chem, and the differences below come from that.
+
+**Free run.** Gases that do not trade with the particles stay within 2.2e-4 of WRF-Chem over the column, and ozone within 7.7e-6. The largest of these differences is nitric oxide in the first few minutes. Over the column, the gases that trade with the particles differ by at most 3.3e-2 for ammonia, 9.2e-3 for sulfuric acid, 5.0e-3 for nitric acid and 1.3e-3 for hydrogen chloride. Unlike the WRF-Chem-rule run, these differences have a sign that persists. At the end of the run, ammonia is 2.7% lower than WRF-Chem's and sulfuric acid 0.5% lower.
+
+The differences are in how each total is split between gas and particle. Over the column, nitrate is 35% higher than WRF-Chem's at the end (49% at most, at minute 371) and ammonium is 2.4% higher. Chloride stays within 2.8e-3 and sulfate within 1.8e-4. At the surface, where little nitrate and chloride is in the particles, they differ by up to 220% and 200% in the first hour; at the end, surface nitrate is 11% lower and chloride 79% lower (0.04 and 0.0003 µg/kg in WRF-Chem). Aerosol water is within 1.4e-2 over the column. The dry mass of each size section is within 9.1e-2 over the column, and the total dry mass is within 4.2e-3.
+
+The gas-plus-particle totals stay within 2.8e-4 over the column (ammonia + ammonium; the others within 4.8e-5) and within 4.7e-4 at the surface. That is more than in the WRF-Chem-rule run (1.2e-5) and is consistent with the different split. Gas and particles deposit at different rates, so with less ammonia in the gas, less is deposited and the total stays higher.
+
+**Reset runs.** The table gives the mean absolute column error per step, in units of WRF-Chem's change over the step, with 95% intervals. The WRF-Chem-rule column is from the table above.
+
+| Quantity | Tolerance | WRF-Chem rule |
+| --- | --- | --- |
+| ammonia | 0.70 [0.63, 0.79] | 1.4e-4 |
+| nitric acid | 0.12 [0.10, 0.14] | 3.0e-5 |
+| hydrogen chloride | 0.21 [0.19, 0.23] | 4.7e-4 |
+| sulfuric acid | 3.5e-4 [3.0e-4, 4.2e-4] | 2.5e-4 |
+| sulfate | 2.3e-4 [2.1e-4, 2.5e-4] | 1.7e-4 |
+| nitrate | 1.3 [1.1, 1.5] | 1.3e-4 |
+| ammonium | 0.92 [0.86, 0.99] | 1.6e-4 |
+| chloride | 0.44 [0.39, 0.48] | 5.4e-4 |
+| aerosol water | 2.1 [2.0, 2.3] | 3.5e-3 |
+| ammonia + ammonium | 2.7e-5 [2.5e-5, 3.0e-5] | 2.7e-5 |
+| nitric acid + nitrate | 2.5e-5 [2.0e-5, 2.9e-5] | 2.2e-5 |
+| sulfuric acid + sulfate | 2.9e-4 [2.5e-4, 3.4e-4] | 2.0e-4 |
+
+In a single step, the converged gas-particle exchange of ammonia, nitric acid, hydrogen chloride and their particle forms differs from WRF-Chem's by about as much as WRF-Chem's whole change over the step. Ammonia, ammonium and nitrate grow from 0.15–0.6 of a step change in the first hour to 1.3–3.2 in the last. Sulfuric acid and sulfate condense without going back to the gas, and they stay as close to WRF-Chem as in the WRF-Chem-rule mode. The gas-plus-particle totals are as close as in the WRF-Chem-rule mode, because the split does not change them within a step. Hydrogen chloride + chloride scores one unit at steps 1 and 2 for the same rounding reason as in the WRF-Chem-rule mode. Without those two steps, its mean error is 3.3e-4.
+
+The free run stays much closer to WRF-Chem than these per-step scores suggest. A step's change is small next to the amount present, and both models move the split towards the gas-particle balance of the current totals, which probably keeps a split difference from piling up from step to step.
+
+## Cost
+
+Times are wall-clock times on Intel Xeon Gold 6248 nodes (2.5 GHz, 40 cores). The first column is a clean end-to-end run from an empty `.build` with `JOBS=16`. It used the earlier EarthSciIntegrator pin (b66e252b), and the WRF-Chem-rule runs it gave are bit for bit those of the current pins. The second column is the rebuild and rerun with the current pins on one node (exclusive) after the WRF-Chem reference existed, with an incremental build. The two tolerance runs ran at the same time on that one 40-core node, 16 threads each, so each had less than the whole node.
+
+| Stage | Clean run | Current pins | Peak memory |
+| --- | --- | --- | --- |
+| Build `esm` and `run_plan` | 24:53 | 2:43 (incremental) | 1.7 GB (incremental) |
+| Build WRF-Chem | 1:21:42 | — | |
+| Run WRF-Chem (430 steps, serial) | 8:16 | — | 180 MB |
+| Reduce the dumps to `forcing.npz` | 2:41 | — | |
+| Build the two cases | 4:55 | 4:53 | 0.4 GB |
+| Plan the two cases (two plans each) | 4:04 | 3:56 | 1.6 GB |
+| Free run, WRF-Chem rule (16 threads) | 8:04 | 8:03 (1.1 s a step) | 5.0 GB |
+| Reset run, WRF-Chem rule (16 threads) | 8:08 | 8:03 | 5.0 GB |
+| Free run, tolerance (16 threads, sharing the node) | — | 10:50:46 (91 s a step on average, at most 422 s) | 5.6 GB |
+| Reset run, tolerance (16 threads, sharing the node) | — | 11:15:08 (94 s a step on average, at most 168 s) | 5.7 GB |
+| Compare and plots | 0:37 (WRF-Chem-rule runs only) | 1:00 (all four runs, on a login node) | |
