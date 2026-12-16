@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tolerance mode for the ASTEM subcycle (EarthSciIntegrator D209-D211), in place and idempotent.
+"""Tolerance mode for the ASTEM subcycle (EarthSciIntegrator D209-D211) and particle mixing, in place and idempotent.
 
 usage: set_tolerance_mode.py [--hold-from <derived/astem.rhs.esm>] [--drop NAME ...] [--mesa-previous] <run config> [...]
 
@@ -8,6 +8,21 @@ On a config whose `astem_substeps` subcycle has a `tolerance` (WRF-rule configs,
   - the ASTEM leaf is ROS2 (second order, a W-method) without `freeze`, without `implicit_solve` and
     without WRF's per-gas semi-implicit form (a `Rates.dt_semi` binding is dropped):
     the frozen mass-transfer coefficients lag and make the sub-step first order (D210);
+  - the particle mixing leaf (`particle_mix`) freezes Aerosol.vd_mixed, each section's dry-deposition
+    velocity (run-config `freeze`, EarthSciIntegrator D189): it is held at its value at the start of the
+    mixing step, as WRF-Chem's dry_dep_driver computes ddvel once before vertmx, and the leaf is then linear in
+    the state. The WRF-Chem-rule configs freeze it too (case/apply_mix_fidelity_case.py). Unfrozen, the velocity
+    follows the surface layer's particles through MOSAIC's whole thermodynamics (phase path, ZSR water, MESA's
+    solids, dry and wet size and density) at every Newton iterate, and the Jacobian differentiates through all of
+    it. The chem-column example's free tolerance run failed there at chemistry step 351: the first Newton iterate
+    of the theta step drove section 1's surface organic carbon from 5.4e-12 to -4.2e-11 mol/mol (the Jacobian's
+    derivatives through the deposition velocity, not the mixing, set that increment), the section's dry volume
+    went from 8.6e-9 to -3.2e-9 (organic carbon is most of it) and its wet volume to below zero, so its wet density
+    became its mass over the volume floor and the deposition velocity rose by 0.50 m/s, to the 0.5 m/s cap
+    (the section's surface number loss from 2.1e4 to 6.2e5 per mol per s at the same iterate), and the second
+    Newton increment was three times the first: ConvergenceFailure at the fixed step, at every tolerance and with
+    backward Euler. WRF-Chem never evaluates ddvel at such a state, since it forms it from the state before vertmx.
+    Frozen, the leaf is linear, Newton converges at once and steps 351 and 352 run;
   - `tolerance.hold` lists the regime flags the ASTEM leaf reads (phase, path and case flags decided
     from the state), held over each step-doubling trial so the whole sub-step and both halves use the
     same regime (D209), plus CBMZColumn.conv (already held per step; listing it lets the runtime keep
@@ -43,6 +58,8 @@ HOLD = ["Act.poor", "Conform.poor", "Conform.regime", "Eq.all_liquid", "Eq.all_s
         "Sol.on_nh4cl", "Sol.on_nh4no3", "Sol.prod_nh4cl", "Sol.prod_nh4no3", "CBMZColumn.conv"]
 NOTE = (" 2026-12-08 tolerance mode (EarthSciIntegrator D209-D211): ASTEM leaf ROS2 without freeze, regime "
         "flags held over each step-doubling trial (tolerance.hold){mesa}.")
+NOTE_VD = (" 2026-12-15: particle mixing freezes the section deposition velocity Aerosol.vd_mixed over the mixing step, "
+           "as WRF-Chem computes ddvel once before vertmx (set_tolerance_mode.py).")
 NOTE_REUSE = (" 2026-12-10: tolerance.reuse_jacobian (EarthSciIntegrator D219, ROS2 only): the Jacobian reused per "
               "start point of a step-doubling trial.")
 
@@ -161,6 +178,10 @@ for p in files:
     # WRF-Chem's per-gas semi-implicit update (Rates.dt_semi bound to the sub-step) is WRF's scheme;
     # tolerance mode integrates the instantaneous rates (dt_semi = 0, the default).
     leaf.get("bind_dt", {}).pop("Rates.dt_semi", None)
+    pm = find(d["schedule"], "particle_mix")
+    if pm is None:
+        raise SystemExit(f"{p}: no particle_mix leaf")
+    pm["freeze"] = ["Aerosol.vd_mixed"]
     sub["tolerance"]["hold"] = list(hold)
     sub["tolerance"]["reuse_jacobian"] = True   # EarthSciIntegrator #219 (D219), ROS2 only
     mesas = [n for n in sub["subcycle"]["sequence"] if n.get("solve") == "mesa"]
@@ -172,5 +193,7 @@ for p in files:
         d["description"] = d.get("description", "") + note
     if NOTE_REUSE not in d.get("description", ""):
         d["description"] = d.get("description", "") + NOTE_REUSE
+    if NOTE_VD not in d.get("description", ""):
+        d["description"] = d.get("description", "") + NOTE_VD
     json.dump(d, open(p, "w"), indent=1, ensure_ascii=False)
     print("ok", p, len(hold), "held; MESA nodes", [m.get("id") for m in mesas])

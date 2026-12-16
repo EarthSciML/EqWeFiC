@@ -217,6 +217,13 @@ Each takes a few minutes (no solver runs). What it does, in order:
    | m | `set_tolerance_locate.py t_newton.run.json t_h75_N.run.json --reltol 1e-N` | the "held" configs at 1e-4, 1e-5, 1e-6 |
    | n | `set_tolerance_locate.py t_newton.run.json t_l75_N.run.json --reltol 1e-N --locate` | the "located" configs: switches located, `Rates.route_solid` held too |
 
+   Step k also freezes the particle deposition velocity `Aerosol.vd_mixed` in the particle mixing leaf over the
+   mixing step, as the WRF-Chem-rule configs do (step o) and as WRF-Chem computes it once before vertmx. Unfrozen,
+   the leaf's Newton iteration evaluated it at its iterates through MOSAIC's whole thermodynamics; at the
+   chem-column example's free tolerance run, chemistry step 351, an iterate with negative surface organic carbon in
+   section 1 had a negative dry volume and a deposition velocity at the 0.5 m/s cap, and the fixed step failed to
+   converge (see `set_tolerance_mode.py`).
+
    Other tolerance experiments: `tolerance_variants.py` (leaf algorithm, freeze, fixed sub-steps, MESA warm start
    and residual), `mk_mix.py ... retol` (tolerance-mode mixing: banded Rodas4, `Aerosol.vd_mixed` frozen).
 
