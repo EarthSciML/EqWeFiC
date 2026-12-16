@@ -34,10 +34,14 @@ export WRFCHEM_COLUMN_FORCING := $(FORCING)
 RUN_PLAN_THREADS := $(BUILD)/run_plan_threads
 export MSRUN_SERVE := 1
 
-# These are commits on main.
+# These are commits on main, but EarthSciIntegrator's: the head of EarthSciIntegrator PR #250 (newton.shift,
+# decision D235; branch newton-lm-shift of the ctessum-claude fork, on main at b0c9bce6), which the tolerance mode's
+# shared-ion MESA solve needs (validation/wrfchem-column/run_configs/tolerance_schedule.py, EqWeFiC #97). Once #250
+# is merged, point INTEGRATOR_URL at EarthSciML and INTEGRATOR_REV at a main commit.
 AST_REV := 2c67560b1e2b5bdcef6399b1caaa07f6bdbdb5a0
 DIFF_REV := 2773c5fab7402c8e061c8ddb6477300c3954377e
-INTEGRATOR_REV := b66e252b09359df10149a07d931dd97d65901eef
+INTEGRATOR_URL := https://github.com/ctessum-claude/EarthSciIntegrator.git
+INTEGRATOR_REV := c0eedf274aa84879cf996230a30e97a383936702
 ESD_REV := c0d7fa4c371f91448ff0a04f743e2f96cbc12e2e
 # EqWeFiC's instrumented WRF-Chem (WRF v4.8.0 with JSON dumps around each chemistry process): branch
 # earthsciml-instrumented-chem170-example of the ctessum-claude fork, which is earthsciml-instrumented-chem170 at
@@ -68,7 +72,7 @@ $(SRC)/EarthSciAST/.pin-$(AST_REV):
 $(SRC)/EarthSciASTDiff/.pin-$(DIFF_REV):
 	$(FETCH) https://github.com/EarthSciML/EarthSciASTDiff.git $(DIFF_REV) $(SRC)/EarthSciASTDiff
 $(SRC)/EarthSciIntegrator/.pin-$(INTEGRATOR_REV):
-	$(FETCH) https://github.com/EarthSciML/EarthSciIntegrator.git $(INTEGRATOR_REV) $(SRC)/EarthSciIntegrator
+	$(FETCH) $(INTEGRATOR_URL) $(INTEGRATOR_REV) $(SRC)/EarthSciIntegrator
 $(ESD_ROOT)/.pin-$(ESD_REV):
 	$(FETCH) https://github.com/EarthSciML/EarthSciDiscretizations.git $(ESD_REV) $(ESD_ROOT)
 $(WRF)/.pin-$(WRF_REV):
