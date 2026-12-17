@@ -27,7 +27,7 @@ sudo apt-get install build-essential git cmake gfortran m4 flex bison tcsh perl 
     libnetcdf-dev libnetcdff-dev netcdf-bin libhdf5-dev libtirpc-dev python3 python3.12-venv
 ```
 
-Clone EqWeFiC and enter the example directory. The first build needs internet access and downloads 31 GB of input data. Allow about 160 GB of RAM, 70 GB of disk and five hours for the default 3-hour run (a day for the 24-hour one); see [Cost](#cost).
+Clone EqWeFiC and enter the example directory. The first build needs internet access and downloads 31 GB of input data. Allow about 110 GB of RAM, 70 GB of disk and three and a half hours for the default 3-hour run; see [Cost](#cost).
 
 ```sh
 git clone https://github.com/EarthSciML/EqWeFiC.git
@@ -151,7 +151,7 @@ The convective rain's domain sum is 18,536 mm against WRF's 18,467 mm at 24 h (+
 
 ## Verification
 
-The example was run from a fresh clone of this branch in an Ubuntu 24.04 container with exactly the packages listed above, on Slurm (AMD EPYC 7713 nodes), on 2026-12-16. `make build inputs` fetched every pinned source, built `esm` (0.20.1), WRF and WPS, downloaded and checked the geography and all 31 ERA5 files, and ran geogrid, `compute_gwdo.py`, `era5_to_int`, metgrid, `real.exe` and the one-step `wrf.exe`. `make case`, `make plan` (3 h and 30 min), `make reference` (3 h and 30 min) and `make run` and `make compare` @RUNS@ followed.
+The example was run from this branch's files with an empty build directory, in an Ubuntu 24.04 container with exactly the packages listed above, on Slurm (AMD EPYC 7713 nodes), on 2026-12-16. `make build inputs` fetched every pinned source, built `esm` (0.20.1), WRF and WPS, downloaded and checked the geography and all 31 ERA5 files, and ran geogrid, `compute_gwdo.py`, `era5_to_int`, metgrid, `real.exe` and the one-step `wrf.exe`. `make case`, `make plan`, `make reference`, `make run` and `make compare` followed, for the default 3 hours and for `RUN_MINUTES=30`.
 
 **Against the committed inputs.** The committed S5 runs were made from the same data and namelists with WPS 4.3's geogrid and metgrid in another container and WRF built with its legacy `configure -r8` (`data/eqwefic/notes/conus_scoping.md` §9.1). This example's files are not bitwise the same:
 
@@ -161,7 +161,14 @@ The example was run from a fresh clone of this branch in an Ubuntu 24.04 contain
 
 WRF from these inputs (`make reference`) follows the committed reference to 4e-5 for the first half hour, then the difference grows as any round-off difference does on this case: max/max 1.4e-3 in U at 1 h, 5.5e-2 at 2 h and 9.8e-2 at 3 h, with W at 0.32 and θ_m at 6e-3. That is as large as EqWeFiC's own difference from WRF after 2 hours, so the field errors this example reproduces from its own inputs should agree with the tables above through the first hour and statistically after that. The domain rain sums agree to 0.1% at every hour (RAINC 795.2 against 794.3 mm at 3 h, RAINNC 1167.1 against 1167.3).
 
-@RUNRESULTS@
+**This example's results.** Through the first hour, `make compare` gives the committed run's errors to every digit printed in [Results](#results): at 30 minutes U 8.22e-2, V 5.58e-2, W 0.320, θ_m 2.66e-2, MU 3.60e-2 and q_v 0.100, and at 1 hour 7.27e-2, 6.01e-2, 0.302, 2.89e-2, 4.30e-2 and 0.123. After that the two differ as their references do:
+
+| Time | U | V | W | θ_m | MU | q_v | θ_m RMS (K) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 h | 8.5e-2 | 5.5e-2 | 0.33 | 6.5e-3 | 1.9e-2 | 5.4e-2 | 0.027 |
+| 3 h | 8.2e-2 | 0.14 | 0.33 | 7.9e-3 | 1.7e-2 | 7.1e-2 | 0.026 |
+
+The convective rain's domain sum is 279.3, 566.4 and 793.9 mm at 1, 2 and 3 hours, against this example's WRF's 281.9, 568.0 and 795.2 mm, in 699 raining columns against 700 at 3 hours.
 
 ## Cost
 
@@ -173,13 +180,14 @@ Everything here runs on one thread, as WRF does. The EqWeFiC times are for the n
 | `make data` | about 35 min | | | this example, network-bound (28 GB of ERA5 from AWS at about 1 file a minute) |
 | `make inputs` | 7 min | 6 min | 0.9 GB | this example, WPS, `real.exe` and the one-step `wrf.exe` |
 | `make plan`, 3 h | 1 h 30 min | 5281 s | 103.3 GB | this example, load 10 |
-| `make run`, 3 h | @RUN180@ |
+| `make run`, 3 h | 48 min | 2749 s | 61.9 GB | this example, load 23, with `make compare` (262 s loading the plan, 2598 s integrating) |
+| `make run`, 30 min | 14 min | 775 s | 61.9 GB | this example, load 63, with `make compare` |
 | `make reference`, 3 h | 4 min | 221 s | 1.0 GB | this example, load 24 |
 | `make plan`, 24 h | 2 h 10 min | | 103 GB | committed run c (job 13233108), load 56 |
 | `make run`, 24 h | 18 h 50 min | 64,936 s | 149 GB | committed run c (job 13233108), load 56 |
 | `make reference`, 24 h | 14 min | 779 s | 0.9 GB | committed reference on an Intel Xeon 8358 |
 
-The committed run c used the binary EarthSciAST `1407a14c2` + #1053 with the EarthSciIntegrator of 2026-12-15; this example's pins are later commits on the same main branches. The committed 3-hour run c took 2 h 13 min to plan and 2 h 31 min (8274 s of CPU) to run, with the same 103 GB and 144 GB peaks, at load 60. A plan's cost hardly depends on the run length (the 30-minute plan took 1 h 42 min and 101 GB). 
+The 24-hour rows are the committed run c, which used the binary EarthSciAST `1407a14c2` + #1053 with the EarthSciIntegrator of 2026-12-15; this example's pins are later commits on the same main branches. On that binary the 3-hour run took 2 h 31 min (8274 s of CPU) and 144 GB at load 60, three times this example's time and more than twice its memory. The pinned EarthSciAST adds [#1058](https://github.com/EarthSciML/EarthSciAST/pull/1058), which tiles the taped right-hand sides by column; that is the likely source of the difference, though it was not measured on its own. The 24-hour run has not been repeated on the pinned commits, so expect it to take less than the time and memory shown. A plan's cost hardly depends on the run length (the 30-minute plan took 1 h 42 min and 101 GB), and planning, not the run, sets the memory needed.
 
 Planning costs more than it did: EarthSciAST `303c9a36a` planned the stage before cumulus in 51 minutes and 58.5 GB. The increase came with EarthSciIntegrator [#232](https://github.com/EarthSciML/EarthSciIntegrator/pull/232) (what observed arguments' definitions read at other cells), and a fix is in progress; EarthSciAST #1053 already took a third off it.
 
