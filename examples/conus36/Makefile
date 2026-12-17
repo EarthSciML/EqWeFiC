@@ -14,6 +14,9 @@ GEOG := $(DATA)/WPS_GEOG
 ERA5 := $(DATA)/era5
 PY := $(BUILD)/venv/bin/python
 ESM := $(BUILD)/target/release/esm
+SRC_XLA := $(BUILD)/src-xla
+ESM_XLA := $(BUILD)/target-xla/release/esm
+XLA_EXT := $(BUILD)/xla/xla_extension-0.11.0-cpu/xla_extension
 MODEL := eqweather_real_cu_conus36
 JOBS ?= 2
 PYTHON3 ?= python3
@@ -29,6 +32,12 @@ OUT := $(BUILD)/out-$(TAG)
 REF := $(BUILD)/wrf-$(TAG)
 COMPARE := $(BUILD)/compare-$(TAG)
 STORE := $(OUT)/$(if $(filter 180,$(HISTORY_S)),out_steps.zarr,out_hourly.zarr)
+# The XLA run (make run-xla) integrates the same case and plan with every operator's right-hand side compiled by
+# XLA, into its own plan copy, output and comparison.
+PLAN_XLA := $(BUILD)/plan-xla-$(TAG)
+OUT_XLA := $(BUILD)/out-xla-$(TAG)
+COMPARE_XLA := $(BUILD)/compare-xla-$(TAG)
+STORE_XLA := $(OUT_XLA)/$(notdir $(STORE))
 
 # WRF's initial and boundary files (real.exe) and its history at the initial time (wrf.exe, one step).
 REAL := $(BUILD)/real
@@ -41,6 +50,8 @@ export ESD_ROOT := $(SRC)/EarthSciDiscretizations
 export OMP_NUM_THREADS := 1
 export OPENBLAS_NUM_THREADS := 1
 export RAYON_NUM_THREADS := 1
+# Keep XLA's CPU backend on one thread as well.
+export XLA_FLAGS := --xla_cpu_multi_thread_eigen=false
 
 # These are commits on main. AST_REV includes EarthSciAST #1053 (fdfe32d0d, shared subtrees when stacking a
 # recurrence group) and #1058 (adb93f1a2, taped right-hand sides tiled by column); INTEGRATOR_REV includes
@@ -50,6 +61,11 @@ AST_REV := a0962e812caf9e7b5d90d2c27fc093c2f242f15f
 DIFF_REV := 371f13f528d038b166f5879e550f8fd38f13085c
 INTEGRATOR_REV := d3118ca7bc8877092ec996ed52b6697269684b8f
 ESD_REV := 2ecea9e3891a4a46c842dfbee5aecf1f89cdf6aa
+# The XLA build: EarthSciAST AST_REV plus the XLA lowering of recurrence sweeps (EarthSciML/EarthSciAST #1067, branch
+# xla-sweep of the ctessum-claude fork, which is still named EarthSciSerialization), without which the surface
+# layer's secant iteration is refused under --compiler xla. EarthSciASTDiff and EarthSciIntegrator are the pins above.
+AST_XLA_URL := https://github.com/ctessum-claude/EarthSciSerialization.git
+AST_XLA_REV := 21e6dfcce4fe5256c8de91e72dd9c691bc36c24d
 # WRF v4.8.0, WPS v4.7.0 (which carries util/compute_gwdo.py) and NCAR's era5_to_int.
 WRF_REV := 06d4240ae989cc3e50af412bb472df3d9048783c
 WPS_REV := 5feccecd63384381b6942371c7a837f66e4ccb84
@@ -59,7 +75,7 @@ GEOG_URL := https://www2.mmm.ucar.edu/wrf/src/wps_files
 
 FETCH := $(ROOT)/examples/thunderstorm/fetch.sh
 
-.PHONY: run plan inputs case build reference compare data clean
+.PHONY: run plan inputs case build reference compare data clean build-xla plan-xla run-xla compare-xla
 run: $(OUT)/run.done
 plan: $(PLAN)/plan.done
 inputs: $(WRFINPUT) $(INIT)/init.done
@@ -72,6 +88,14 @@ compare: $(OUT)/run.done $(REF)/wrf.done $(BUILD)/python.done
 	$(PY) $(ROOT)/tools/compare_real_run.py $(STORE) $(WRFINPUT) $(REF) --md $(COMPARE)/fields.md \
 	    --classes $(COMPARE)/thm_by_land_class.md
 	$(PY) $(ROOT)/tools/compare_real_surface.py $(STORE) $(REF) --md $(COMPARE)/surface.md
+build-xla: $(ESM_XLA)
+plan-xla: $(PLAN_XLA)/plan.done
+run-xla: $(OUT_XLA)/run.done
+compare-xla: $(OUT_XLA)/run.done $(REF)/wrf.done $(BUILD)/python.done
+	mkdir -p $(COMPARE_XLA)
+	$(PY) $(ROOT)/tools/compare_real_run.py $(STORE_XLA) $(WRFINPUT) $(REF) --md $(COMPARE_XLA)/fields.md \
+	    --classes $(COMPARE_XLA)/thm_by_land_class.md
+	$(PY) $(ROOT)/tools/compare_real_surface.py $(STORE_XLA) $(REF) --md $(COMPARE_XLA)/surface.md
 
 # ---------------------------------------------------------------- sources and builds
 $(SRC)/EarthSciAST/.pin-$(AST_REV):
@@ -89,8 +113,20 @@ $(WPS)/.pin-$(WPS_REV):
 $(SRC)/era5_to_int/.pin-$(ERA5_TO_INT_REV):
 	$(FETCH) https://github.com/NCAR/era5_to_int.git $(ERA5_TO_INT_REV) $(SRC)/era5_to_int
 
+$(SRC_XLA)/EarthSciAST/.pin-$(AST_XLA_REV):
+	$(FETCH) $(AST_XLA_URL) $(AST_XLA_REV) $(SRC_XLA)/EarthSciAST
+
 $(ESM): build-cli.sh cli-cargo-lock.patch $(addprefix $(SRC)/,EarthSciAST/.pin-$(AST_REV) EarthSciASTDiff/.pin-$(DIFF_REV) EarthSciIntegrator/.pin-$(INTEGRATOR_REV))
 	CARGO_BUILD_JOBS=$(JOBS) ./build-cli.sh $(BUILD)
+
+# The prebuilt XLA CPU library, checksum-verified by EarthSciAST's own script.
+$(XLA_EXT)/.done: $(SRC_XLA)/EarthSciAST/.pin-$(AST_XLA_REV)
+	$(SRC_XLA)/EarthSciAST/scripts/fetch-xla-extension.sh --variant cpu --dest $(BUILD)/xla
+	touch $@
+
+$(ESM_XLA): build-cli-xla.sh cli-cargo-lock.patch $(XLA_EXT)/.done $(SRC_XLA)/EarthSciAST/.pin-$(AST_XLA_REV) \
+    $(addprefix $(SRC)/,EarthSciASTDiff/.pin-$(DIFF_REV) EarthSciIntegrator/.pin-$(INTEGRATOR_REV))
+	CARGO_BUILD_JOBS=$(JOBS) XLA_EXTENSION_DIR=$(XLA_EXT) ./build-cli-xla.sh $(BUILD)
 
 $(BUILD)/python.done: requirements.txt
 	$(PYTHON3) -m venv $(BUILD)/venv
@@ -216,6 +252,18 @@ $(OUT)/run.done: $(PLAN)/plan.done
 	rm -rf $(OUT)
 	mkdir -p $(OUT)
 	$(ESM) run $(PLAN) > $(OUT)/run.log 2>&1
+	touch $@
+
+# The XLA runner of the same plan. --compiler xla changes how each operator's right-hand side is evaluated, not the
+# plan, so plan-xla copies the native plan with its output sinks moved to OUT_XLA instead of planning again (1.5 h).
+$(PLAN_XLA)/plan.done: $(PLAN)/plan.done retarget_plan.py
+	$(PYTHON3) retarget_plan.py $(PLAN) $(PLAN_XLA) $(OUT_XLA)
+	touch $@
+
+$(OUT_XLA)/run.done: $(PLAN_XLA)/plan.done $(ESM_XLA)
+	rm -rf $(OUT_XLA)
+	mkdir -p $(OUT_XLA)
+	$(ESM_XLA) run $(PLAN_XLA) --compiler xla > $(OUT_XLA)/run.log 2>&1
 	touch $@
 
 # ---------------------------------------------------------------- the WRF reference

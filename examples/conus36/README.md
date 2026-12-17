@@ -193,6 +193,23 @@ Planning costs more than it did: EarthSciAST `303c9a36a` planned the stage befor
 
 The build directory holds about 70 GB after a 3-hour run and its reference: 59 GB of input data (the geography archive and its unpacked tree, and ERA5), 3 GB of sources and binaries, 1.2 GB of plan, 1.4 GB of EqWeFiC output and 4.5 GB of WRF history.
 
+## XLA compiler
+
+`make run-xla` integrates the same case and plan with every operator's right-hand side compiled by XLA (`esm run --compiler xla`) instead of the native tape. It uses a second CLI, built in `.build/target-xla` by `build-cli-xla.sh`. That CLI's EarthSciAST is the pinned main commit plus [EarthSciAST #1067](https://github.com/EarthSciML/EarthSciAST/pull/1067), which lowers recurrence sweeps to XLA, from the `xla-sweep` branch of the ctessum-claude fork. Without #1067 the surface layer's secant iteration (`Sfc.secant`) is refused under `--compiler xla`. EarthSciASTDiff and EarthSciIntegrator are the native pins.
+
+The build downloads the prebuilt XLA CPU library (xla_extension 0.11.0, checksum-verified by EarthSciAST's `scripts/fetch-xla-extension.sh`) and generates its bindings with bindgen, so it also needs libclang. On Ubuntu, install it with `sudo apt-get install libclang-dev`.
+
+The compiler changes how each operator's right-hand side is evaluated, not the plan, and the run config needs no change. `make plan-xla` therefore copies the native plan with its output sinks moved to `.build/out-xla-<minutes>min` (`retarget_plan.py`), so it does not plan again. `make compare-xla` writes the same tables as `make compare` to `.build/compare-xla-<minutes>min`.
+
+| Command | Result |
+| --- | --- |
+| `make build-xla` | Builds `.build/target-xla/release/esm` |
+| `make plan-xla` | Copies the plan to `.build/plan-xla-<minutes>min` |
+| `make run-xla` | Writes the forecast to `.build/out-xla-<minutes>min` |
+| `make compare-xla` | Compares it with WRF in `.build/compare-xla-<minutes>min` |
+
+The Makefile sets `XLA_FLAGS=--xla_cpu_multi_thread_eigen=false`, which keeps XLA on one thread like the other runs.
+
 ## Another runner
 
-`make run` uses EarthSciIntegrator's native tape runner (`esm run`). A second runner of the same plan, such as a `make run-julia`, fits beside it the way `make run-xla` does in the thunderstorm example: its own output directory under `.build` and its own completion marker, a `compare-julia` target that points `STORE` at its output, and `.NOTPARALLEL` if it writes the plan's output store.
+`make run` uses EarthSciIntegrator's native tape runner (`esm run`), and `make run-xla` the XLA compiler. A further runner of the same plan, such as a `make run-julia`, fits beside them the way `make run-xla` does: its own output directory under `.build` and its own completion marker, a `compare-julia` target that points `STORE` at its output, and `.NOTPARALLEL` if it writes the plan's output store.
