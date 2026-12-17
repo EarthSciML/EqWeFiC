@@ -56,7 +56,9 @@ evaluates both branches), and in the WRF-Chem-rule mode the branch not taken is 
 electrolytes, MESA's phase decision and the activity coefficients with their MTEM tables) behind phase_route_mix,
 phase_route_solid, r_solid_start and dp_wet, which the maps hysw_store, form_electrolytes and mesa_restart and the
 non-volatile stage's held inputs then evaluated for nothing. The switch stays a parameter with the mode's value
-as its default (the coupled document's own inline tests set it), but in the case nothing reads it any more.
+as its default (the coupled document's own inline tests set it). An equation that would fold to a constant is
+left as it is (dr_solid in the tolerance mode): a state whose tendency is a constant leaves the operator that
+advances it, which changes the plan rather than what it evaluates.
 """
 import json
 import sys
@@ -110,11 +112,26 @@ def fold(e, values):
     return e
 
 
+def names_a_variable(e):
+    """Whether e reads anything: a variable, or an index name of a reduction or array expression."""
+    if isinstance(e, str):
+        return True
+    if isinstance(e, list):
+        return any(names_a_variable(x) for x in e)
+    if isinstance(e, dict):
+        return any(names_a_variable(e[k]) for k in ("args", "expr") if k in e)
+    return False
+
+
 def fold_switches(model, values):
     """Fold the switches into every equation of model whose right-hand side names one; the names folded."""
     folded = []
     for eq in model.get("equations", []):
         rhs = fold(eq["rhs"], values)
+        if rhs != eq["rhs"] and not names_a_variable(rhs):
+            # Left as it is: a right-hand side that folds to a constant (dr_solid in the tolerance mode) would take
+            # its state out of the operator that advances it, which changes the plan, not only what it evaluates.
+            continue
         if rhs != eq["rhs"]:
             eq["rhs"] = rhs
             folded.append(eq["lhs"] if isinstance(eq["lhs"], str) else json.dumps(eq["lhs"]))
@@ -160,9 +177,6 @@ def main():
                                 "transform": "param_to_var", "description": f"the {mode} mode's value"})
     # The coupled document's own switches folded into the Aerosol equations that read them (see the top)
     folded = fold_switches(doc["models"]["Aerosol"], own)
-    left = [v for v in own if v in json.dumps(doc["models"]["Aerosol"]["equations"])]
-    if left:
-        raise SystemExit(f"switches {left} are still read after folding: a reader this fold does not reduce")
     # MESA's residual: MOSAIC's rate for its relaxation (wrf-chem), the complementarity residual for a converged
     # semismooth Newton solve (tolerance), where the case mounts MESA's unknown and the column has it
     if "Mesa" in doc["models"] and has_var(case, doc, "GasParticle", "mesa_rate_cp"):
