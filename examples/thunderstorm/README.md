@@ -107,6 +107,41 @@ The remaining 212 s are the integrator's own work outside the documents: linear 
 
 **Accuracy:** against WRF, the field errors in the first hour are below 4e-5 for the dynamics fields and below 4e-4 for the hydrometeors. At two hours they have grown chaotically to between 1e-3 and 3e-2, the same as the first XLA version's. The XLA and native-tape runs of the XLA build agree to 1e-5 at one hour and 2e-3 at two.
 
+## Julia planner and runtime
+
+`make run-julia` plans the same run config with EarthSciIntegrator.jl's planner and runs it with its runtime. The runtime builds each derived document with EarthSciAST.jl's native compiler. It uses Julia 1.13 (`JULIA=/path/to/julia` to choose one) and three sources pinned in the Makefile from branches of the ctessum-claude forks that are not yet on main:
+
+- **EarthSciIntegrator:** the Julia planner writes the acoustic step's `split_jacobian` document. The runtime stores the implicit acoustic stage's Jacobian as independent column blocks, not as a dense matrix. A document's slot map and layout are kept per variable, not per element, and an operator's switching documents are built only when an adaptive leaf asks for them.
+- **EarthSciAST:** type-stable cell loops in the program build.
+- **EarthSciASTDiff:** a main commit.
+
+The registered packages are those of `julia/Manifest.toml`, in a depot under `.build`. The plan uses the XLA build's EarthSciDiscretizations checkout.
+
+| Command | Result |
+| --- | --- |
+| `make julia-env` | Fetches the sources and precompiles the environment (about 30 minutes the first time on an AMD EPYC 7713; the plan and the run then load the cache) |
+| `make plan-julia` | Saves the Julia planner's plan in `.build/plan-julia` |
+| `make run-julia` | Writes the forecast snapshots to `.build/out-julia.zarr` |
+| `make compare-julia` | Creates `.build/esm-julia.nc` and compares it with `.build/wrf.nc` and with the Rust run's `.build/esm.nc` |
+| `make julia-clean` | Removes the Julia sources, environment, depot, plan and run |
+
+The tape, XLA and Julia runs share the plan's output store, so `make` runs them one at a time.
+
+**Status: the Julia run does not yet complete.** The plan and the build work, but the first step runs out of memory. These figures are from 2026-12-17, with five 4 s steps, one thread and an AMD EPYC 7713 node at load average about 100 of 128 cores:
+
+| Step | Wall time | Peak RSS |
+| --- | ---: | ---: |
+| `make plan-julia` | 72 min (28 min with the main-branch EarthSciDiscretizations pin) | 10.1 GB |
+| Building the run from the plan (22 derived documents) | 23 min | 57.4 GB |
+| First step | killed: out of memory at 200 GB after about 1 h 50 min | > 200 GB |
+
+The first evaluation of the WSM6 sedimentation map (`mp_fallout.map.esm`) compiles its generated code. That compile did not finish:
+
+- **In the run:** it took the run's memory from 57 GB to the 200 GB limit in about 1 h 50 min, still inside Julia's lowering of a generated function.
+- **Standalone:** it ran for more than 40 minutes with that document alone.
+
+Its four tendency equations, `Sed.dq*_dt`, have about 73,000 expression nodes each, nest 52 deep and contain 745 `faq`s. With the main-branch EarthSciDiscretizations pin the document is the O(N²) form, and building it took longer than 30 minutes and more than 80 GB before its first evaluation. Until EarthSciAST.jl's native compiler handles this document, `make run-julia` stops there and writes no accuracy figures. The Rust run takes 9 min 23 s and 15.4 GB to plan and 151 s to load the plan; see [Cost](#cost).
+
 ## Cost
 
 Measured on 2026-12-05 and 2026-12-06 with one thread each, using the same build and the same `.build` inputs. The EqWeFiC forecast ran on an Intel Xeon Gold 6248 (2.5 GHz) and WRF on an Intel Xeon Platinum 8358 (2.6 GHz). The plan was timed on the same grid and binary with a five-minute end time instead of two hours.
