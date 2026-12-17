@@ -304,6 +304,125 @@ julia-compare: $(JL_RUNS)/free-wrf-chem.done $(JL_RUNS)/reset-wrf-chem.done $(RU
 	$(PY) compare.py $(BUILD) $(JL_RUNS) $(BUILD)/compare-julia
 	$(PY) compare_runtimes.py $(JL_RUNS) $(RUNS) $(BUILD)/compare-julia/runtimes.txt
 
+# ---------------------------------------------------------------- the benchmark
+# make bench, on one thread: WRF-Chem's own time per column and step for each process this column computes (wrf.exe
+# without its JSON dumps, as built and with gaschem_onoff, aerchem_onoff and vertmix_onoff set to 0 in turn), and for
+# each runner the load time, the first step and the mean of the later steps of BENCH_STEPS of the reset run in the
+# WRF-Chem-rule mode (each step started from WRF-Chem's state, through run_plan --serve), with the ratio to WRF-Chem.
+# The table goes to the terminal and to BENCH_OUT/bench.txt, everything behind it to BENCH_OUT/bench.json, and each
+# step's end state to BENCH_OUT/<runner>-<mode>/out_<step>.json; `bench.py compare` compares two runs (README,
+# "Benchmark").
+BENCH_STEPS ?= 200 201 202 203 204
+BENCH_RUNNERS ?= rust julia
+# The number of tolerance-mode steps (the first of BENCH_STEPS) the Rust runner replays: 0, none, by default, since
+# a step takes about 17 minutes.
+BENCH_TOLERANCE ?= 0
+BENCH_OUT ?= $(BUILD)/bench/out
+# Each run times WRF-Chem too, into BENCH_OUT/wrf, so that both are timed on one machine at one time. BENCH_WRF, the
+# directory of an earlier such measurement (its wrf.json), reuses it instead.
+BENCH_WRF ?=
+# A command prefix for wrf.exe, for example WRF_EXEC='apptainer exec <image>' when WRF-Chem was built in a container.
+WRF_EXEC ?=
+# How many times each WRF-Chem run is made (the four runs in turn, about 3.5 minutes); a step's time is its shortest.
+BENCH_WRF_REPEAT ?= 2
+# The checkouts the runners are built from. Empty means the example's pins: the Rust runner is then the example's
+# run_plan, and the Julia runner runs in the example's julia-env. INTEGRATOR_DIR, AST_DIR and ASTDIFF_DIR set the
+# sources of both runners, and JL_INTEGRATOR_DIR, JL_AST_DIR and JL_ASTDIFF_DIR those of the Julia runner alone. A
+# repository left empty while another is set is the example's pin of it.
+INTEGRATOR_DIR ?=
+AST_DIR ?=
+ASTDIFF_DIR ?=
+JL_INTEGRATOR_DIR ?= $(INTEGRATOR_DIR)
+JL_AST_DIR ?= $(AST_DIR)
+JL_ASTDIFF_DIR ?= $(ASTDIFF_DIR)
+# The recipes run the runners in the case's directory, so every directory given is made absolute here.
+BENCH_OUT_DIR := $(abspath $(BENCH_OUT))
+BENCH_WRF_DIR := $(abspath $(or $(BENCH_WRF),$(BENCH_OUT_DIR)/wrf))
+BENCH_BUILD := $(BUILD)/bench/build
+BENCH_REQ := $(BENCH_OUT_DIR)/requests
+BENCH_THREADS_ENV := OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
+    JULIA_NUM_THREADS=1
+
+# A runner <r> of BENCH_RUNNERS is BENCH_CMD_<r>, a command that speaks run_plan --serve (bench.py adds
+# `--serve <plan>`), on one thread; BENCH_DEPS_<r>, what it needs built; and BENCH_REPOS_<r>, the checkouts it is
+# built from, recorded with its times. The WebAssembly runner is to be added as one more.
+ifeq ($(INTEGRATOR_DIR)$(AST_DIR)$(ASTDIFF_DIR),)
+BENCH_RS_INTEGRATOR := $(SRC)/EarthSciIntegrator
+BENCH_RS_AST := $(SRC)/EarthSciAST
+BENCH_RS_ASTDIFF := $(SRC)/EarthSciASTDiff
+BENCH_CMD_rust := $(RUN_PLAN) --threads 1
+BENCH_DEPS_rust := $(RUN_PLAN)
+else
+BENCH_RS_INTEGRATOR := $(abspath $(or $(INTEGRATOR_DIR),$(SRC)/EarthSciIntegrator))
+BENCH_RS_AST := $(abspath $(or $(AST_DIR),$(SRC)/EarthSciAST))
+BENCH_RS_ASTDIFF := $(abspath $(or $(ASTDIFF_DIR),$(SRC)/EarthSciASTDiff))
+BENCH_CMD_rust := $(BENCH_BUILD)/rust/target/release/examples/run_plan --threads 1
+BENCH_DEPS_rust := bench-build-rust
+endif
+# The pins of the repositories not given (fetched if missing).
+BENCH_RS_PINS := $(if $(INTEGRATOR_DIR),,$(SRC)/EarthSciIntegrator/.pin-$(INTEGRATOR_REV)) \
+    $(if $(AST_DIR),,$(SRC)/EarthSciAST/.pin-$(AST_REV)) $(if $(ASTDIFF_DIR),,$(SRC)/EarthSciASTDiff/.pin-$(DIFF_REV))
+BENCH_REPOS_rust := EarthSciIntegrator=$(BENCH_RS_INTEGRATOR) EarthSciAST=$(BENCH_RS_AST) \
+    EarthSciASTDiff=$(BENCH_RS_ASTDIFF)
+
+ifeq ($(JL_INTEGRATOR_DIR)$(JL_AST_DIR)$(JL_ASTDIFF_DIR),)
+BENCH_JL_INTEGRATOR := $(JL_SRC)/EarthSciIntegrator
+BENCH_JL_AST := $(JL_SRC)/EarthSciAST
+BENCH_JL_ASTDIFF := $(SRC)/EarthSciASTDiff
+BENCH_JL_ENV := $(JL_ENV)
+BENCH_DEPS_julia := $(BUILD)/julia-env.done
+else
+BENCH_JL_INTEGRATOR := $(abspath $(or $(JL_INTEGRATOR_DIR),$(JL_SRC)/EarthSciIntegrator))
+BENCH_JL_AST := $(abspath $(or $(JL_AST_DIR),$(JL_SRC)/EarthSciAST))
+BENCH_JL_ASTDIFF := $(abspath $(or $(JL_ASTDIFF_DIR),$(SRC)/EarthSciASTDiff))
+BENCH_JL_ENV := $(BENCH_BUILD)/julia-env
+BENCH_DEPS_julia := bench-julia-env
+endif
+BENCH_JL_PINS := $(if $(JL_INTEGRATOR_DIR),,$(JL_SRC)/EarthSciIntegrator/.pin-$(JL_INTEGRATOR_REV)) \
+    $(if $(JL_AST_DIR),,$(JL_SRC)/EarthSciAST/.pin-$(JL_AST_REV)) \
+    $(if $(JL_ASTDIFF_DIR),,$(SRC)/EarthSciASTDiff/.pin-$(DIFF_REV))
+BENCH_CMD_julia := env JULIA_DEPOT_PATH=$(JL_DEPOT) $(JULIA) --project=$(BENCH_JL_ENV) -t 1 \
+    -L $(CURDIR)/julia/bench_threads.jl $(BENCH_JL_INTEGRATOR)/tools/run_plan.jl --threads 1
+BENCH_REPOS_julia := EarthSciIntegrator=$(BENCH_JL_INTEGRATOR) EarthSciAST=$(BENCH_JL_AST) \
+    EarthSciASTDiff=$(BENCH_JL_ASTDIFF)
+
+BENCH_TOL_STEPS := $(if $(filter-out 0,$(BENCH_TOLERANCE)),$(wordlist 1,$(BENCH_TOLERANCE),$(BENCH_STEPS)))
+BENCH_RESULTS := $(foreach r,$(BENCH_RUNNERS),$(BENCH_OUT_DIR)/$(r)-wrf-chem) \
+    $(if $(BENCH_TOL_STEPS),$(BENCH_OUT_DIR)/rust-tolerance)
+# A runner's rows: serve the requests of mode $(2) through runner $(1).
+define BENCH_SERVE
+	rm -rf $(BENCH_OUT_DIR)/$(1)-$(2)
+	cd $(CASES)/$(2)/couplings && env $(BENCH_THREADS_ENV) $(PY) $(CURDIR)/bench.py serve $(1) $(2) $(CASES)/$(2)/plan \
+	    $(BENCH_REQ)/$(2).jsonl $(BENCH_OUT_DIR)/$(1)-$(2) $(addprefix --repo ,$(BENCH_REPOS_$(1))) -- $(BENCH_CMD_$(1))
+
+endef
+
+.PHONY: bench bench-build-rust bench-julia-env
+bench: $(BUILD)/wrf.done $(BUILD)/reference.done $(BUILD)/python.done $(CASES)/wrf-chem/plan.done \
+    $(if $(BENCH_TOL_STEPS),$(CASES)/tolerance/plan.done) $(foreach r,$(BENCH_RUNNERS),$(BENCH_DEPS_$(r)))
+	mkdir -p $(BENCH_OUT_DIR) $(BENCH_REQ)
+	$(if $(BENCH_WRF),test -s $(BENCH_WRF_DIR)/wrf.json,$(PY) bench.py wrf $(WRF)/main/wrf.exe $(RUN) $(BENCH_WRF_DIR) \
+	    --exec '$(WRF_EXEC)' --repeat $(BENCH_WRF_REPEAT))
+	cd $(CASES)/wrf-chem/couplings && env $(CARRY_wrf-chem) $(PY) $(CURDIR)/bench.py requests $(CASES)/wrf-chem \
+	    $(BENCH_REQ)/wrf-chem.jsonl $(BENCH_STEPS)
+	$(if $(BENCH_TOL_STEPS),cd $(CASES)/tolerance/couplings && env $(CARRY_tolerance) $(PY) $(CURDIR)/bench.py \
+	    requests $(CASES)/tolerance $(BENCH_REQ)/tolerance.jsonl $(BENCH_TOL_STEPS))
+	$(foreach r,$(BENCH_RUNNERS),$(call BENCH_SERVE,$(r),wrf-chem))
+	$(if $(BENCH_TOL_STEPS),$(call BENCH_SERVE,rust,tolerance))
+	$(PY) bench.py table $(BENCH_WRF_DIR) $(BENCH_OUT_DIR)/bench $(BENCH_RESULTS)
+
+bench-build-rust: bench-build-run-plan.sh $(BENCH_RS_PINS)
+	CARGO_BUILD_JOBS=$(JOBS) ./bench-build-run-plan.sh $(BENCH_BUILD)/rust $(BENCH_RS_INTEGRATOR) $(BENCH_RS_AST) \
+	    $(BENCH_RS_ASTDIFF)
+
+bench-julia-env: julia/Project.toml julia/Manifest.toml $(BENCH_JL_PINS) $(BUILD)/python.done
+	mkdir -p $(JL_DEPOT)
+	$(PY) bench.py julia-env $(BENCH_JL_ENV) julia/Project.toml julia/Manifest.toml \
+	    EarthSciAST=$(BENCH_JL_AST)/pkg/EarthSciAST.jl EarthSciASTDiff=$(BENCH_JL_ASTDIFF)/pkg/EarthSciASTDiff.jl \
+	    EarthSciIntegrator=$(BENCH_JL_INTEGRATOR)/julia/EarthSciIntegrator.jl
+	JULIA_DEPOT_PATH=$(JL_DEPOT) $(JULIA) --project=$(BENCH_JL_ENV) \
+	    -e 'using Pkg; Pkg.resolve(); Pkg.instantiate(); Pkg.precompile()'
+
 clean:
 	rm -rf -- "$(CURDIR)/.build"
 

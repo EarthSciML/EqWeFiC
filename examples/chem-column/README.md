@@ -55,6 +55,7 @@ WRF-Chem is EqWeFiC's instrumented WRF v4.8.0, which writes a JSON dump around e
 | `make build-xla` | Builds `.build/target-xla/release/examples/run_plan` with the `xla` feature (see XLA below) |
 | `make COMPILER=xla free-wrf-chem`, and the other three runs | The same runs with every document built by XLA: `.build/runs-xla/*/end_<step>.npz` |
 | `make compare-xla` | Compares the XLA runs with the native ones (`.build/compare-xla-native.txt`) and with WRF-Chem (`.build/compare-xla`) |
+| `make bench` | Times WRF-Chem and the Rust and Julia runners on one thread (see Benchmark below): `.build/bench/out/bench.txt` and `bench.json` |
 | `make clean` | Removes this example's `.build` |
 
 **Forcing.** WRF-Chem dumps every chemistry process of every step (about 28 MB a step). `extract_forcing.py` keeps only what the drivers read, checks that each step's end state equals the history frame of that step, and writes `.build/forcing.npz`; the dumps are then deleted. The validation scripts read that file when `WRFCHEM_COLUMN_FORCING` is set.
@@ -225,3 +226,71 @@ On the same nodes, with 16 threads:
 | Peak memory | 10 GB | 5 GB |
 
 The time goes mostly to the grouped ASTEM subcycle. Each of its groups (one level) evaluates its documents over the whole column, because EarthSciAST's native compiler builds no cell programs for them: `Geo.alpha_p`, a vertical flux divergence, reads neighbouring levels (in `astem.rhs`, `mesa.residual` and `water_diag.map`); `nonvol.rhs` reads a state on no index set; and `mesa.jacobian` has a whole-domain observed that reads a per-level array. The Julia runtime also runs the groups one after another where Rust runs them on threads and batches them.
+
+## Benchmark
+
+`make bench` times, on one thread, what a 60 s chemistry step of this column costs WRF-Chem and each runner of our column, and prints the ratio. It needs what `make compare` builds (WRF-Chem and its run, the WRF-Chem-rule case and plan, `run_plan`) and, for the Julia runner, what `make julia-env` builds; it builds whatever of these is missing.
+
+```sh
+make bench                                   # WRF-Chem, then the Rust and the Julia runner
+make bench BENCH_RUNNERS=rust                # without the Julia runner (about 30 minutes less)
+make bench BENCH_TOLERANCE=1                 # also one tolerance-mode step with the Rust runner
+```
+
+**WRF-Chem.** The example's `wrf.exe` runs all 430 steps without its JSON dumps (`ESM_DUMP` unset) and with one history frame, in copies of the run directory's inputs under `BENCH_OUT/wrf`: once as it is, and once each with `gaschem_onoff`, `aerchem_onoff` and `vertmix_onoff` set to 0 in the namelist. The four runs are made `BENCH_WRF_REPEAT` times in turn (2 by default). A run's time per step is the mean over its steps after step 10 (the first steps read the inputs and warm up) of each step's shortest time over the repeats, from WRF's own `Timing for main` lines: every repeat of a step does the same work, and other programs on the machine only add to it. The table also gives each repeat's own mean. A process's time is the difference between the run as it is and the run without it, divided by the number of columns (the domain is 2 × 2 columns of 59 levels). There is no run without any chemistry to subtract from, since WRF-Chem aborts with `chem_opt = 0`. The processes are those our column computes: gas chemistry (CBM-Z through KPP's Rosenbrock solver), the MOSAIC aerosol, and vertical mixing with dry deposition. Photolysis and aerosol optics are not counted, since our column reads the photolysis rates as input. Every `make bench` times WRF-Chem as well, into `BENCH_OUT/wrf`, so that the ratios compare runs on one machine at one time (the same run differed by 5–15% between busy nodes of one cluster); `BENCH_WRF=<directory>` reuses the `wrf.json` of an earlier run instead. `WRF_EXEC` is a command prefix for `wrf.exe`, for example `WRF_EXEC='apptainer exec <image>'` when WRF-Chem was built in a container. As in `make reference`, the line `SUCCESS COMPLETE WRF` decides whether a run completed, since `wrf.exe` can crash in a library's exit handler after it has finished.
+
+**The runners.** Each runner loads the WRF-Chem-rule plan once and runs steps `BENCH_STEPS` (200 to 204 by default) of the reset run, each started from WRF-Chem's state at that step, through `run_plan --serve` (the requests are the ones `msrun.py` sends, written by `bench.py requests` into `BENCH_OUT/requests`). The times are the runners' own: the load time (building every document of the plan), and for each step the run time, which includes writing its end state to `BENCH_OUT/<runner>-<mode>/out_<step>.json` but not the evaluation of its initial state (reported apart in `result.json`). The first step includes what a runner compiles or sets up on first use, so the table gives it apart from the mean of the later steps. The ratio to WRF-Chem is a later step's time over WRF-Chem's total per column and step. `BENCH_TOLERANCE=<n>` adds the first `n` of those steps in tolerance mode, with the Rust runner only (a Julia tolerance step takes hours on one thread).
+
+**One thread.** The Rust runner runs as `run_plan --threads 1` and the Julia runner as `julia -t 1 tools/run_plan.jl --threads 1`; `julia/bench_threads.jl`, loaded first, prints Julia's thread counts and the BLAS thread count, which the table repeats. Every runner runs with `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS`, `RAYON_NUM_THREADS` and `JULIA_NUM_THREADS` set to 1, and the table lists them. WRF-Chem is the serial build. Other programs on the machine slow the timed programs down, through the memory and caches they share, by a few percent on a quiet node and by 10% or more on a busy one, so a small difference is best measured before and after in one job, more than once. For the same reason the vertical mixing, a difference of about 4 ms between two runs of about 110 ms, is known to about ±0.5 ms per column.
+
+**Other checkouts.** By default the runners are the example's pins: the Rust runner is `.build/target/release/examples/run_plan` and the Julia runner runs in `.build/julia-env`. To time other checkouts of EarthSciIntegrator, EarthSciAST and EarthSciASTDiff, give their directories:
+
+```sh
+make bench INTEGRATOR_DIR=$HOME/src/EarthSciIntegrator AST_DIR=$HOME/src/EarthSciAST BENCH_OUT=.build/bench/my-branch
+make bench BENCH_RUNNERS=julia JL_AST_DIR=$HOME/src/EarthSciAST-julia BENCH_OUT=.build/bench/my-julia-branch
+```
+
+`INTEGRATOR_DIR`, `AST_DIR` and `ASTDIFF_DIR` set the sources of both runners, and `JL_INTEGRATOR_DIR`, `JL_AST_DIR` and `JL_ASTDIFF_DIR` those of the Julia runner alone (until [EarthSciAST #1066](https://github.com/EarthSciML/EarthSciAST/pull/1066) is merged, the Julia runner needs an EarthSciAST that has it). A repository not given is the example's pin of it. With any of the three set, `bench-build-run-plan.sh` builds `run_plan` into `.build/bench/build/rust` from a copy of EarthSciIntegrator's Rust workspace, with the given EarthSciAST and EarthSciASTDiff as path patches, so nothing is written into the checkouts; and `bench.py julia-env` writes a Julia environment in `.build/bench/build/julia-env` whose three path packages are the given directories and whose registered packages are those of `julia/Manifest.toml`, resolved again if the checkouts need it. Both are brought up to date at every `make bench`. The table and `bench.json` record each checkout's commit and how many of its files differ from that commit. Each run writes into `BENCH_OUT` (`.build/bench/out` by default): give each run its own to keep it.
+
+**Output.** The table goes to the terminal and to `BENCH_OUT/bench.txt`, and everything behind it (each run's and each step's times, the commands, the thread settings, the checkouts, the machine) to `BENCH_OUT/bench.json`. `bench.py compare` sets two runs side by side, with the ratio of their later steps, and compares each step's end state between them (the same bits, or the largest relative difference among values at least 1e-3 of their variable's largest):
+
+```sh
+.build/venv/bin/python bench.py compare .build/bench/out/bench.json .build/bench/my-branch/bench.json
+```
+
+**Adding a runner.** A runner is a name in `BENCH_RUNNERS` with three Make variables: `BENCH_CMD_<name>`, a command that speaks `run_plan --serve` on one thread (`bench.py serve` adds `--serve <plan>`); `BENCH_DEPS_<name>`, what it needs built; and `BENCH_REPOS_<name>`, the checkouts it is built from. `bench.py serve` takes any plan and labels its rows with a runner and a mode, so a sweep over tolerance-mode plans adds one row per plan.
+
+**Cost.** On a Xeon Gold 6248 node (one thread for the timed parts, `JOBS=4` for builds):
+
+| Part | Time |
+| --- | --- |
+| WRF-Chem: the four runs, twice (each run 30–60 s) | 6:30 |
+| Rust runner: load and five WRF-Chem-rule steps | 0:35 |
+| Rust runner from other checkouts: first build into `.build/bench/build/rust` | 17:10 |
+| Rust runner from other checkouts: build again with nothing changed | 0:06 |
+| Julia runner: `make julia-env` from an empty depot | 7:30 |
+| Julia runner: start, load (16 minutes), first step (9 minutes) and four more steps | 28:00 |
+| Rust runner: one tolerance-mode step (`BENCH_TOLERANCE=1`) | 18:30 |
+
+**Results.** On 2026-12-17, with the example's pins, on Xeon Gold 6248 nodes that other jobs shared:
+
+| | Quiet node | Busy node | Issue [#264](https://github.com/EarthSciML/EarthSciIntegrator/issues/264) |
+| --- | --- | --- | --- |
+| WRF-Chem as built, ms per step (4 columns) | 109.4 | 114.0 | 109.2 |
+| WRF-Chem with gas chemistry off | 99.2 | 102.3 | 100.1 |
+| WRF-Chem with aerosol off | 56.1 | 57.9 | 56.9 |
+| WRF-Chem with vertical mixing off | 104.2 | 111.8 | 106.0 |
+| Gas chemistry, ms per column and step | 2.5 | 2.9 | 2.3 |
+| Aerosol | 13.3 | 14.0 | 13.1 |
+| Vertical mixing with dry deposition | 1.3 | 0.6 | 0.8 |
+| Total | 17.2 | 17.5 | 16.2 |
+| Rust, WRF-Chem rule: load, s | 14.1 | 16.5 | 12–14 |
+| Rust: first step, s | 3.31 | 4.02 | 3.3 |
+| Rust: later steps, s | 2.12 | 2.38 | 2.13 |
+| Rust: per WRF-Chem | 123 | 136 | 130 |
+| Julia, WRF-Chem rule: load, s | | 967 | 1,190 |
+| Julia: first step, s | | 516 | 729 |
+| Julia: later steps, s | | 28.5 | 18.2 |
+| Rust, tolerance mode: step 200, s | | 1,092 | 1,016 |
+
+The quiet-node column is one repeat of each WRF-Chem run; the busy-node column for WRF-Chem and Rust is one `make bench BENCH_RUNNERS=rust` (two repeats), the Julia row comes from another busy node, and the tolerance step was run with EarthSciIntegrator, EarthSciAST and EarthSciASTDiff at their `main` of that day (`INTEGRATOR_DIR` and the others), whose WRF-Chem-rule end states are those of the example's pins to the last bit (`bench.py compare`). On a busy node the runs slow down by 5–15%, unevenly, so the small differences between WRF-Chem runs are not reliable there (vertical mixing came out at 0.2 ms per column in one such run). The Julia runner's later steps take longer than in #264 because #264 ran newer checkouts of EarthSciIntegrator and EarthSciAST than the example's Julia pins (EarthSciIntegrator with the groups of a grouped subcycle on the Julia executor's threads, decision D238, and EarthSciAST with later work on lane programs). `make bench BENCH_RUNNERS=julia` with `JL_INTEGRATOR_DIR` and `JL_AST_DIR` at those checkouts gave a load of 1,250 s, a first step of 742 s and later steps of 18.2 s (17.5 to 19.0), as in #264.
