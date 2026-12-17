@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Compare the example's runs with WRF-Chem: free-run time series, reset-run scores, gas-plus-particle totals.
 
-  compare.py <build dir>
+  compare.py <build dir> [<runs dir> <output dir>]
 
-Reads the runs in <build>/runs (end_<K>.npz, the chemistry state at the end of step K in WRF-Chem's units), WRF-Chem's
+Reads the runs in <runs dir> (default <build>/runs; end_<K>.npz, the chemistry state at the end of step K in WRF-Chem's units), WRF-Chem's
 one-minute history (frame K is WRF-Chem's chemistry state at the end of step K) and the compact forcing (air mass
-per layer). Writes CSV tables and a text report to <build>/compare and prints the report.
+per layer). Writes CSV tables and a text report to <output dir> (default <build>/compare) and prints the report.
 
 1. Free runs (our chemistry state carried from step to step, with WRF-Chem's meteorology and between-step increments):
    key gases (ppbv) and aerosol mass (ug per kg of dry air, by species and section), at the surface (level 1) and
@@ -125,10 +125,10 @@ def series_values(st, mw, m):
     return out
 
 
-def free_series(build, run, mw, wrf, m):
+def free_series(runs, run, mw, wrf, m):
     rows = []
     for K in range(1, STEPS + 1):
-        o = ours(build / "runs" / run, K)
+        o = ours(runs / run, K)
         if o is None:
             continue
         w = wrf.state(K)
@@ -169,7 +169,7 @@ def free_report(rows, run, lines):
                 lines.append(f"    {name:34s} {cells} | max {abs(e[i]):.1e} (min {K[i]}) | WRF {w[-1]:.4g}")
 
 
-def reset_report(case, outdir, run, mw, lines):
+def reset_report(case, outdir, run, mw, lines, out):
     S = mt.series(outdir, mw)
     if not S:
         return
@@ -193,7 +193,7 @@ def reset_report(case, outdir, run, mw, lines):
             per.append(f"{np.mean(e[sel, 2]):7.1e}" if sel.any() else "      -")
         lines.append(f"  {v:10s} {mt.fmt_ci(e[:, 1], mt.BLOCK):>34s} {mt.fmt_ci(e[:, 2], mt.BLOCK):>34s}  "
                      + " ".join(per))
-    with open(Path(outdir).parent.parent / "compare" / f"{run}-steps.csv", "w", newline="") as f:
+    with open(out / f"{run}-steps.csv", "w", newline="") as f:
         wr = csv.writer(f)
         wr.writerow(["step", "quantity", "signed", "absolute"])
         for v in mt.VARS + ["TSO4"]:
@@ -203,23 +203,24 @@ def reset_report(case, outdir, run, mw, lines):
 
 def main():
     build = Path(sys.argv[1]).resolve()
-    out = build / "compare"
-    out.mkdir(exist_ok=True)
+    runs = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else build / "runs"
+    out = Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else build / "compare"
+    out.mkdir(parents=True, exist_ok=True)
     mw = case_mw(build / "cases/wrf-chem")
     wrf = Wrf(mw)
     m = {K: cp.air_mass(K) for K in range(1, STEPS + 1)}
     lines = ["# Single-column WRF-Chem chem_opt 170 comparison", "",
              "# 1. Free runs against WRF-Chem's history"]
     for run in ("free-wrf-chem", "free-tolerance"):
-        if not (build / "runs" / run).is_dir():
+        if not (runs / run).is_dir():
             continue
-        rows = free_series(build, run, mw, wrf, m)
+        rows = free_series(runs, run, mw, wrf, m)
         with open(out / f"{run}.csv", "w", newline="") as f:
             wr = csv.writer(f)
             wr.writerow(["minute", "quantity", "where", "ours", "wrf_chem"])
             wr.writerows(rows)
         free_report(rows, run, lines)
-        neg = build / "runs" / run / "negatives.json"
+        neg = runs / run / "negatives.json"
         if neg.exists():
             n = json.load(open(neg))["negatives"]
             st = sum(1 for x in n.values() if x.get("count"))
@@ -228,8 +229,8 @@ def main():
                          f"between-step increment), {en} end with one")
     lines += ["", "# 2-3. Reset runs: each step from WRF-Chem's start, against WRF-Chem's change over the step"]
     for run, kind in (("reset-wrf-chem", "wrf-chem"), ("reset-tolerance", "tolerance")):
-        if (build / "runs" / run).is_dir():
-            reset_report(build / "cases" / kind, build / "runs" / run, run, case_mw(build / "cases" / kind), lines)
+        if (runs / run).is_dir():
+            reset_report(build / "cases" / kind, runs / run, run, case_mw(build / "cases" / kind), lines, out)
     text = "\n".join(lines) + "\n"
     (out / "report.txt").write_text(text)
     print(text)

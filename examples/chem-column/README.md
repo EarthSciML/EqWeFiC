@@ -141,3 +141,56 @@ Times are wall-clock times on Intel Xeon Gold 6248 nodes (2.5 GHz, 40 cores). Th
 | Free run, tolerance (16 threads, sharing the node) | — | 10:50:46 (91 s a step on average, at most 422 s) | 5.6 GB |
 | Reset run, tolerance (16 threads, sharing the node) | — | 11:15:08 (94 s a step on average, at most 168 s) | 5.7 GB |
 | Compare and plots | 0:37 (WRF-Chem-rule runs only) | 1:00 (all four runs, on a login node) | |
+
+## The Julia runtime
+
+EarthSciIntegrator's Julia runtime runs the same plans: its `tools/run_plan.jl`, with every derived document built by EarthSciAST.jl's native compiler. It answers `msrun.py`'s requests as Rust's `run_plan --serve` does, so the runs are the same as above with another `RUN_PLAN`.
+
+**Requirements.** Julia 1.13.3 (for example `juliaup add 1.13.3`; the manifest was resolved with it) in addition to the above, and about 9 GB of RAM per run. The environment goes in `.build/julia-env`, with a depot of its own in `.build/julia-depot` (about 0.7 GB), so it does not touch `~/.julia`.
+
+```sh
+make julia-env              # JULIA=<julia command> if `julia` is not 1.13.3
+make julia-run              # the WRF-Chem-rule free and reset runs, in .build/runs-julia
+make julia-compare          # needs the Rust WRF-Chem-rule runs too
+```
+
+`make julia-free-tolerance` and `make julia-reset-tolerance` run the tolerance mode; see the cost below before starting them. After a change of the Julia pins, `make julia-clean` removes the Julia sources, environment and depot.
+
+**Pins.** `julia/Project.toml` and `julia/Manifest.toml` pin the registered packages. The Makefile pins two sources: EarthSciIntegrator at the head of [EarthSciIntegrator #253](https://github.com/EarthSciML/EarthSciIntegrator/pull/253) (open; branch `julia-serve` of the ctessum-claude fork, on main), which adds the Julia `run_plan --serve` and the Julia `newton.chord` and `tolerance.reuse_jacobian` that the tolerance plan uses, and EarthSciAST at the head of [EarthSciAST #1066](https://github.com/EarthSciML/EarthSciAST/pull/1066) (open; branch `fix/chem-column-native` of the ctessum-claude fork, which is named EarthSciSerialization, on main), whose fixes the native compiler needs to build the column's documents. EarthSciASTDiff is the Rust runs' pin.
+
+**Outputs.**
+
+| Command | Result |
+| --- | --- |
+| `make julia-env` | `.build/julia-env` and `.build/julia_run_plan`, the command `msrun.py` runs |
+| `make julia-free-wrf-chem`, `make julia-free-tolerance` | Free runs: `.build/runs-julia/free-*/end_<step>.npz` |
+| `make julia-reset-wrf-chem`, `make julia-reset-tolerance` | Reset runs: `.build/runs-julia/reset-*/end_<step>.npz` |
+| `make julia-run` | Both WRF-Chem-rule runs |
+| `make julia-compare` | `compare.py`'s report on the Julia runs in `.build/compare-julia`, and `.build/compare-julia/runtimes.txt`, the largest difference from the Rust runs per group of quantities |
+
+`compare_runtimes.py` takes the relative difference of every value at every step, |Julia − Rust| / max(|Rust|, f × the largest |Rust| of that quantity at that step), with f = 1e-3 (the scale `compare.py` uses for errors against WRF-Chem) and f = 1e-9.
+
+### Results
+
+Both WRF-Chem-rule runs completed all 430 steps (with the Julia pins before the last two EarthSciIntegrator commits, which change no result: the pinned head reproduces the first six free-run steps bit for bit).
+
+**Reset runs.** Every step starts from WRF-Chem's state, so each step compares the two runtimes directly. Over all 430 steps, every aerosol quantity agrees with the Rust run to 5e-11 (relative, f = 1e-9) and the gases to 4e-5, except two isoprene nitrate species (ISOPN and ISOPP) at the surface, where they are about 1e-22 mol/mol, a millionth of their value aloft; there they differ by up to 1.2. `compare.py`'s reset-run scores against WRF-Chem are the same as the Rust run's to every printed digit.
+
+**Free run.** The two runtimes agree to rounding (2e-10 for the aerosol) up to step 100. From there the difference grows about tenfold every eight steps, starting in section 3's particles at the lowest levels, where the gas-particle split of nitrate, ammonium and chloride is very sensitive to its start (the same swings as against WRF-Chem above). It reaches 1e-3 at step 140 and order one by step 250, in the gas-particle split and the hysteresis water of single cells. This is the free run amplifying rounding differences, not a difference between the runtimes' models: each step of the reset runs agrees to 1e-11. Against WRF-Chem, the Julia free run's largest errors are the same size as the Rust run's: over the column, nitrate 0.45 (Rust 0.38), ammonium 0.020 (0.021), ammonia 0.021 (0.023), nitric acid 4.1e-3 (4.8e-3); the gas-plus-particle totals within 2.0e-5 over the column (Rust 1.2e-5) and 9.7e-5 at the surface (Rust 7.2e-5).
+
+**Tolerance.** The tolerance plans load and run, but a step is too slow to finish: the first free step had not finished after 4 hours 45 minutes (Rust: 96 s on 16 threads, about 5 minutes on one). No tolerance step was compared.
+
+### Cost
+
+On the same nodes, with 16 threads:
+
+| Stage | Julia | Rust |
+| --- | --- | --- |
+| `make julia-env` from an empty depot | 7:30 (fetch, install, precompile) | — |
+| Load a plan (native builds of every document) | 14 minutes (steps-1–2 plan and main plan each) | 13 s |
+| First run after a load (compilation) | 7 minutes | — |
+| WRF-Chem-rule step | 21 s (31–39 s with the earlier pin used for the full runs) | 1.0 s (1.9 s on one thread) |
+| WRF-Chem-rule run, 430 steps | 5:20 (earlier pin; about 3 hours at 21 s a step) | 8:03 |
+| Peak memory | 10 GB | 5 GB |
+
+The time goes mostly to the grouped ASTEM subcycle. Each of its groups (one level) evaluates its documents over the whole column, because EarthSciAST's native compiler builds no cell programs for them: `Geo.alpha_p`, a vertical flux divergence, reads neighbouring levels (in `astem.rhs`, `mesa.residual` and `water_diag.map`); `nonvol.rhs` reads a state on no index set; and `mesa.jacobian` has a whole-domain observed that reads a per-level array. The Julia runtime also runs the groups one after another where Rust runs them on threads and batches them.
