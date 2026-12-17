@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Figures of the comparison (run after compare.py).
 
-  plot.py <build dir>
+  plot.py <build dir> [<compare>]
 
-Reads <build>/compare/{free-wrf-chem,free-tolerance}.csv and reset-*-steps.csv and writes PNG figures to
-<build>/compare/figures:
+Reads <build>/<compare>/{free-wrf-chem,free-tolerance}.csv and reset-*-steps.csv (default compare; compare-xla
+for the XLA compiler's runs) and writes PNG figures to <build>/<compare>/figures:
   gases-column.png, gases-surface.png   key gases over the 430 minutes, WRF-Chem and both free runs
   aerosol-column.png                    aerosol burden by species
   sections-column.png                   dry aerosol burden by size section
@@ -145,7 +145,7 @@ def reset(cdir, out):
 
 
 def main():
-    cdir = Path(sys.argv[1]).resolve() / "compare"
+    cdir = Path(sys.argv[1]).resolve() / (sys.argv[2] if len(sys.argv) > 2 else "compare")
     fdir = cdir / "figures"
     fdir.mkdir(exist_ok=True)
     free = {run: read_free(cdir / f"{run}.csv") for run in RUNS}

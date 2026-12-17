@@ -33,16 +33,37 @@ export WRFCHEM_COLUMN_RUN := $(RUN)
 export WRFCHEM_COLUMN_FORCING := $(FORCING)
 RUN_PLAN_THREADS := $(BUILD)/run_plan_threads
 export MSRUN_SERVE := 1
+# COMPILER=xla runs the four runs with every document of the plans built by EarthSciAST's XLA compiler (run_plan
+# --compiler xla, from the XLA pins below), on the same host stepper, into .build/runs-xla; the cases and plans are
+# the native runs'. compare-xla compares those runs with the native ones and with WRF-Chem.
+COMPILER ?= native
+ifeq ($(COMPILER),xla)
+RUNS := $(BUILD)/runs-xla
+RUN_PLAN_THREADS := $(BUILD)/run_plan_threads_xla
+else ifneq ($(COMPILER),native)
+$(error COMPILER must be native or xla, not $(COMPILER))
+endif
 
-# These are commits on main, but EarthSciIntegrator's: the head of EarthSciIntegrator PR #250 (newton.shift,
-# decision D235; branch newton-lm-shift of the ctessum-claude fork, on main at b0c9bce6), which the tolerance mode's
-# shared-ion MESA solve needs (validation/wrfchem-column/run_configs/tolerance_schedule.py, EqWeFiC #97). Once #250
-# is merged, point INTEGRATOR_URL at EarthSciML and INTEGRATOR_REV at a main commit.
+# Commits on each repository's main. EarthSciIntegrator's includes PR #250 (newton.shift, decision D235), which the
+# tolerance mode's shared-ion MESA solve needs (validation/wrfchem-column/run_configs/tolerance_schedule.py).
 AST_REV := 2c67560b1e2b5bdcef6399b1caaa07f6bdbdb5a0
 DIFF_REV := 2773c5fab7402c8e061c8ddb6477300c3954377e
-INTEGRATOR_URL := https://github.com/ctessum-claude/EarthSciIntegrator.git
-INTEGRATOR_REV := c0eedf274aa84879cf996230a30e97a383936702
+INTEGRATOR_URL := https://github.com/EarthSciML/EarthSciIntegrator.git
+INTEGRATOR_REV := d3118ca7bc8877092ec996ed52b6697269684b8f
 ESD_REV := c0d7fa4c371f91448ff0a04f743e2f96cbc12e2e
+# The XLA run_plan (COMPILER=xla) builds from its own pins: EarthSciAST with EarthSciAST PR #1064 (recurrence sweeps
+# and branch joins in the XLA emitter; branch xla-chem-column of the ctessum-claude fork, EarthSciSerialization by
+# name) and EarthSciIntegrator with PR #251 (run_plan --compiler; branch run-plan-compiler of the ctessum-claude
+# fork). Both are on main at commits after the native pins; the native build is unchanged. Once both are merged, point
+# the URLs at EarthSciML and the revisions at main commits. XLA_EXTENSION_VERSION is the prebuilt xla_extension
+# release that EarthSciAST's scripts/fetch-xla-extension.sh fetches and checks.
+XLA_AST_URL := https://github.com/ctessum-claude/EarthSciSerialization.git
+XLA_AST_REV := 0f8d546f45e515d9acf5b920c64e2bb9dd0fe10b
+XLA_INTEGRATOR_URL := https://github.com/ctessum-claude/EarthSciIntegrator.git
+XLA_INTEGRATOR_REV := cd43526195d19bdb85d7d45eaed548807f1f7922
+XLA_EXTENSION_VERSION := 0.11.0
+XLA_EXTENSION_DIR := $(BUILD)/xla/xla_extension-$(XLA_EXTENSION_VERSION)-cpu/xla_extension
+RUN_PLAN_XLA := $(BUILD)/target-xla/release/examples/run_plan
 # EqWeFiC's instrumented WRF-Chem (WRF v4.8.0 with JSON dumps around each chemistry process): branch
 # earthsciml-instrumented-chem170-example of the ctessum-claude fork, which is earthsciml-instrumented-chem170 at
 # 57535398 (the build the validation runs used) plus one commit listing module_esm_mesa_tape in chem/Makefile_org,
@@ -52,7 +73,28 @@ WRF_REV := aceda1d770e2b437b6f5bad9290a2fec96ccc8dd
 
 FETCH := $(ROOT)/examples/thunderstorm/fetch.sh
 
-.PHONY: run build reference cases plan free-wrf-chem free-tolerance reset-wrf-chem reset-tolerance compare clean
+# The Julia runtime (optional): EarthSciIntegrator.jl's tools/run_plan.jl, which builds each derived document with
+# EarthSciAST.jl's native compiler, runs the same plans. Its two pins are its own, each a branch on its repository's
+# main: EarthSciIntegrator with the Julia `run_plan --serve`, `newton.chord` and `tolerance.reuse_jacobian` (branch
+# julia-serve of the ctessum-claude fork, EarthSciIntegrator PR #253), and EarthSciAST with the native compiler's fixes
+# the column's documents need (branch fix/chem-column-native of the ctessum-claude fork, which is named
+# EarthSciSerialization; EarthSciAST PR #1066). Once those are merged, point the URLs at EarthSciML and the revisions
+# at main commits. EarthSciASTDiff is DIFF_REV, and the registered packages are those of julia/Manifest.toml. JULIA is
+# the julia command; Julia 1.13.3 resolved the manifest.
+JULIA ?= julia
+JL_AST_URL := https://github.com/ctessum-claude/EarthSciSerialization.git
+JL_AST_REV := a93eda8736623dfa44d7415363c24f2389a613ef
+JL_INTEGRATOR_URL := https://github.com/ctessum-claude/EarthSciIntegrator.git
+JL_INTEGRATOR_REV := a2175906b89b2f10abfd61927b700f9915e7db82
+JL_SRC := $(BUILD)/julia-src
+JL_ENV := $(BUILD)/julia-env
+JL_DEPOT := $(BUILD)/julia-depot
+JL_RUN_PLAN := $(BUILD)/julia_run_plan
+JL_RUNS := $(BUILD)/runs-julia
+
+.PHONY: run build build-xla reference cases plan free-wrf-chem free-tolerance reset-wrf-chem reset-tolerance compare \
+    compare-xla clean julia-env julia-clean julia-run julia-free-wrf-chem julia-free-tolerance julia-reset-wrf-chem \
+    julia-reset-tolerance julia-compare
 run: free-wrf-chem free-tolerance
 build: $(ESM) $(RUN_PLAN)
 reference: $(BUILD)/reference.done
@@ -63,9 +105,16 @@ free-tolerance: $(RUNS)/free-tolerance.done
 reset-wrf-chem: $(RUNS)/reset-wrf-chem.done
 reset-tolerance: $(RUNS)/reset-tolerance.done
 # The WRF-Chem-rule runs are required; the tolerance runs (about 11 hours each) are included when they exist.
-compare: $(RUNS)/free-wrf-chem.done $(RUNS)/reset-wrf-chem.done $(BUILD)/python.done
+compare: $(BUILD)/runs/free-wrf-chem.done $(BUILD)/runs/reset-wrf-chem.done $(BUILD)/python.done
 	$(PY) compare.py $(BUILD)
 	$(PY) viz/plot.py $(BUILD)
+build-xla: $(RUN_PLAN_XLA)
+# The XLA runs against the native runs (at every step both have: bitwise or not, the largest relative difference)
+# and, as compare does for the native runs, against WRF-Chem (in .build/compare-xla).
+compare-xla: $(BUILD)/python.done
+	$(PY) compare_compilers.py $(BUILD)/runs $(BUILD)/runs-xla | tee $(BUILD)/compare-xla-native.txt
+	$(PY) compare.py $(BUILD) runs-xla compare-xla
+	$(PY) viz/plot.py $(BUILD) compare-xla
 
 $(SRC)/EarthSciAST/.pin-$(AST_REV):
 	$(FETCH) https://github.com/EarthSciML/EarthSciAST.git $(AST_REV) $(SRC)/EarthSciAST
@@ -82,8 +131,24 @@ PINS := $(addprefix $(SRC)/,EarthSciAST/.pin-$(AST_REV) EarthSciASTDiff/.pin-$(D
 $(ESM) $(RUN_PLAN) &: build-cli.sh cli-cargo-lock.patch run-plan-cargo-lock.patch $(PINS)
 	CARGO_BUILD_JOBS=$(JOBS) ./build-cli.sh $(BUILD)
 
-$(RUN_PLAN_THREADS): $(RUN_PLAN)
+$(BUILD)/run_plan_threads: $(RUN_PLAN)
 	printf '#!/bin/sh\nexec %s --threads %s "$$@"\n' $(RUN_PLAN) $(THREADS) > $@
+	chmod +x $@
+
+$(SRC)/xla/EarthSciAST/.pin-$(XLA_AST_REV):
+	$(FETCH) $(XLA_AST_URL) $(XLA_AST_REV) $(SRC)/xla/EarthSciAST
+$(SRC)/xla/EarthSciIntegrator/.pin-$(XLA_INTEGRATOR_REV):
+	$(FETCH) $(XLA_INTEGRATOR_URL) $(XLA_INTEGRATOR_REV) $(SRC)/xla/EarthSciIntegrator
+$(XLA_EXTENSION_DIR)/.done: $(SRC)/xla/EarthSciAST/.pin-$(XLA_AST_REV)
+	$(SRC)/xla/EarthSciAST/scripts/fetch-xla-extension.sh --dest $(BUILD)/xla
+	touch $@
+$(RUN_PLAN_XLA): build-run-plan-xla.sh run-plan-cargo-lock.patch $(XLA_EXTENSION_DIR)/.done \
+    $(SRC)/xla/EarthSciAST/.pin-$(XLA_AST_REV) $(SRC)/xla/EarthSciIntegrator/.pin-$(XLA_INTEGRATOR_REV) \
+    $(SRC)/EarthSciASTDiff/.pin-$(DIFF_REV)
+	CARGO_BUILD_JOBS=$(JOBS) ./build-run-plan-xla.sh $(BUILD) $(XLA_EXTENSION_DIR)
+$(BUILD)/run_plan_threads_xla: $(RUN_PLAN_XLA)
+	printf '#!/bin/sh\nLD_LIBRARY_PATH=%s/lib$${LD_LIBRARY_PATH:+:$$LD_LIBRARY_PATH} exec %s --threads %s --compiler xla "$$@"\n' \
+	    $(XLA_EXTENSION_DIR) $(RUN_PLAN_XLA) $(THREADS) > $@
 	chmod +x $@
 
 $(BUILD)/python.done: requirements.txt
@@ -194,5 +259,54 @@ $$(RUNS)/$(1)-$(2).done: $$(CASES)/$(2)/plan.done $$(CASES)/$(2)/plan-first.done
 endef
 $(foreach m,free reset,$(foreach k,wrf-chem tolerance,$(eval $(call RUN_RULE,$(m),$(k)))))
 
+# ---------------------------------------------------------------- the Julia runtime
+# The Julia environment: the two pinned sources, EarthSciASTDiff at DIFF_REV, and the registered packages of
+# julia/Manifest.toml, in a depot of its own under .build. Instantiating also precompiles.
+$(JL_SRC)/EarthSciAST/.pin-$(JL_AST_REV):
+	$(FETCH) $(JL_AST_URL) $(JL_AST_REV) $(JL_SRC)/EarthSciAST
+$(JL_SRC)/EarthSciIntegrator/.pin-$(JL_INTEGRATOR_REV):
+	$(FETCH) $(JL_INTEGRATOR_URL) $(JL_INTEGRATOR_REV) $(JL_SRC)/EarthSciIntegrator
+JL_PINS := $(JL_SRC)/EarthSciAST/.pin-$(JL_AST_REV) $(JL_SRC)/EarthSciIntegrator/.pin-$(JL_INTEGRATOR_REV) \
+    $(SRC)/EarthSciASTDiff/.pin-$(DIFF_REV)
+$(BUILD)/julia-env.done: julia/Project.toml julia/Manifest.toml $(JL_PINS)
+	mkdir -p $(JL_ENV) $(JL_DEPOT)
+	cp julia/Project.toml julia/Manifest.toml $(JL_ENV)/
+	JULIA_DEPOT_PATH=$(JL_DEPOT) $(JULIA) --project=$(JL_ENV) -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+	touch $@
+julia-env: $(BUILD)/julia-env.done
+
+$(JL_RUN_PLAN): $(BUILD)/julia-env.done
+	printf '#!/bin/sh\nJULIA_DEPOT_PATH=%s exec %s --project=%s -t %s %s --threads %s "$$@"\n' \
+	    $(JL_DEPOT) "$(JULIA)" $(JL_ENV) $(THREADS) $(JL_SRC)/EarthSciIntegrator/tools/run_plan.jl $(THREADS) > $@
+	chmod +x $@
+
+# The same runs as above, with the Julia runtime, in .build/runs-julia.
+define JL_RUN_RULE
+$$(JL_RUNS)/$(1)-$(2).done: $$(CASES)/$(2)/plan.done $$(CASES)/$(2)/plan-first.done $$(JL_RUN_PLAN)
+	mkdir -p $$(JL_RUNS)/$(1)-$(2)
+	cd $$(CASES)/$(2)/couplings && env RUN_PLAN=$$(JL_RUN_PLAN) $$(CARRY_$(2)) $$(PY) -u \
+	    $$(VAL)/multistep/msrun.py run $$(CASES)/$(2) $$(CASES)/$(2)/plan-first 1 2 $(1) $$(JL_RUNS)/$(1)-$(2) \
+	    >> $$(JL_RUNS)/$(1)-$(2)/log.txt 2>&1
+	cd $$(CASES)/$(2)/couplings && env RUN_PLAN=$$(JL_RUN_PLAN) $$(CARRY_$(2)) $$(PY) -u \
+	    $$(VAL)/multistep/msrun.py run $$(CASES)/$(2) $$(CASES)/$(2)/plan 1 $$(STEPS) $(1) $$(JL_RUNS)/$(1)-$(2) \
+	    >> $$(JL_RUNS)/$(1)-$(2)/log.txt 2>&1
+	touch $$@
+julia-$(1)-$(2): $$(JL_RUNS)/$(1)-$(2).done
+endef
+$(foreach m,free reset,$(foreach k,wrf-chem tolerance,$(eval $(call JL_RUN_RULE,$(m),$(k)))))
+julia-run: julia-free-wrf-chem julia-reset-wrf-chem
+
+# The Julia runs against WRF-Chem (compare.py, as for the Rust runs) and against the Rust runs (compare_runtimes.py),
+# in .build/compare-julia. The WRF-Chem-rule runs of both runtimes are required; the tolerance runs and any partial
+# run are included as far as they exist.
+julia-compare: $(JL_RUNS)/free-wrf-chem.done $(JL_RUNS)/reset-wrf-chem.done $(RUNS)/free-wrf-chem.done \
+    $(RUNS)/reset-wrf-chem.done $(BUILD)/python.done
+	$(PY) compare.py $(BUILD) $(JL_RUNS) $(BUILD)/compare-julia
+	$(PY) compare_runtimes.py $(JL_RUNS) $(RUNS) $(BUILD)/compare-julia/runtimes.txt
+
 clean:
 	rm -rf -- "$(CURDIR)/.build"
+
+# The Julia sources, environment and depot only, after a change of JL_AST_REV or JL_INTEGRATOR_REV.
+julia-clean:
+	rm -rf -- $(JL_SRC) $(JL_ENV) $(JL_DEPOT) $(BUILD)/julia-env.done $(JL_RUN_PLAN)

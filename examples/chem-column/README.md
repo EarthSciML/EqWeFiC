@@ -36,7 +36,7 @@ make run
 
 ### Pins
 
-The Makefile pins EarthSciAST, EarthSciASTDiff and EarthSciDiscretizations to commits on their main branches. EarthSciIntegrator is the head of [EarthSciIntegrator #250](https://github.com/EarthSciML/EarthSciIntegrator/pull/250) (open; branch `newton-lm-shift` of the ctessum-claude fork, on main at b0c9bce6), which adds `newton.shift` (decision D235). The tolerance mode's MESA solve needs it: this branch includes [EqWeFiC #97](https://github.com/EarthSciML/EqWeFiC/pull/97) (open), which gives tolerance-mode MESA the shared-ion limits and solves it by Newton with that shift (see Tolerance below). Once #250 is merged, the pin moves to EarthSciML's main.
+The Makefile pins EarthSciAST, EarthSciASTDiff, EarthSciIntegrator and EarthSciDiscretizations to commits on their main branches. EarthSciIntegrator's includes [EarthSciIntegrator #250](https://github.com/EarthSciML/EarthSciIntegrator/pull/250), which adds `newton.shift` (decision D235); the tolerance mode's MESA solve needs it ([EqWeFiC #97](https://github.com/EarthSciML/EqWeFiC/pull/97) gives tolerance-mode MESA the shared-ion limits and solves it by Newton with that shift; see Tolerance below). Its Rust sources are those of the #250 branch head (c0eedf27) that the results below were made with. The XLA compiler and the Julia runtime have pins of their own (see their sections below).
 
 WRF-Chem is EqWeFiC's instrumented WRF v4.8.0, which writes a JSON dump around each chemistry process: branch `earthsciml-instrumented-chem170-example` of the ctessum-claude fork of WRF. It is the `earthsciml-instrumented-chem170` commit 57535398 that built the validation runs' `wrf.exe`, plus one commit that lists `module_esm_mesa_tape` in `chem/Makefile_org`, without which a clean build with KPP does not link. The build is serial GNU (`configure` option 32, no nesting) with `WRF_CHEM=1` and `WRF_KPP=1`. On a clean tree the first `compile` stops before KPP's code is generated, so the Makefile runs `compile` a second time. `wrf.exe` can crash in a library's exit handler after it prints `SUCCESS COMPLETE WRF`; the Makefile goes by that line.
 
@@ -52,6 +52,9 @@ WRF-Chem is EqWeFiC's instrumented WRF v4.8.0, which writes a JSON dump around e
 | `make reset-wrf-chem`, `make reset-tolerance` | Reset runs: `.build/runs/reset-*/end_<step>.npz` |
 | `make run` | Both free runs |
 | `make compare` | Writes `.build/compare/report.txt`, CSV tables and figures in `.build/compare/figures` |
+| `make build-xla` | Builds `.build/target-xla/release/examples/run_plan` with the `xla` feature (see XLA below) |
+| `make COMPILER=xla free-wrf-chem`, and the other three runs | The same runs with every document built by XLA: `.build/runs-xla/*/end_<step>.npz` |
+| `make compare-xla` | Compares the XLA runs with the native ones (`.build/compare-xla-native.txt`) and with WRF-Chem (`.build/compare-xla`) |
 | `make clean` | Removes this example's `.build` |
 
 **Forcing.** WRF-Chem dumps every chemistry process of every step (about 28 MB a step). `extract_forcing.py` keeps only what the drivers read, checks that each step's end state equals the history frame of that step, and writes `.build/forcing.npz`; the dumps are then deleted. The validation scripts read that file when `WRFCHEM_COLUMN_FORCING` is set.
@@ -141,3 +144,84 @@ Times are wall-clock times on Intel Xeon Gold 6248 nodes (2.5 GHz, 40 cores). Th
 | Free run, tolerance (16 threads, sharing the node) | — | 10:50:46 (91 s a step on average, at most 422 s) | 5.6 GB |
 | Reset run, tolerance (16 threads, sharing the node) | — | 11:15:08 (94 s a step on average, at most 168 s) | 5.7 GB |
 | Compare and plots | 0:37 (WRF-Chem-rule runs only) | 1:00 (all four runs, on a login node) | |
+
+## The runs with the XLA compiler
+
+The same plans can run with every document built by EarthSciAST's XLA compiler instead of its native one: `run_plan --compiler xla`, on the same host stepper (the plans' splitting, solves and sub-steps are unchanged; only each document's right-hand side, Jacobian and residual programs are compiled by XLA). `make COMPILER=xla <run>` runs any of the four runs this way into `.build/runs-xla`, from the same cases and plans; the native targets are unchanged.
+
+```sh
+make build-xla                      # once: fetch xla_extension and build the XLA run_plan
+make COMPILER=xla free-wrf-chem reset-wrf-chem
+make compare-xla
+```
+
+**Build.** `make build-xla` fetches EarthSciAST's prebuilt `xla_extension` 0.11.0 (CPU, about 150 MB, checked against its SHA-256 by EarthSciAST's `scripts/fetch-xla-extension.sh`) into `.build/xla` and builds `run_plan` with EarthSciIntegrator's `xla` feature into `.build/target-xla`, from its own pins (`XLA_AST_REV`, `XLA_INTEGRATOR_REV`): EarthSciAST with [EarthSciAST #1064](https://github.com/EarthSciML/EarthSciAST/pull/1064), which lowers recurrence sweeps in the XLA emitter (the map document's `Tiny.g_seq`) and fixes a branch join that made the ASTEM Jacobian a 1.3 GB XLA program, and EarthSciIntegrator with [EarthSciIntegrator #251](https://github.com/EarthSciML/EarthSciIntegrator/pull/251), which adds `run_plan --compiler` (decision D237). Both are open, on the ctessum-claude forks. The `xla` crate generates its bindings with libclang: install `libclang-dev` (Ubuntu) or set `LIBCLANG_PATH` to the directory of `libclang.so`. The build took 11–13 minutes with `JOBS=16` and 3.9 GB of memory. The run wrapper `.build/run_plan_threads_xla` puts `xla_extension`'s library on `LD_LIBRARY_PATH`.
+
+**Comparison.** `make compare-xla` writes `.build/compare-xla-native.txt` (`compare_compilers.py`: each step's end state against the native run's, bitwise or not, with the largest relative difference) and runs `compare.py` and `viz/plot.py` on the XLA runs into `.build/compare-xla`.
+
+**Results.** No step of any run is bitwise identical to the native run. XLA evaluates the same operations in the same order, but some of its arithmetic rounds differently:
+
+- XLA's `exp` and `tanh` are its own approximations, not the C library's: on 4000 random arguments, `exp` differed from the native result in 75 (by one unit in the last place) and `tanh` in about 1200 (by up to 7 units).
+- XLA contracts a multiply followed by an add into one fused multiply-add where the processor has one, rounding once instead of twice (265 of 4000 differed by one unit).
+- Logarithms, powers, square roots, division, sine and sums of eight terms agreed bit for bit.
+
+`XLA_FLAGS=--xla_cpu_max_isa=AVX` (no fused multiply-add) removes the second cause but not the first, so the runs with it are not bitwise identical either. Chemistry rate constants go through `exp`, so every step differs in the last bits.
+
+- **Reset runs, WRF-Chem rule** (430 steps): every quantity whose column maximum is at least 1e-12 agrees with the native run to 1e-10 of that maximum (the largest, 1.0e-10, is the organic peroxy radical at step 402). The only larger differences, up to 2e-6 of the maximum, are in isoprene nitrates and peroxides at 1e-17 ppmv, below the gas chemistry's absolute tolerance. The scores against WRF-Chem (`compare.py`) are the native run's to every printed digit. With `--xla_cpu_max_isa=AVX` (on an AMD EPYC 7713 node) the largest difference is 9.4e-11.
+- **Free run, WRF-Chem rule** (430 steps): the end states agree to about 1e-14 of each field's maximum for the first 90 steps. From step 95 the difference grows about tenfold every four steps, first in the aerosol water and hysteresis water, until by step 160 it is as large as the free run's own differences from WRF-Chem: up to 1.8e-1 of the aerosol water's maximum, 1.6e-2 of ammonia's and 2.6e-3 of nitric acid's; ozone stays within 1e-7. The free run with `--xla_cpu_max_isa=AVX` differs from the default XLA run by as much, though the two differ only in fused multiply-adds. The free WRF-Chem-rule run therefore amplifies a difference in the last bit to this size: the swings of the gas-particle split described under Results above are as large as what rounding alone produces. Against WRF-Chem the XLA free run scores like the native one (column ammonia within 2.1e-2, against 2.3e-2; surface nitrate's largest relative error 0.92, against 0.98), with the swings at other times.
+- **Tolerance runs** (the first 20 steps of the reset run and the first 3 of the free run): the largest difference from the native run is 2.5e-6 of a quantity's column maximum (hydrogen chloride at reset step 7), inside the 1e-5 relative tolerance of the time integration: a difference in the last bit can change which ASTEM sub-steps the error control accepts. The full 430-step runs were not made (see Cost).
+
+**Cost.** Each document is compiled by XLA when the plan loads, which takes 3.5–4 minutes per plan against about 15 s for the native build (the ASTEM Jacobian, 62,000 tape instructions, takes about 110 s of it). On Xeon Gold 6248 nodes (16 threads, sharing the node with other jobs), a WRF-Chem-rule step takes 6.3 s against 1.0 s for the native run, and each of the two runs 53 minutes against 8. A run's peak memory is 13 GB against 5.0 GB. XLA compiles for the processor it runs on, so its results also differ in the last bits between processors (the Xeon's AVX-512 and the AMD EPYC 7713's AVX2), though not between runs on one. A tolerance-mode step takes 50–60 minutes on AMD EPYC 7713 nodes (16 threads, several runs to a node) against 80–95 s for the native run, so a 430-step tolerance run would take about 16 days. The time goes to the documents evaluated at single cells: EarthSciAST builds programs over a run-time list of cells (cell and lane programs) only with its native compiler, so with XLA each such evaluation runs the document over the whole column. In three WRF-Chem-rule steps the document evaluations took 167 s (summed over threads) against 12.5 s; 105 s of it was MESA's right-hand side, evaluated 8,981 times at single cells, each a whole-column XLA evaluation of 11.7 ms, which the native run served in 273 calls of its cell program, several cells a call, in 0.45 s. In tolerance mode the adaptive ASTEM and MESA solves evaluate at cells far more often: in three steps, 57,000 ASTEM Jacobians at single cells took 1.6 s each over the whole column (16 at a time), against 17 ms each for the native cell program.
+
+## The Julia runtime
+
+EarthSciIntegrator's Julia runtime runs the same plans: its `tools/run_plan.jl`, with every derived document built by EarthSciAST.jl's native compiler. It answers `msrun.py`'s requests as Rust's `run_plan --serve` does, so the runs are the same as above with another `RUN_PLAN`.
+
+**Requirements.** Julia 1.13.3 (for example `juliaup add 1.13.3`; the manifest was resolved with it) in addition to the above, and about 9 GB of RAM per run. The environment goes in `.build/julia-env`, with a depot of its own in `.build/julia-depot` (about 0.7 GB), so it does not touch `~/.julia`.
+
+```sh
+make julia-env              # JULIA=<julia command> if `julia` is not 1.13.3
+make julia-run              # the WRF-Chem-rule free and reset runs, in .build/runs-julia
+make julia-compare          # needs the Rust WRF-Chem-rule runs too
+```
+
+`make julia-free-tolerance` and `make julia-reset-tolerance` run the tolerance mode; see the cost below before starting them. After a change of the Julia pins, `make julia-clean` removes the Julia sources, environment and depot.
+
+**Pins.** `julia/Project.toml` and `julia/Manifest.toml` pin the registered packages. The Makefile pins two sources: EarthSciIntegrator at the head of [EarthSciIntegrator #253](https://github.com/EarthSciML/EarthSciIntegrator/pull/253) (open; branch `julia-serve` of the ctessum-claude fork, on main), which adds the Julia `run_plan --serve` and the Julia `newton.chord` and `tolerance.reuse_jacobian` that the tolerance plan uses, and EarthSciAST at the head of [EarthSciAST #1066](https://github.com/EarthSciML/EarthSciAST/pull/1066) (open; branch `fix/chem-column-native` of the ctessum-claude fork, which is named EarthSciSerialization, on main), whose fixes the native compiler needs to build the column's documents. EarthSciASTDiff is the Rust runs' pin.
+
+**Outputs.**
+
+| Command | Result |
+| --- | --- |
+| `make julia-env` | `.build/julia-env` and `.build/julia_run_plan`, the command `msrun.py` runs |
+| `make julia-free-wrf-chem`, `make julia-free-tolerance` | Free runs: `.build/runs-julia/free-*/end_<step>.npz` |
+| `make julia-reset-wrf-chem`, `make julia-reset-tolerance` | Reset runs: `.build/runs-julia/reset-*/end_<step>.npz` |
+| `make julia-run` | Both WRF-Chem-rule runs |
+| `make julia-compare` | `compare.py`'s report on the Julia runs in `.build/compare-julia`, and `.build/compare-julia/runtimes.txt`, the largest difference from the Rust runs per group of quantities |
+
+`compare_runtimes.py` takes the relative difference of every value at every step, |Julia − Rust| / max(|Rust|, f × the largest |Rust| of that quantity at that step), with f = 1e-3 (the scale `compare.py` uses for errors against WRF-Chem) and f = 1e-9.
+
+### Results
+
+Both WRF-Chem-rule runs completed all 430 steps (with the Julia pins before the last two EarthSciIntegrator commits, which change no result: the pinned head reproduces the first six free-run steps bit for bit).
+
+**Reset runs.** Every step starts from WRF-Chem's state, so each step compares the two runtimes directly. Over all 430 steps, every aerosol quantity agrees with the Rust run to 5e-11 (relative, f = 1e-9) and the gases to 4e-5, except two isoprene nitrate species (ISOPN and ISOPP) at the surface, where they are about 1e-22 mol/mol, a millionth of their value aloft; there they differ by up to 1.2. `compare.py`'s reset-run scores against WRF-Chem are the same as the Rust run's to every printed digit.
+
+**Free run.** The two runtimes agree to rounding (2e-10 for the aerosol) up to step 100. From there the difference grows about tenfold every eight steps, starting in section 3's particles at the lowest levels, where the gas-particle split of nitrate, ammonium and chloride is very sensitive to its start (the same swings as against WRF-Chem above). It reaches 1e-3 at step 140 and order one by step 250, in the gas-particle split and the hysteresis water of single cells. This is the free run amplifying rounding differences, not a difference between the runtimes' models: each step of the reset runs agrees to 1e-11. Against WRF-Chem, the Julia free run's largest errors are the same size as the Rust run's: over the column, nitrate 0.45 (Rust 0.38), ammonium 0.020 (0.021), ammonia 0.021 (0.023), nitric acid 4.1e-3 (4.8e-3); the gas-plus-particle totals within 2.0e-5 over the column (Rust 1.2e-5) and 9.7e-5 at the surface (Rust 7.2e-5).
+
+**Tolerance.** The tolerance plans load and run, but a step is too slow to finish: the first free step had not finished after 4 hours 45 minutes (Rust: 96 s on 16 threads, about 5 minutes on one). No tolerance step was compared.
+
+### Cost
+
+On the same nodes, with 16 threads:
+
+| Stage | Julia | Rust |
+| --- | --- | --- |
+| `make julia-env` from an empty depot | 7:30 (fetch, install, precompile) | — |
+| Load a plan (native builds of every document) | 14 minutes (steps-1–2 plan and main plan each) | 13 s |
+| First run after a load (compilation) | 7 minutes | — |
+| WRF-Chem-rule step | 21 s (31–39 s with the earlier pin used for the full runs) | 1.0 s (1.9 s on one thread) |
+| WRF-Chem-rule run, 430 steps | 5:20 (earlier pin; about 3 hours at 21 s a step) | 8:03 |
+| Peak memory | 10 GB | 5 GB |
+
+The time goes mostly to the grouped ASTEM subcycle. Each of its groups (one level) evaluates its documents over the whole column, because EarthSciAST's native compiler builds no cell programs for them: `Geo.alpha_p`, a vertical flux divergence, reads neighbouring levels (in `astem.rhs`, `mesa.residual` and `water_diag.map`); `nonvol.rhs` reads a state on no index set; and `mesa.jacobian` has a whole-domain observed that reads a per-level array. The Julia runtime also runs the groups one after another where Rust runs them on threads and batches them.
