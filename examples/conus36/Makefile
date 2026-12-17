@@ -16,7 +16,13 @@ PY := $(BUILD)/venv/bin/python
 ESM := $(BUILD)/target/release/esm
 SRC_XLA := $(BUILD)/src-xla
 ESM_XLA := $(BUILD)/target-xla/release/esm
-XLA_EXT := $(BUILD)/xla/xla_extension-0.11.0-cpu/xla_extension
+# The prebuilt XLA CPU library (elixir-nx/xla). EarthSciAST's fetch script now installs 0.11.0, but with 0.11.0 this
+# case's land surface goes non-finite in its first step under --compiler xla (Land.cmc = NaN at t = 0), while every
+# verified run used 0.10.0, the version the thunderstorm example pins; so this pins 0.10.0 and its checksum.
+XLA_EXT_VERSION := 0.10.0
+XLA_EXT_SHA256 := d5a1f138af13795c48c245561dcb76e1007afe5237baad5c828a704de619fc1d
+XLA_EXT_URL := https://github.com/elixir-nx/xla/releases/download/v$(XLA_EXT_VERSION)/xla_extension-$(XLA_EXT_VERSION)-x86_64-linux-gnu-cpu.tar.gz
+XLA_EXT := $(BUILD)/xla/xla_extension-$(XLA_EXT_VERSION)-cpu/xla_extension
 MODEL := eqweather_real_cu_conus36
 JOBS ?= 2
 PYTHON3 ?= python3
@@ -119,9 +125,12 @@ $(SRC_XLA)/EarthSciAST/.pin-$(AST_XLA_REV):
 $(ESM): build-cli.sh cli-cargo-lock.patch $(addprefix $(SRC)/,EarthSciAST/.pin-$(AST_REV) EarthSciASTDiff/.pin-$(DIFF_REV) EarthSciIntegrator/.pin-$(INTEGRATOR_REV))
 	CARGO_BUILD_JOBS=$(JOBS) ./build-cli.sh $(BUILD)
 
-# The prebuilt XLA CPU library, checksum-verified by EarthSciAST's own script.
-$(XLA_EXT)/.done: $(SRC_XLA)/EarthSciAST/.pin-$(AST_XLA_REV)
-	$(SRC_XLA)/EarthSciAST/scripts/fetch-xla-extension.sh --variant cpu --dest $(BUILD)/xla
+# The prebuilt XLA CPU library, checksum-verified.
+$(XLA_EXT)/.done:
+	mkdir -p $(BUILD)/xla/download $(BUILD)/xla/xla_extension-$(XLA_EXT_VERSION)-cpu
+	curl --fail --location --silent --show-error --output $(BUILD)/xla/download/xla_extension-$(XLA_EXT_VERSION)-cpu.tar.gz $(XLA_EXT_URL)
+	echo "$(XLA_EXT_SHA256)  $(BUILD)/xla/download/xla_extension-$(XLA_EXT_VERSION)-cpu.tar.gz" | sha256sum --check
+	tar -xzf $(BUILD)/xla/download/xla_extension-$(XLA_EXT_VERSION)-cpu.tar.gz -C $(BUILD)/xla/xla_extension-$(XLA_EXT_VERSION)-cpu
 	touch $@
 
 $(ESM_XLA): build-cli-xla.sh cli-cargo-lock.patch $(XLA_EXT)/.done $(SRC_XLA)/EarthSciAST/.pin-$(AST_XLA_REV) \
