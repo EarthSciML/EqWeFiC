@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Compare the example's runs with WRF-Chem: free-run time series, reset-run scores, gas-plus-particle totals.
 
-  compare.py <build dir> [<runs> <compare>]
+  compare.py <build dir> [<runs> <output>]
 
-Reads the runs in <build>/<runs> (default runs; runs-xla holds the XLA compiler's, make COMPILER=xla) (end_<K>.npz, the chemistry state at the end of step K in WRF-Chem's units), WRF-Chem's
-one-minute history (frame K is WRF-Chem's chemistry state at the end of step K) and the compact forcing (air mass
-per layer). Writes CSV tables and a text report to <build>/<compare> (default compare) and prints the report.
+Reads the runs in <runs> (default runs; a name or path relative to <build>, or an absolute path: runs-xla holds the
+XLA compiler's runs, runs-julia the Julia runtime's) (end_<K>.npz, the chemistry state at the end of step K in
+WRF-Chem's units), WRF-Chem's one-minute history (frame K is WRF-Chem's chemistry state at the end of step K) and the
+compact forcing (air mass per layer). Writes CSV tables and a text report to <output> (default compare, relative to
+<build> in the same way) and prints the report.
 
 1. Free runs (our chemistry state carried from step to step, with WRF-Chem's meteorology and between-step increments):
    key gases (ppbv) and aerosol mass (ug per kg of dry air, by species and section), at the surface (level 1) and
@@ -203,9 +205,9 @@ def reset_report(case, outdir, run, mw, lines, out):
 
 def main():
     build = Path(sys.argv[1]).resolve()
-    runs = build / (sys.argv[2] if len(sys.argv) > 2 else "runs")
-    out = build / (sys.argv[3] if len(sys.argv) > 3 else "compare")
-    out.mkdir(exist_ok=True)
+    runs = (build / (sys.argv[2] if len(sys.argv) > 2 else "runs")).resolve()
+    out = (build / (sys.argv[3] if len(sys.argv) > 3 else "compare")).resolve()
+    out.mkdir(parents=True, exist_ok=True)
     mw = case_mw(build / "cases/wrf-chem")
     wrf = Wrf(mw)
     m = {K: cp.air_mass(K) for K in range(1, STEPS + 1)}
