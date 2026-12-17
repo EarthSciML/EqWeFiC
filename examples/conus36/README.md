@@ -195,9 +195,9 @@ The build directory holds about 70 GB after a 3-hour run and its reference: 59 G
 
 ## XLA compiler
 
-`make run-xla` integrates the same case and plan with every operator's right-hand side compiled by XLA (`esm run --compiler xla`) instead of the native tape. It uses a second CLI, built in `.build/target-xla` by `build-cli-xla.sh`. That CLI's EarthSciAST is the pinned main commit plus [EarthSciAST #1067](https://github.com/EarthSciML/EarthSciAST/pull/1067), which lowers recurrence sweeps to XLA, from the `xla-sweep` branch of the ctessum-claude fork. Without #1067 the surface layer's secant iteration (`Sfc.secant`) is refused under `--compiler xla`. EarthSciASTDiff and EarthSciIntegrator are the native pins.
+`make run-xla` integrates the same case and plan with every operator's right-hand side compiled by XLA (`esm run --compiler xla`) instead of the native tape. It uses a second CLI, built in `.build/target-xla` by `build-cli-xla.sh`. That CLI's EarthSciAST is the pinned main commit plus two changes, from the `xla-sweep-atan` branch of the ctessum-claude fork. The first is [EarthSciAST #1067](https://github.com/EarthSciML/EarthSciAST/pull/1067), which lowers recurrence sweeps to XLA; without it the surface layer's secant iteration (`Sfc.secant`) is refused under `--compiler xla`. The second is [EarthSciAST #1072](https://github.com/EarthSciML/EarthSciAST/pull/1072), which writes `atan` so that xla_extension 0.11.0 computes it correctly (below). EarthSciASTDiff and EarthSciIntegrator are the native pins.
 
-The build downloads the prebuilt XLA CPU library, checks its checksum, and generates the library's bindings with bindgen, so it also needs libclang. The library is xla_extension 0.10.0, pinned in the Makefile. EarthSciAST's `scripts/fetch-xla-extension.sh` now installs 0.11.0, but a CLI built against 0.11.0 makes this case's land state (`Land.cmc`) non-finite in its first step. The cause has not been isolated, and EarthSciAST's own XLA tests pass on both versions. On Ubuntu, install it with `sudo apt-get install libclang-dev`.
+The build downloads the prebuilt XLA CPU library, checks its checksum, and generates the library's bindings with bindgen, so it also needs libclang. The library is xla_extension 0.11.0, the version EarthSciAST's `scripts/fetch-xla-extension.sh` installs, pinned in the Makefile with its checksum. Its CPU backend rewrites `atan2(y, 1)` as `atan(y)` and then calls the vectorized f64 `atan` kernel with the wrong calling convention on AVX hosts, so most lanes come back wrong or NaN ([openxla/xla#49479](https://github.com/openxla/xla/issues/49479), fixed upstream after 0.11.0 was built). EarthSciAST spelled `atan(x)` as `atan2(x, 1)`. In this case that broke the surface layer's convective stability function, and the land state (`Land.cmc`) went non-finite in the first step. #1072 writes `atan` in a form XLA does not rewrite. Without it, use xla_extension 0.10.0. On Ubuntu, install it with `sudo apt-get install libclang-dev`.
 
 The compiler changes how each operator's right-hand side is evaluated, not the plan, and the run config needs no change. `make plan-xla` therefore copies the native plan with its output sinks moved to `.build/out-xla-<minutes>min` (`retarget_plan.py`), so it does not plan again. `make compare-xla` writes the same tables as `make compare` to `.build/compare-xla-<minutes>min`.
 
@@ -212,7 +212,7 @@ The Makefile sets `XLA_FLAGS=--xla_cpu_multi_thread_eigen=false`, which keeps XL
 
 ### XLA cost and accuracy
 
-Measured with the pins above (EarthSciAST `21e6dfcce`, xla_extension 0.10.0), on one thread on an AMD EPYC 7713 node at load 99, in one job that ran `make build-xla run-xla compare-xla` (job 13274907):
+Measured with the previous XLA pins (EarthSciAST `21e6dfcce` without #1072, xla_extension 0.10.0), on one thread on an AMD EPYC 7713 node at load 99, in one job that ran `make build-xla run-xla compare-xla` (job 13274907):
 
 | Step | Wall time | Peak memory | Native tape, for comparison |
 | --- | --- | --- | --- |
@@ -224,6 +224,7 @@ So XLA integrates 2.4 times slower than the native tape here, and needs twice it
 Accuracy:
 - **One step (180 s), against the native run.** The two runs agree to round-off in the dynamics (U 8e-13, W 3e-12, MU 9e-14 of each field's maximum) and in the land surface and surface layer (T_sk 7e-15, u* 5e-14). Water vapour differs by 4e-5 and θ_m by 1e-5, from a few upper-level columns where the ice microphysics takes the other side of a threshold.
 - **Three hours.** Those differences grow the way any perturbation does in convection: W 0.26 and q_v 5e-2 of each field's maximum by 3 h. Against WRF, the XLA run's errors match those in the native run's `make compare` tables to two digits at every hour up to 2 h. At 3 h they are U 8.2e-2, V 0.14, W 0.36, θ_m 5.6e-3, MU 1.8e-2 and q_v 8.2e-2.
+- **The current pins (xla_extension 0.11.0 with #1072).** A 3-hour run (job 13284686) stayed finite throughout. Against WRF, its errors match the 0.10.0 run's to two digits at 1 and 2 h. At 3 h they are U 8.3e-2, V 0.14, W 0.33, θ_m 5.6e-3, MU 1.8e-2 and q_v 7.1e-2, within the native and 0.10.0 runs' spread. It integrated in 16586 s, at load near 90 on a shared node. That is 2.7 times the 0.10.0 run's time. The two were not measured under the same conditions, so the cost table above has not been re-measured.
 
 ## Another runner
 

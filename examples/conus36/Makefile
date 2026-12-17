@@ -16,11 +16,10 @@ PY := $(BUILD)/venv/bin/python
 ESM := $(BUILD)/target/release/esm
 SRC_XLA := $(BUILD)/src-xla
 ESM_XLA := $(BUILD)/target-xla/release/esm
-# The prebuilt XLA CPU library (elixir-nx/xla). EarthSciAST's fetch script now installs 0.11.0, but with 0.11.0 this
-# case's land surface goes non-finite in its first step under --compiler xla (Land.cmc = NaN at t = 0), while every
-# verified run used 0.10.0, the version the thunderstorm example pins; so this pins 0.10.0 and its checksum.
-XLA_EXT_VERSION := 0.10.0
-XLA_EXT_SHA256 := d5a1f138af13795c48c245561dcb76e1007afe5237baad5c828a704de619fc1d
+# The prebuilt XLA CPU library (elixir-nx/xla), the version EarthSciAST's fetch script installs, with its checksum.
+# 0.11.0 needs the atan fix in AST_XLA_REV below: its CPU backend returns wrong atan values (openxla/xla#49479).
+XLA_EXT_VERSION := 0.11.0
+XLA_EXT_SHA256 := f58a65af94e7058a82af7783b657dd4c0b29dc710cb5b8e8e6a0c1dc8f5d3f39
 XLA_EXT_URL := https://github.com/elixir-nx/xla/releases/download/v$(XLA_EXT_VERSION)/xla_extension-$(XLA_EXT_VERSION)-x86_64-linux-gnu-cpu.tar.gz
 XLA_EXT := $(BUILD)/xla/xla_extension-$(XLA_EXT_VERSION)-cpu/xla_extension
 MODEL := eqweather_real_cu_conus36
@@ -67,11 +66,13 @@ AST_REV := a0962e812caf9e7b5d90d2c27fc093c2f242f15f
 DIFF_REV := 371f13f528d038b166f5879e550f8fd38f13085c
 INTEGRATOR_REV := d3118ca7bc8877092ec996ed52b6697269684b8f
 ESD_REV := 2ecea9e3891a4a46c842dfbee5aecf1f89cdf6aa
-# The XLA build: EarthSciAST AST_REV plus the XLA lowering of recurrence sweeps (EarthSciML/EarthSciAST #1067, branch
-# xla-sweep of the ctessum-claude fork, which is still named EarthSciSerialization), without which the surface
-# layer's secant iteration is refused under --compiler xla. EarthSciASTDiff and EarthSciIntegrator are the pins above.
+# The XLA build: EarthSciAST AST_REV plus the XLA lowering of recurrence sweeps (EarthSciML/EarthSciAST #1067), without
+# which the surface layer's secant iteration is refused under --compiler xla, and the atan fix of EarthSciAST #1072,
+# without which xla_extension 0.11.0 makes the surface layer's stability function NaN. Branch xla-sweep-atan of the
+# ctessum-claude fork, which is still named EarthSciSerialization. EarthSciASTDiff and EarthSciIntegrator are the pins
+# above.
 AST_XLA_URL := https://github.com/ctessum-claude/EarthSciSerialization.git
-AST_XLA_REV := 21e6dfcce4fe5256c8de91e72dd9c691bc36c24d
+AST_XLA_REV := 455e3f04ab104079316027c5ff77bf8afe83aad9
 # WRF v4.8.0, WPS v4.7.0 (which carries util/compute_gwdo.py) and NCAR's era5_to_int.
 WRF_REV := 06d4240ae989cc3e50af412bb472df3d9048783c
 WPS_REV := 5feccecd63384381b6942371c7a837f66e4ccb84
