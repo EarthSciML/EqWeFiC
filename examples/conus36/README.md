@@ -210,6 +210,21 @@ The compiler changes how each operator's right-hand side is evaluated, not the p
 
 The Makefile sets `XLA_FLAGS=--xla_cpu_multi_thread_eigen=false`, which keeps XLA on one thread like the other runs.
 
+### XLA cost and accuracy
+
+Measured with the pins above (EarthSciAST `21e6dfcce`, xla_extension 0.10.0), on one thread on an AMD EPYC 7713 node at load 99, in one job that ran `make build-xla run-xla compare-xla` (job 13274907):
+
+| Step | Wall time | Peak memory | Native tape, for comparison |
+| --- | --- | --- | --- |
+| `make build-xla` (`JOBS=16`) | 11 min | | |
+| `make run-xla`, 3 h | 1 h 53 min (572 s loading the plan, 6227 s integrating) | 128 GB | 48 min (262 s, 2598 s), 61.9 GB |
+
+So XLA integrates 2.4 times slower than the native tape here, and needs twice its memory. Nearly all of the extra time is in two operators without a recurrence, the New Tiedtke cumulus capture (77 s a call, once per 180 s step, 4622 s in all) and the radiation capture (65 s a call, every 30 min). Both are huge straight-line programs, and the time is spent inside XLA's generated CPU kernels. The surface layer's secant sweep, the one recurrence in the plan, costs 0.31 s a call (`lsm/rhs`). These figures come from `ESI_PROFILE=1`.
+
+Accuracy:
+- **One step (180 s), against the native run.** The two runs agree to round-off in the dynamics (U 8e-13, W 3e-12, MU 9e-14 of each field's maximum) and in the land surface and surface layer (T_sk 7e-15, u* 5e-14). Water vapour differs by 4e-5 and θ_m by 1e-5, from a few upper-level columns where the ice microphysics takes the other side of a threshold.
+- **Three hours.** Those differences grow the way any perturbation does in convection: W 0.26 and q_v 5e-2 of each field's maximum by 3 h. Against WRF, the XLA run's errors match those in the native run's `make compare` tables to two digits at every hour up to 2 h. At 3 h they are U 8.2e-2, V 0.14, W 0.36, θ_m 5.6e-3, MU 1.8e-2 and q_v 8.2e-2.
+
 ## Another runner
 
 `make run` uses EarthSciIntegrator's native tape runner (`esm run`), and `make run-xla` the XLA compiler. A further runner of the same plan, such as a `make run-julia`, fits beside them the way `make run-xla` does: its own output directory under `.build` and its own completion marker, a `compare-julia` target that points `STORE` at its output, and `.NOTPARALLEL` if it writes the plan's output store.
