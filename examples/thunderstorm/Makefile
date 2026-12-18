@@ -68,7 +68,7 @@ CONFIG_XLA := $(CASE)/couplings/$(MODEL).xla.run.json
 # XLA build's EarthSciDiscretizations (the O(N) WSM6 fall distance).
 JULIA ?= julia
 JL_AST_URL := https://github.com/ctessum-claude/EarthSciSerialization.git
-JL_AST_REV := edd2fe996c8134284ff19a0f80fb9cc9ef1008f0
+JL_AST_REV := 44ee62f66c11439915636bf9dcc2b35949cc58ce
 JL_DIFF_REV := 371f13f528d038b166f5879e550f8fd38f13085c
 JL_INTEGRATOR_URL := https://github.com/ctessum-claude/EarthSciIntegrator.git
 JL_INTEGRATOR_REV := e69a1fbf608d0fff5fb560f7e3985caadc49270c
