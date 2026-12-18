@@ -224,7 +224,42 @@ So XLA integrates 2.4 times slower than the native tape here, and needs twice it
 Accuracy:
 - **One step (180 s), against the native run.** The two runs agree to round-off in the dynamics (U 8e-13, W 3e-12, MU 9e-14 of each field's maximum) and in the land surface and surface layer (T_sk 7e-15, u* 5e-14). Water vapour differs by 4e-5 and θ_m by 1e-5, from a few upper-level columns where the ice microphysics takes the other side of a threshold.
 - **Three hours.** Those differences grow the way any perturbation does in convection: W 0.26 and q_v 5e-2 of each field's maximum by 3 h. Against WRF, the XLA run's errors match those in the native run's `make compare` tables to two digits at every hour up to 2 h. At 3 h they are U 8.2e-2, V 0.14, W 0.36, θ_m 5.6e-3, MU 1.8e-2 and q_v 8.2e-2.
-- **The current pins (xla_extension 0.11.0 with #1072).** A 3-hour run (job 13284686) stayed finite throughout. Against WRF, its errors match the 0.10.0 run's to two digits at 1 and 2 h. At 3 h they are U 8.3e-2, V 0.14, W 0.33, θ_m 5.6e-3, MU 1.8e-2 and q_v 7.1e-2, within the native and 0.10.0 runs' spread. It integrated in 16586 s, at load near 90 on a shared node. That is 2.7 times the 0.10.0 run's time. The two were not measured under the same conditions, so the cost table above has not been re-measured.
+- **The current pins (xla_extension 0.11.0 with #1072).** A 3-hour run (job 13284686) stayed finite throughout. Against WRF, its errors match the 0.10.0 run's to two digits at 1 and 2 h. At 3 h they are U 8.3e-2, V 0.14, W 0.33, θ_m 5.6e-3, MU 1.8e-2 and q_v 7.1e-2, within the native and 0.10.0 runs' spread.
+
+**0.11.0 against 0.10.0, same node.** These are timed on one pinned core per run, inside a single Slurm allocation each. The binaries are:
+
+- 0.10.0 without #1072: EarthSciAST `21e6dfcce` built against 0.10.0;
+- 0.10.0 with #1072: `455e3f04a` built against 0.10.0;
+- 0.11.0 with #1072: `455e3f04a` built against 0.11.0, the pinned build.
+
+On a shared node (`ccc0291`, AMD EPYC 7713, load average 55–79, job 13293664), two 3-hour runs ran back to back:
+
+| | 0.10.0 without #1072 | 0.11.0 with #1072 |
+| --- | --- | --- |
+| Loading the plan, wall | 1261 s | 1504 s |
+| Integrating, wall | 25878 s | 27896 s |
+| Integrating, CPU | 24448 s | 24723 s |
+| Peak memory | 128.6 GB | 129.0 GB |
+| Cumulus capture, per call (60 calls) | 333 s | 365 s |
+| Radiation capture, per call (6 calls) | 329 s | 325 s |
+| `lsm/rhs`, per call (1201 calls) | 590 ms | 685 ms |
+| `lsm/held`, per call (601 calls) | 103 ms | 251 ms |
+
+Integration CPU differs by 1.1%. The wall times and per-call times are inflated by the node's load: this node's cumulus capture took 333 s a call against 77 s in the run above.
+
+On a quieter node (`ccc0360`, load average 7–13, job 13308757), all three binaries ran one 180-second step, back to back, with the first repeated at the end:
+
+| | 0.10.0 without #1072 (×2) | 0.10.0 with #1072 | 0.11.0 with #1072 |
+| --- | --- | --- | --- |
+| Loading the plan | 1011 s, 954 s | 996 s | 1022 s |
+| Integrating one step | 475 s, 470 s | 467 s | 490 s |
+| Cumulus capture | 218 s, 216 s | 213 s | 238 s |
+| Radiation capture | 220 s, 220 s | 217 s | 215 s |
+| `lsm/jac` | 93 s, 93 s | 96 s | 66 s |
+| `lsm/held`, per call (11 calls) | 66 ms, 32 ms | 66 ms | 680 ms |
+| Peak memory | 102–104 GB | 103 GB | 103 GB |
+
+So #1072's form of `atan` costs nothing measurable: 0.10.0 runs within its own run-to-run spread with and without it. 0.11.0 is a few percent slower to integrate. Its cumulus capture takes about 9% longer and its land surface's held program is slower per call, while its land Jacobian is about 30% faster. Loading takes about as long on either version.
 
 ## Another runner
 
