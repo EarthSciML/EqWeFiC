@@ -60,12 +60,12 @@ CONFIG_XLA := $(CASE)/couplings/$(MODEL).xla.run.json
 # the same run config and runs it, building each derived document with
 # EarthSciAST.jl's native compiler. These are commits on branches of the
 # ctessum-claude forks that are not yet on main: EarthSciIntegrator
-# jlstorm/integ (EarthSciML/EarthSciIntegrator #256-#259 and #261, all merged
-# into main, on the main of 2026-12-14; it lacks #260, which the verified runs
-# did not carry) and EarthSciAST fix/julia-lift-over-keep-references
-# (EarthSciML/EarthSciAST #1073; the fork is still named EarthSciSerialization).
-# EarthSciIntegrator's main needs a newer EarthSciAST.jl than #1073's base, so
-# it cannot be pinned until #1073 is rebased. EarthSciASTDiff is a main commit. The registered packages are those of julia/Manifest.toml, resolved
+# julia-thunderstorm (EarthSciML/EarthSciIntegrator #256-#261, all merged into
+# main) and EarthSciAST fix/julia-lift-over-keep-references (#1073, merged, plus
+# the follow-up commit of #1097, still open; the fork is still named
+# EarthSciSerialization). EarthSciIntegrator's main needs a newer EarthSciAST.jl
+# than this commit's base, so the mains can be pinned once #1097 merges.
+# EarthSciASTDiff is a main commit. The registered packages are those of julia/Manifest.toml, resolved
 # with Julia 1.13.3, in a depot of its own under .build. The plan uses the
 # XLA build's EarthSciDiscretizations (the O(N) WSM6 fall distance).
 JULIA ?= julia
@@ -73,7 +73,7 @@ JL_AST_URL := https://github.com/ctessum-claude/EarthSciSerialization.git
 JL_AST_REV := 44ee62f66c11439915636bf9dcc2b35949cc58ce
 JL_DIFF_REV := 371f13f528d038b166f5879e550f8fd38f13085c
 JL_INTEGRATOR_URL := https://github.com/ctessum-claude/EarthSciIntegrator.git
-JL_INTEGRATOR_REV := d92c6befcdc0cf36d69e83ade99b5637f52b3f94
+JL_INTEGRATOR_REV := e69a1fbf608d0fff5fb560f7e3985caadc49270c
 JL_SRC := $(BUILD)/julia-src
 JL_ENV := $(BUILD)/julia-env
 JL_DEPOT := $(BUILD)/julia-depot

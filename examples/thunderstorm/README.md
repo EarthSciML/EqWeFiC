@@ -20,7 +20,7 @@ rustup toolchain install 1.100.1 --profile minimal
 make run
 ```
 
-`make run` fetches the pinned sources, builds the release `esm` CLI and WRF, initializes the storm, plans the coupling, and integrates it. The Makefile pins EarthSciAST, EarthSciASTDiff and EarthSciIntegrator to commits from their main branches and enables Zarr output. EarthSciDiscretizations is pinned the same way. WRF uses v4.8.0 with double-precision arithmetic and MPI and OpenMP disabled. `JOBS=4 make run` allows four **build** jobs. Both forecast runs use one numerical worker.
+`make run` fetches the pinned sources, builds the release `esm` CLI and WRF, initializes the storm, plans the coupling, and integrates it. The Makefile pins EarthSciAST, EarthSciASTDiff and EarthSciIntegrator to commits from their main branches and enables Zarr output. EarthSciDiscretizations is pinned the same way. WRF uses v4.8.0 with double-precision arithmetic and MPI and OpenMP disabled. `JOBS=4 make run` allows four **build** jobs. Both forecast runs use one numerical worker. `make BUILD=/path/to/dir ...` uses another build directory than `.build`.
 
 WRF's `ideal` executable reads the upstream `em_quarter_ss/input_sounding` and this example's `namelist.input`, then writes `.build/wrf-run/wrfinput_d01`. The example reads that file to initialize the EqWeFiC coupling, including the staggered winds, column mass and all six water species. The model equations and split schedule come from the checked-out EqWeFiC coupling.
 
@@ -109,39 +109,43 @@ The remaining 212 s are the integrator's own work outside the documents: linear 
 
 ## Julia planner and runtime
 
-`make run-julia` plans the same run config with EarthSciIntegrator.jl's planner and runs it with its runtime. The runtime builds each derived document with EarthSciAST.jl's native compiler. It uses Julia 1.13 (`JULIA=/path/to/julia` to choose one) and three sources pinned in the Makefile from branches of the ctessum-claude forks that are not yet on main:
+`make run-julia` plans the same run config with EarthSciIntegrator.jl's planner and runs it with its runtime. The runtime builds each derived document with EarthSciAST.jl's native compiler. It uses Julia 1.13 (`JULIA=/path/to/julia` to choose one) and three sources pinned in the Makefile:
 
-- **EarthSciIntegrator:** the Julia planner writes the acoustic step's `split_jacobian` document. The runtime stores the implicit acoustic stage's Jacobian as independent column blocks, not as a dense matrix. A document's slot map and layout are kept per variable, not per element, and an operator's switching documents are built only when an adaptive leaf asks for them.
-- **EarthSciAST:** the mount-edge `lift_over` keeps template references, and a column array is evaluated once per right-hand side ([EarthSciAST #1073](https://github.com/EarthSciML/EarthSciAST/pull/1073)).
+- **EarthSciIntegrator:** branch `julia-thunderstorm` of the ctessum-claude fork (`e69a1fbf`). It merges EarthSciML/EarthSciIntegrator #256-#261, which are all on main now. The Julia planner writes the acoustic step's `split_jacobian` document. The runtime stores the implicit acoustic stage's Jacobian as independent column blocks, not as a dense matrix. A document's slot map and layout are kept per variable, not per element, and an operator's switching documents are built only when an adaptive leaf asks for them. The integrator's main cannot be pinned yet, because it needs a newer EarthSciAST.jl than the commit below.
+- **EarthSciAST:** commit `44ee62f66` of the ctessum-claude fork. The mount-edge `lift_over` keeps template references ([EarthSciAST #1073](https://github.com/EarthSciML/EarthSciAST/pull/1073), merged), and a kept array reference is buffered once per right-hand side ([EarthSciAST #1097](https://github.com/EarthSciML/EarthSciAST/pull/1097), open).
 - **EarthSciASTDiff:** a main commit.
 
-The registered packages are those of `julia/Manifest.toml`, in a depot under `.build`. The plan uses the XLA build's EarthSciDiscretizations checkout.
+The registered packages are those of `julia/Manifest.toml`, in a depot under `.build`. The plan uses the XLA build's EarthSciDiscretizations checkout. The run needs the case from `make inputs`, which builds WRF to write the initial file.
+
+`RUN_SECONDS` sets the forecast length and `HISTORY_SECONDS` the output interval. The defaults are the full 7200 s with one-minute history. A run shorter than 600 s writes every 4 s step. Each window has its own run config, plan and output, named after the window (`<window>` is, for example, `20s-h4s` or `7200s-h60s`), so a short check does not replace the full run. For example, `make run-julia compare-julia RUN_SECONDS=20` runs five steps and compares them with a tape run of the same five steps.
 
 | Command | Result |
 | --- | --- |
 | `make julia-env` | Fetches the sources and precompiles the environment (about 30 minutes the first time on an AMD EPYC 7713; the plan and the run then load the cache) |
-| `make plan-julia` | Saves the Julia planner's plan in `.build/plan-julia` |
-| `make run-julia` | Writes the forecast snapshots to `.build/out-julia.zarr` |
-| `make compare-julia` | Creates `.build/esm-julia.nc` and compares it with `.build/wrf.nc` and with the Rust run's `.build/esm.nc` |
-| `make julia-clean` | Removes the Julia sources, environment, depot, plan and run |
+| `make plan-julia` | Saves the Julia planner's plan in `.build/plan-julia-<window>` |
+| `make run-julia` | Writes the forecast snapshots to `.build/out-julia-<window>.zarr` |
+| `make compare-julia` | Creates `.build/esm-julia-<window>.nc` and compares it with the tape run of the same window at their common times. For the default window, that is `make run`'s `.build/esm.nc`, and the run is also compared with `.build/wrf.nc`. For a shorter window, it is a tape run of that window, in `.build/esm-<window>.nc` |
+| `make julia-clean` | Removes the Julia sources, environment, depot, and every window's config, plan and run |
 
-The tape, XLA and Julia runs share the plan's output store, so `make` runs them one at a time.
+The Julia run writes its own store, so it can run beside the tape run.
 
-**Status: the run completes for 20 s; the 2 h forecast has not been run.** These figures are from 2026-12-18, with five 4 s steps, one thread and an AMD EPYC 7713 node:
+**Status: the Makefile runs the first 20 s from a clean build directory and matches the Rust run. The 2 h forecast has not been run on these pins.** The commands were `make julia-env`, `make plan-julia RUN_SECONDS=20` and `make run-julia RUN_SECONDS=20`, run one at a time in a single Slurm job on 2026-12-18. The job had one thread on an AMD EPYC 7713 node, with the node's load average about 40 (90 during the run) on 128 cores. WRF was built and initialized first (`make inputs`, 27 min including the WRF build).
 
-| Step | Wall time | Peak RSS |
-| --- | ---: | ---: |
-| `make plan-julia` | 23 min (load average about 30) | 8.9 GB |
-| Building the run from the plan (22 derived documents) | 7.7 min | 50.7 GB |
-| Five steps | 11 min | 60.6 GB |
+| Step | Wall time | CPU time | Peak RSS (GiB) |
+| --- | ---: | ---: | ---: |
+| `make julia-env` (fetch and precompile) | 22 min | 21 min | 5.2 |
+| `make plan-julia RUN_SECONDS=20` | 24 min | 23 min | 9.1 |
+| `make run-julia RUN_SECONDS=20` | 20 min | 19 min | 60.9 |
+| of which building the run (22 derived documents) | 8.0 min | | 54.4 |
+| of which five steps | 11.7 min | | 60.9 |
 
-After five steps every field agrees with the Rust run to round-off: at most 7e-13 of the field's change over the run. Hydrometeors are still zero at 20 s in both runs, so these steps do not exercise sedimentation.
+The Julia output is bitwise identical to that of an earlier run, which was made outside the Makefile and planned with the integrator without #260. Against a Rust run of the same five steps, every field agrees to round-off: at most 4e-12 of the field's change over the run (potential temperature after the first step). That Rust run used an `esm` built from EarthSciAST `1407a14c2`, outside the Makefile. Hydrometeors are still zero at 20 s, so these steps do not exercise sedimentation.
 
 The WSM6 sedimentation map (`mp_fallout.map.esm`) was tested on its own, with condensate in every falling species:
 
 - One evaluation of its right-hand side takes 0.96 s.
 - Its tendencies are bitwise identical to those of the earlier build that inlined every template.
-- That earlier build is faster, at 0.41 s. Its 2 h run, still going on 2026-12-18, is on course to take about 42 h.
+- That earlier build is faster, at 0.41 s. Its 2 h run was still going on 2026-12-18 and is expected to finish early on 2026-12-19, after about 43 h.
 
 ## Cost
 
