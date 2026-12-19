@@ -208,7 +208,8 @@ $(BUILD)/wrf.done: $(RUN)/wrfchemi.done
 
 # Keep only what the drivers read (extract_forcing.py), check it against the history, then delete the dumps.
 $(BUILD)/reference.done: $(BUILD)/wrf.done extract_forcing.py
-	$(PY) extract_forcing.py $(RUN)/dumps $(WRF)/Registry/registry.chem $(WRFOUT) $(STEPS) $(FORCING)
+	$(PY) extract_forcing.py $(RUN)/dumps $(WRF)/Registry/registry.chem \
+	    $(WRF)/chem/KPP/mechanisms/cbmz_mosaic/cbmz_mosaic_Parameters.f90 $(WRFOUT) $(STEPS) $(FORCING)
 	rm -rf $(RUN)/dumps
 	touch $@
 
