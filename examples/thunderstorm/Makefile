@@ -3,7 +3,7 @@
 .DELETE_ON_ERROR:
 SHELL := /bin/sh
 ROOT := $(abspath ../..)
-BUILD := $(CURDIR)/.build
+BUILD ?= $(CURDIR)/.build
 SRC := $(BUILD)/src
 WRF := $(SRC)/WRF
 CASE := $(BUILD)/case
@@ -56,7 +56,57 @@ ESD_XLA_ROOT := $(SRC_XLA)/EarthSciDiscretizations
 # instead of Newton iterations to convergence.
 CONFIG_XLA := $(CASE)/couplings/$(MODEL).xla.run.json
 
-.PHONY: run plan inputs build reference compare build-xla plan-xla run-xla compare-xla clean
+# The Julia planner and runtime (make run-julia): EarthSciIntegrator.jl plans
+# the same run config and runs it, building each derived document with
+# EarthSciAST.jl's native compiler. These are commits on branches of the
+# ctessum-claude forks that are not yet on main: EarthSciIntegrator
+# julia-thunderstorm (EarthSciML/EarthSciIntegrator #256-#261, all merged into
+# main) and EarthSciAST fix/julia-lift-over-keep-references (#1073, merged, plus
+# the follow-up commit of #1097, still open; the fork is still named
+# EarthSciSerialization). EarthSciIntegrator's main needs a newer EarthSciAST.jl
+# than this commit's base, so the mains can be pinned once #1097 merges.
+# EarthSciASTDiff is a main commit. The registered packages are those of julia/Manifest.toml, resolved
+# with Julia 1.13.3, in a depot of its own under .build. The plan uses the
+# XLA build's EarthSciDiscretizations (the O(N) WSM6 fall distance).
+JULIA ?= julia
+JL_AST_URL := https://github.com/ctessum-claude/EarthSciSerialization.git
+JL_AST_REV := 44ee62f66c11439915636bf9dcc2b35949cc58ce
+JL_DIFF_REV := 371f13f528d038b166f5879e550f8fd38f13085c
+JL_INTEGRATOR_URL := https://github.com/ctessum-claude/EarthSciIntegrator.git
+JL_INTEGRATOR_REV := e69a1fbf608d0fff5fb560f7e3985caadc49270c
+JL_SRC := $(BUILD)/julia-src
+JL_ENV := $(BUILD)/julia-env
+JL_DEPOT := $(BUILD)/julia-depot
+JL := JULIA_DEPOT_PATH=$(JL_DEPOT) JULIA_NUM_THREADS=1 $(JULIA) --project=$(JL_ENV)
+# The Julia run's length and history interval in seconds: make run-julia
+# RUN_SECONDS=20 takes five 4 s steps and writes every step. The default is the
+# full storm with one-minute history. Each window has its own run config, plan,
+# output and markers, so windows do not replace each other.
+RUN_SECONDS ?= 7200
+HISTORY_SECONDS ?= $(shell [ $(RUN_SECONDS) -ge 600 ] && echo 60 || echo 4)
+WINDOW := $(RUN_SECONDS)s-h$(HISTORY_SECONDS)s
+JL_CONFIG := $(CASE)/couplings/$(MODEL).julia-$(WINDOW).run.json
+JL_PLAN := $(BUILD)/plan-julia-$(WINDOW)
+JL_OUT := $(BUILD)/out-julia-$(WINDOW).zarr
+JL_NC := $(BUILD)/esm-julia-$(WINDOW).nc
+# compare-julia compares with the tape run of the same window: the full run of
+# make run for the default window, otherwise a tape run of the window's own
+# config. Only the full window is compared with WRF, whose history is one-minute.
+ifeq ($(WINDOW),7200s-h60s)
+RS_NC := $(BUILD)/esm.nc
+else
+RS_CONFIG := $(CASE)/couplings/$(MODEL).tape-$(WINDOW).run.json
+RS_NC := $(BUILD)/esm-$(WINDOW).nc
+endif
+# window_config <out store>: the case's run config with the window's end time,
+# history interval and output store.
+window_config = $(PY) -c 'import json, sys; c = json.load(open(sys.argv[1])); \
+    c["time"]["end"] = float(sys.argv[3]); \
+    [k.update(path="../../" + sys.argv[5], saveat=sys.argv[4] + " s") for k in c["output"]["sinks"]]; \
+    json.dump(c, open(sys.argv[2], "w"), indent=2)' $(CONFIG) $@ $(RUN_SECONDS) $(HISTORY_SECONDS) $(1)
+
+.PHONY: run plan inputs build reference compare build-xla plan-xla run-xla compare-xla \
+    julia-env plan-julia run-julia compare-julia julia-clean clean
 run: $(BUILD)/run.done
 plan: $(BUILD)/plan.done
 inputs: $(BUILD)/inputs.done
@@ -69,6 +119,12 @@ plan-xla: $(BUILD)/plan-xla.done
 run-xla: $(BUILD)/run-xla.done
 compare-xla: $(BUILD)/esm-xla.nc $(BUILD)/wrf.nc
 	$(PY) $(ROOT)/tools/storm_to_cf.py compare $(BUILD)/esm-xla.nc $(BUILD)/wrf.nc
+julia-env: $(BUILD)/julia-env.done
+plan-julia: $(JL_PLAN).done
+run-julia: $(BUILD)/run-julia-$(WINDOW).done
+compare-julia: $(JL_NC) $(RS_NC) $(if $(RS_CONFIG),,$(BUILD)/wrf.nc)
+	$(if $(RS_CONFIG),,$(PY) $(ROOT)/tools/storm_to_cf.py compare $(JL_NC) $(BUILD)/wrf.nc)
+	$(PY) $(ROOT)/tools/storm_to_cf.py compare $(JL_NC) $(RS_NC)
 
 # The tape and XLA runs both write the plan's output store. Run them one at a time.
 .NOTPARALLEL: $(BUILD)/run.done $(BUILD)/run-xla.done
@@ -91,6 +147,12 @@ $(SRC_XLA)/EarthSciIntegrator/.pin-$(INTEGRATOR_XLA_REV):
 	./fetch.sh $(INTEGRATOR_XLA_URL) $(INTEGRATOR_XLA_REV) $(SRC_XLA)/EarthSciIntegrator
 $(ESD_XLA_ROOT)/.pin-$(ESD_XLA_REV):
 	./fetch.sh $(ESD_XLA_URL) $(ESD_XLA_REV) $(ESD_XLA_ROOT)
+$(JL_SRC)/EarthSciAST/.pin-$(JL_AST_REV):
+	./fetch.sh $(JL_AST_URL) $(JL_AST_REV) $(JL_SRC)/EarthSciAST
+$(JL_SRC)/EarthSciASTDiff/.pin-$(JL_DIFF_REV):
+	./fetch.sh https://github.com/EarthSciML/EarthSciASTDiff.git $(JL_DIFF_REV) $(JL_SRC)/EarthSciASTDiff
+$(JL_SRC)/EarthSciIntegrator/.pin-$(JL_INTEGRATOR_REV):
+	./fetch.sh $(JL_INTEGRATOR_URL) $(JL_INTEGRATOR_REV) $(JL_SRC)/EarthSciIntegrator
 
 $(ESM): build-cli.sh cli-cargo-lock.patch $(addprefix $(SRC)/,EarthSciAST/.pin-$(AST_REV) EarthSciASTDiff/.pin-$(DIFF_REV) EarthSciIntegrator/.pin-$(INTEGRATOR_REV))
 	CARGO_BUILD_JOBS=$(JOBS) ./build-cli.sh $(BUILD)
@@ -162,6 +224,45 @@ $(BUILD)/run-xla.done: $(BUILD)/plan-xla.done
 	mv $(BUILD)/out.zarr $(BUILD)/out-xla.zarr
 	touch $@
 
+# The Julia environment: the three pinned sources and the registered packages
+# of julia/Manifest.toml. Instantiating also precompiles, which takes about
+# half an hour the first time; the plan and run then load the cache.
+JL_PINS := $(JL_SRC)/EarthSciAST/.pin-$(JL_AST_REV) $(JL_SRC)/EarthSciASTDiff/.pin-$(JL_DIFF_REV) \
+    $(JL_SRC)/EarthSciIntegrator/.pin-$(JL_INTEGRATOR_REV)
+$(BUILD)/julia-env.done: julia/Project.toml julia/Manifest.toml $(JL_PINS)
+	mkdir -p $(JL_ENV) $(JL_DEPOT)
+	cp julia/Project.toml julia/Manifest.toml $(JL_ENV)/
+	$(JL) -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+	touch $@
+
+$(JL_CONFIG): $(BUILD)/inputs.done
+	$(call window_config,$(notdir $(JL_OUT)))
+
+$(JL_PLAN).done: $(JL_CONFIG) $(BUILD)/julia-env.done julia/plan.jl $(ESD_XLA_ROOT)/.pin-$(ESD_XLA_REV)
+	ESD_ROOT=$(ESD_XLA_ROOT) $(JL) julia/plan.jl $(JL_CONFIG) $(JL_PLAN)
+	touch $@
+
+# The window's config names its own output store, out-julia-<window>.zarr.
+$(BUILD)/run-julia-$(WINDOW).done: $(JL_PLAN).done julia/run.jl
+	rm -rf $(JL_OUT)
+	$(JL) julia/run.jl $(JL_PLAN)
+	touch $@
+
+# The tape run of a shorter window, for compare-julia.
+ifdef RS_CONFIG
+$(RS_CONFIG): $(BUILD)/inputs.done
+	$(call window_config,out-$(WINDOW).zarr)
+
+$(BUILD)/run-$(WINDOW).done: $(RS_CONFIG) $(ESM) $(ESD_ROOT)/.pin-$(ESD_REV)
+	rm -rf $(BUILD)/plan-$(WINDOW) $(BUILD)/out-$(WINDOW).zarr
+	$(ESM) plan $(RS_CONFIG) --out $(BUILD)/plan-$(WINDOW)
+	$(ESM) run $(BUILD)/plan-$(WINDOW)
+	touch $@
+
+$(RS_NC): $(BUILD)/run-$(WINDOW).done $(ROOT)/tools/storm_to_cf.py
+	$(PY) $(ROOT)/tools/storm_to_cf.py esm $(BUILD)/out-$(WINDOW).zarr $(CASE) $@
+endif
+
 $(BUILD)/wrf.done: $(WRFINPUT)
 	cd $(BUILD)/wrf-run && $(WRF)/_build/main/wrf > wrf.log 2>&1
 	grep -F "SUCCESS COMPLETE WRF" $(BUILD)/wrf-run/wrf.log
@@ -173,8 +274,16 @@ $(BUILD)/esm.nc: $(BUILD)/run.done $(ROOT)/tools/storm_to_cf.py
 $(BUILD)/esm-xla.nc: $(BUILD)/run-xla.done $(ROOT)/tools/storm_to_cf.py
 	$(PY) $(ROOT)/tools/storm_to_cf.py esm $(BUILD)/out-xla.zarr $(CASE) $@
 
+$(JL_NC): $(BUILD)/run-julia-$(WINDOW).done $(ROOT)/tools/storm_to_cf.py
+	$(PY) $(ROOT)/tools/storm_to_cf.py esm $(JL_OUT) $(CASE) $@
+
 $(BUILD)/wrf.nc: $(BUILD)/wrf.done $(BUILD)/python.done $(ROOT)/tools/storm_to_cf.py
 	$(PY) $(ROOT)/tools/storm_to_cf.py wrf "$(BUILD)/wrf-run/wrfout_d01_0001-01-01_00:00:00" $@
 
 clean:
-	rm -rf -- "$(CURDIR)/.build"
+	rm -rf -- "$(BUILD)"
+
+# The Julia sources, environment, depot, plan and run only, after a change of a JL_* pin.
+julia-clean:
+	rm -rf -- $(JL_SRC) $(JL_ENV) $(JL_DEPOT) $(BUILD)/julia-env.done $(BUILD)/plan-julia-* $(BUILD)/run-julia-*.done \
+	    $(BUILD)/out-julia-*.zarr $(BUILD)/esm-julia-*.nc $(CASE)/couplings/$(MODEL).julia-*.run.json
