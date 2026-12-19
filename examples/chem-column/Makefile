@@ -206,8 +206,10 @@ $(BUILD)/wrf.done: $(RUN)/wrfchemi.done
 	grep -F "SUCCESS COMPLETE WRF" $(RUN)/wrf.log
 	touch $@
 
-# Keep only what the drivers read (extract_forcing.py), check it against the history, then delete the dumps.
+# Keep only what the drivers read (extract_forcing.py), check it against the history, then delete the dumps. When
+# extract_forcing.py keeps more than an existing forcing holds, the dumps are gone: WRF-Chem runs again.
 $(BUILD)/reference.done: $(BUILD)/wrf.done extract_forcing.py
+	test -d $(RUN)/dumps || { rm -f $(BUILD)/wrf.done && $(MAKE) $(BUILD)/wrf.done; }
 	$(PY) extract_forcing.py $(RUN)/dumps $(WRF)/Registry/registry.chem \
 	    $(WRF)/chem/KPP/mechanisms/cbmz_mosaic/cbmz_mosaic_Parameters.f90 $(WRFOUT) $(STEPS) $(FORCING)
 	rm -rf $(RUN)/dumps
