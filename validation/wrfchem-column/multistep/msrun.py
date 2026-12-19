@@ -49,14 +49,14 @@ DEFAULT_START = {
     "Aerosol.phase_path_held": ("written", "phase_release writes it at ASTEM's entry"),
     "Aerosol.phase_mix_sub": ("written", "phase_jsolid writes it at each ASTEM sub-step's start"),
     "Aerosol.phase_solid_sub": ("written", "phase_jsolid writes it at each ASTEM sub-step's start"),
-    "Aerosol.water_out": ("written", "without MSRUN_CARRY_WATER: ASTEM's water diagnostic writes it first (tolerance "
-                                     "mode); the WRF-Chem-rule mode reads it first and carries it"),
+    "Aerosol.water_out": ("written", ("without MSRUN_CARRY_WATER: ASTEM's water diagnostic writes it first (tolerance "
+                                      "mode); the WRF-Chem-rule mode reads it first and carries it")),
     "Kelvin.aw": ("written", "kelvin_start writes the Kelvin solve's start at ASTEM's entry"),
-    "Aerosol.r_solid": ("start", "0, MOSAIC's (aer(:, jsolid) is rebuilt at every call); in WRF-Chem-rule mode "
-                                 "phase_jsolid writes it at each sub-step, in tolerance mode it has no tendency "
-                                 "(Aerosol.substep_phase_held = 0)"),
-    "Mesa.e_salt": ("start", "0, MOSAIC's start of MESA: every hand-off starts with no salt solid "
-                             "(couplings/mosaic_mesa_equilibrium.esm)"),
+    "Aerosol.r_solid": ("start", ("0, MOSAIC's (aer(:, jsolid) is rebuilt at every call); in WRF-Chem-rule mode "
+                                  "phase_jsolid writes it at each sub-step, in tolerance mode it has no tendency "
+                                  "(Aerosol.substep_phase_held = 0)")),
+    "Mesa.e_salt": ("start", ("0, MOSAIC's start of MESA: every hand-off starts with no salt solid "
+                              "(couplings/mosaic_mesa_equilibrium.esm)")),
     "MesaIon.ion_mult": ("start", "0, the shared-ion multipliers' start of every MESA solve (tolerance mode)"),
 }
 
