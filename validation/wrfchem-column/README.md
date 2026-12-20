@@ -398,10 +398,9 @@ Findings (2026-12-11, steps 364-413, local noon to 13:00, full photolysis):
   residual is below WRF-Chem's own tolerance error, and the bit-for-bit difference is not pursued. The cause was
   the method (2026-12-19): WRF-Chem runs KPP's Ros3 (`ICNTRL(3) = 2`), and the leaf ran Rodas3, whose error
   estimate differs. `run_configs/set_gaschem_kpp.py` now sets `KPP_Ros3`; the chem-column example's README has the
-  comparison before and after. In the multistep runs (not in `gasiso.py`, which starts from `var_in`), the two
-  oxygen atoms O1D and O3P start every step from the case's fixed value, since `msrun.py` takes only the species of
-  WRF-Chem's state; WRF-Chem carries them from its previous step. Ros3 rejects that start, so the runs take about 3.5
-  times WRF-Chem's Rosenbrock steps; started from `var_in`'s O1D and O3P, step 200 takes as many as KPP.
+  comparison before and after. The multistep runs took about 3.5 times WRF-Chem's Rosenbrock steps with Ros3 while
+  `msrun.py` started the two oxygen atoms O1D and O3P from the case's fixed value; since they start from WRF-Chem's
+  (see "Every state starts a step from a declared source"), steps 200–204 take 362.8 against KPP's 361.8.
 - **Isoprene products in free runs** (`mx_w_r15`) drift up to 0.017 of WRF-Chem's step change (signed +0.015; 0.04 by
   step 409), all at levels 18 to 23, where the relative error grows steadily to 5.6e-4 by step 412. It is the
   accepted step-sequence difference above, accumulating: at those levels a reset step is +1.0e-5 to +1.6e-5
