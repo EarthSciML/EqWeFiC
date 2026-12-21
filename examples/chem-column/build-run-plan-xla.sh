@@ -27,7 +27,7 @@ CONFIG
 if ! git -C "$src/EarthSciIntegrator" apply --reverse --check "$here/run-plan-cargo-lock.patch" 2>/dev/null; then
     git -C "$src/EarthSciIntegrator" apply "$here/run-plan-cargo-lock.patch"
 fi
-printf '%s  %s\n' df658f0fafbeabd21b290f32327c8ec4a96987bc1cbf631922447ecb216e7e8f "$integrator/Cargo.lock" \
+printf '%s  %s\n' 37dfd5e31d13e32b2fd28fecea34ee56c784fc24a5351f5a43306d3830e1eff9 "$integrator/Cargo.lock" \
     | sha256sum --check
 cargo +1.100.1 build --locked --release --manifest-path "$integrator/Cargo.toml" \
     --config "$config" -p earthsci-integrator --features xla --example run_plan

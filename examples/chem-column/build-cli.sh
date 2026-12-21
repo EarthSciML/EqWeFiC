@@ -30,7 +30,7 @@ earthsci-integrator-planner = { path = "$integrator/earthsci-integrator-planner"
 earthsci-integrator-solvers = { path = "$integrator/earthsci-integrator-solvers" }
 CONFIG
 apply_lock "$src/EarthSciAST" "$here/cli-cargo-lock.patch" "$ast/Cargo.lock" \
-    2a39cb9e126247e104b73b68b5eb2ee6826ff29978d5301645430a5d27669f05
+    b1369c2fdb9b93718ced2e11582d4caf28fbbcfa6c611b405dd6634b357b64bc
 cargo +1.100.1 build --locked --release --manifest-path "$ast/Cargo.toml" \
     --config "$config" -p earthsci-ast-cli --features integrator,earthsci-integrator/zarr-output
 
@@ -42,6 +42,6 @@ earthsci-ast = { path = "$ast" }
 earthsci-astdiff = { path = "$astdiff" }
 CONFIG
 apply_lock "$src/EarthSciIntegrator" "$here/run-plan-cargo-lock.patch" "$integrator/Cargo.lock" \
-    df658f0fafbeabd21b290f32327c8ec4a96987bc1cbf631922447ecb216e7e8f
+    37dfd5e31d13e32b2fd28fecea34ee56c784fc24a5351f5a43306d3830e1eff9
 cargo +1.100.1 build --locked --release --manifest-path "$integrator/Cargo.toml" \
     --config "$config" -p earthsci-integrator --example run_plan

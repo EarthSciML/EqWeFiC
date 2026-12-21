@@ -44,23 +44,24 @@ else ifneq ($(COMPILER),native)
 $(error COMPILER must be native or xla, not $(COMPILER))
 endif
 
-# Commits on each repository's main. EarthSciIntegrator's includes PR #250 (newton.shift, decision D235), which the
-# tolerance mode's shared-ion MESA solve needs (validation/wrfchem-column/run_configs/tolerance_schedule.py).
-AST_REV := 2c67560b1e2b5bdcef6399b1caaa07f6bdbdb5a0
-DIFF_REV := 2773c5fab7402c8e061c8ddb6477300c3954377e
+# Commits on each repository's main. EarthSciAST's includes PR #1109 (the esm CLI's `integrator` feature on
+# EarthSciIntegrator 0.10). EarthSciIntegrator's lock carries an earlier EarthSciAST commit; the runner builds against
+# AST_REV instead, as a path patch (run-plan-cargo-lock.patch), so the planner and the runner share one EarthSciAST.
+# EarthSciIntegrator's main includes PR #250 (newton.shift, decision D235), which the tolerance mode's shared-ion MESA
+# solve needs (validation/wrfchem-column/run_configs/tolerance_schedule.py).
+AST_REV := 47cd7877b849287eb00912b7d4f760f20e1bb4c1
+DIFF_REV := 05b4413608842aac96f1bfc9eca6ee1c311b3146
 INTEGRATOR_URL := https://github.com/EarthSciML/EarthSciIntegrator.git
-INTEGRATOR_REV := d3118ca7bc8877092ec996ed52b6697269684b8f
+INTEGRATOR_REV := 331750e18473eb69996210c5272921e4be5bef40
 ESD_REV := c0d7fa4c371f91448ff0a04f743e2f96cbc12e2e
-# The XLA run_plan (COMPILER=xla) builds from its own pins: EarthSciAST with EarthSciAST PR #1064 (recurrence sweeps
-# and branch joins in the XLA emitter; branch xla-chem-column of the ctessum-claude fork, EarthSciSerialization by
-# name) and EarthSciIntegrator with PR #251 (run_plan --compiler; branch run-plan-compiler of the ctessum-claude
-# fork). Both are on main at commits after the native pins; the native build is unchanged. Once both are merged, point
-# the URLs at EarthSciML and the revisions at main commits. XLA_EXTENSION_VERSION is the prebuilt xla_extension
-# release that EarthSciAST's scripts/fetch-xla-extension.sh fetches and checks.
-XLA_AST_URL := https://github.com/ctessum-claude/EarthSciSerialization.git
-XLA_AST_REV := 0f8d546f45e515d9acf5b920c64e2bb9dd0fe10b
-XLA_INTEGRATOR_URL := https://github.com/ctessum-claude/EarthSciIntegrator.git
-XLA_INTEGRATOR_REV := cd43526195d19bdb85d7d45eaed548807f1f7922
+# The XLA run_plan (COMPILER=xla) builds from its own checkouts of the same commits as the native pins (EarthSciAST
+# PR #1064, the XLA emitter's recurrence sweeps, and EarthSciIntegrator PR #251, run_plan --compiler, are on both
+# mains), with the integrator's `xla` feature, into its own target directory. XLA_EXTENSION_VERSION is the prebuilt
+# xla_extension release that EarthSciAST's scripts/fetch-xla-extension.sh fetches and checks.
+XLA_AST_URL := https://github.com/EarthSciML/EarthSciAST.git
+XLA_AST_REV := $(AST_REV)
+XLA_INTEGRATOR_URL := $(INTEGRATOR_URL)
+XLA_INTEGRATOR_REV := $(INTEGRATOR_REV)
 XLA_EXTENSION_VERSION := 0.11.0
 XLA_EXTENSION_DIR := $(BUILD)/xla/xla_extension-$(XLA_EXTENSION_VERSION)-cpu/xla_extension
 RUN_PLAN_XLA := $(BUILD)/target-xla/release/examples/run_plan
@@ -74,18 +75,15 @@ WRF_REV := aceda1d770e2b437b6f5bad9290a2fec96ccc8dd
 FETCH := $(ROOT)/examples/thunderstorm/fetch.sh
 
 # The Julia runtime (optional): EarthSciIntegrator.jl's tools/run_plan.jl, which builds each derived document with
-# EarthSciAST.jl's native compiler, runs the same plans. Its two pins are its own, each a branch on its repository's
-# main: EarthSciIntegrator with the Julia `run_plan --serve`, `newton.chord` and `tolerance.reuse_jacobian` (branch
-# julia-serve of the ctessum-claude fork, EarthSciIntegrator PR #253), and EarthSciAST with the native compiler's fixes
-# the column's documents need (branch fix/chem-column-native of the ctessum-claude fork, which is named
-# EarthSciSerialization; EarthSciAST PR #1066). Once those are merged, point the URLs at EarthSciML and the revisions
-# at main commits. EarthSciASTDiff is DIFF_REV, and the registered packages are those of julia/Manifest.toml. JULIA is
-# the julia command; Julia 1.13.3 resolved the manifest.
+# EarthSciAST.jl's native compiler, runs the same plans. It builds from its own checkouts of the same commits as the
+# native pins (EarthSciIntegrator PR #253, the Julia `run_plan --serve`, and EarthSciAST PR #1066, the native
+# compiler's fixes the column's documents need, are on both mains). EarthSciASTDiff is DIFF_REV, and the registered
+# packages are those of julia/Manifest.toml. JULIA is the julia command; Julia 1.13.3 resolved the manifest.
 JULIA ?= julia
-JL_AST_URL := https://github.com/ctessum-claude/EarthSciSerialization.git
-JL_AST_REV := a93eda8736623dfa44d7415363c24f2389a613ef
-JL_INTEGRATOR_URL := https://github.com/ctessum-claude/EarthSciIntegrator.git
-JL_INTEGRATOR_REV := a2175906b89b2f10abfd61927b700f9915e7db82
+JL_AST_URL := https://github.com/EarthSciML/EarthSciAST.git
+JL_AST_REV := $(AST_REV)
+JL_INTEGRATOR_URL := $(INTEGRATOR_URL)
+JL_INTEGRATOR_REV := $(INTEGRATOR_REV)
 JL_SRC := $(BUILD)/julia-src
 JL_ENV := $(BUILD)/julia-env
 JL_DEPOT := $(BUILD)/julia-depot

@@ -234,7 +234,13 @@ def profile_counts(out, text):
 def serve(args):
     out = Path(args.out).resolve()
     reqs = [json.loads(line) for line in open(args.requests) if line.strip()]
-    cmd = args.command + ["--serve", str(Path(args.plan).resolve())]
+    # The array parameters the requests set are named when the plan is loaded (run_plan --array-parameters,
+    # EarthSciIntegrator D265): every value that is an array and not a state of the plan.
+    plan_ops = json.loads((Path(args.plan) / "plan.json").read_text())["operators"]
+    states = set().union(*(o.get("writes", []) for o in plan_ops.values()))
+    names = sorted({k for r in reqs for k, v in r["values"].items() if isinstance(v, list) and k not in states})
+    cmd = args.command + ["--serve"] + (["--array-parameters", ",".join(names)] if names else []) + \
+        [str(Path(args.plan).resolve())]
     key = run_key(cmd, args.plan, args.requests, args.profile)
     if args.reuse and (out / "result.json").exists():
         if json.loads((out / "result.json").read_text()).get("key") == key:
