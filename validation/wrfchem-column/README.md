@@ -364,10 +364,10 @@ has the evidence (`multistep/lam.py`, `attrib.py`, `analysis/free_run/`).
 ## Gas-phase chemistry
 
 WRF-Chem's CBM-Z step (`module_kpp_cbmz_mosaic_interface.F`) per grid cell: the 66 KPP variables from `chem`
-(clipped at 0) in molecules cm-3, `Update_RCONST` once, `INTEGRATE` over the 60 s step (Rodas3, rtol real*4 1e-3,
-atol 1, `Hstart` 0.6 s, `Hmin` 0, `Hmax` 60 s, KPP's own step-size rule restarted every call; `ICNTRL` = 1, 0, 2:
-autonomous, vector tolerances, Rodas3), then `chem = max(real(var, 4), 0)`. The dump `cbmz_kpp` holds the input and
-output of that call (`var_in`, `var_out`), the rate coefficients, photolysis rates and settings.
+(clipped at 0) in molecules cm-3, `Update_RCONST` once, `INTEGRATE` over the 60 s step (Ros3, rtol real*4 1e-3,
+atol 1, `Hstart` 0.6 s, `Hmin` 0, `Hmax` 60 s, at most 100000 steps, KPP's own step-size rule restarted every call;
+`ICNTRL` = 1, 0, 2: autonomous, vector tolerances, Ros3, from `chem/KPP/inc/kpp_ctrl_default.inc`), then
+`chem = max(real(var, 4), 0)`. The dump `cbmz_kpp` holds the input and output of that call (`var_in`, `var_out`), the rate coefficients, photolysis rates and settings.
 
 | script | |
 |---|---|
@@ -395,7 +395,12 @@ Findings (2026-12-11, steps 364-413, local noon to 13:00, full photolysis):
   same first step of 0.6 s, our first Rodas3 step's error estimate is 3 to 5 times smaller than KPP's at level 1
   and up to 1000 times smaller at the top (KPP's is dominated there by atomic oxygen; KPP's analytic Jacobian
   agrees with finite differences), so KPP rejects first steps that we accept. Accepted as is (2026-12-11): the
-  residual is below WRF-Chem's own tolerance error, and the bit-for-bit difference is not pursued.
+  residual is below WRF-Chem's own tolerance error, and the bit-for-bit difference is not pursued. The cause was
+  the method (2026-12-19): WRF-Chem runs KPP's Ros3 (`ICNTRL(3) = 2`), and the leaf ran Rodas3, whose error
+  estimate differs. `run_configs/set_gaschem_kpp.py` now sets `KPP_Ros3`; the chem-column example's README has the
+  comparison before and after. The multistep runs took about 3.5 times WRF-Chem's Rosenbrock steps with Ros3 while
+  `msrun.py` started the two oxygen atoms O1D and O3P from the case's fixed value; since they start from WRF-Chem's
+  (see "Every state starts a step from a declared source"), steps 200–204 take 362.8 against KPP's 361.8.
 - **Isoprene products in free runs** (`mx_w_r15`) drift up to 0.017 of WRF-Chem's step change (signed +0.015; 0.04 by
   step 409), all at levels 18 to 23, where the relative error grows steadily to 5.6e-4 by step 412. It is the
   accepted step-sequence difference above, accumulating: at those levels a reset step is +1.0e-5 to +1.6e-5
