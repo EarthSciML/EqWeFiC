@@ -141,6 +141,11 @@ def free_series(runs, run, mw, wrf, m):
     return rows
 
 
+def per_minute(x):
+    """Median |relative change from one minute to the next| over the last hour."""
+    return np.median(np.abs(np.diff(x[-61:])) / np.abs(x[-60:]))
+
+
 def free_report(rows, run, lines):
     if not rows:
         return
@@ -169,6 +174,20 @@ def free_report(rows, run, lines):
                 cells = " ".join(f"{at[t]:+.1e}" for t in show)
                 i = int(np.argmax(np.abs(e)))
                 lines.append(f"    {name:34s} {cells} | max {abs(e[i]):.1e} (min {K[i]}) | WRF {w[-1]:.4g}")
+    # The gas-particle split moves from one minute to the next in WRF-Chem's history; a one-minute value is a sample.
+    lines.append("\nColumn burdens from minute to minute, last hour: median |relative change per minute| of WRF-Chem"
+                 " and ours; range of the relative error over the last 30 minutes; relative error of the 15-minute"
+                 " means at the end\n")
+    for q in ("NO3", "NH4"):
+        if (q, "column") not in by:
+            continue
+        d = sorted(by[(q, "column")])
+        o = np.array([x[1] for x in d])
+        w = np.array([x[2] for x in d])
+        e = rel(o, w)
+        lines.append(f"    {COMP_NAMES[q]:34s} change per minute WRF {per_minute(w):.1e} ours {per_minute(o):.1e}"
+                     f" | error over the last 30 minutes {e[-30:].min():+.1e} to {e[-30:].max():+.1e} | 15-minute means"
+                     f" {o[-15:].mean() / w[-15:].mean() - 1:+.1e}")
 
 
 def reset_report(case, outdir, run, mw, lines, out):
