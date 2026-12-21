@@ -47,6 +47,20 @@ sulfate, and below it conform_electrolytes' sulfate-poor branch would discard th
 B33).
 
 A switch the case's model does not have is skipped (a case built from an older checkout).
+
+In the WRF-Chem-rule mode, a switch of the coupled document's own Aerosol model is also folded into the equations
+of that model that read it: the switch takes the mode's value there, and a selection (ifelse) whose condition is
+then a constant is replaced by the branch it selects. A case runs in one mode, so this changes no value, only what
+each derived document of the plan evaluates. Unfolded, a selection on a switch keeps both branches in every document
+that reads it (a selection evaluates both branches), and in this mode the branch not taken is the whole phase-state
+chain (the electrolytes, MESA's phase decision and the activity coefficients with their MTEM tables) behind
+phase_route_mix, phase_route_solid, r_solid_start and dp_wet, which the maps hysw_store, form_electrolytes and
+mesa_restart and the non-volatile stage's held inputs then evaluated for nothing. The switch stays a parameter with
+the mode's value as its default (the coupled document's own inline tests set it).
+The tolerance mode is not folded. There the branches not taken are held states (phase_mix_sub, phase_solid_sub,
+r_solid, dp_wet_call), which cost little, and dropping them from the ASTEM leaf's readings removes dp_wet_call from
+the leaf's block, which changes its error norm and so its sub-steps (the end state of step 200 moved by up to
+7.6e-6 relative); folding dr_solid to 0 would leave r_solid advanced by no node.
 """
 import json
 import sys
@@ -72,6 +86,43 @@ SWITCHES = [
      "(CBMZColumn.<X>_call, written by the run config's peroxy_hold map), as WRF-Chem's KPP interface calls "
      "Update_RCONST once per chemistry step; 0: from the current concentrations."),
 ]
+
+
+COMPARE = {">": lambda a, b: a > b, "<": lambda a, b: a < b, ">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b,
+           "==": lambda a, b: a == b, "!=": lambda a, b: a != b}
+
+
+def is_num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def fold(e, values):
+    """e with each switch named in values replaced by its value, and each comparison of constants and each
+    selection on a constant condition evaluated. Nothing else is rewritten."""
+    if isinstance(e, str):
+        return values.get(e, e)
+    if isinstance(e, list):
+        return [fold(x, values) for x in e]
+    if not isinstance(e, dict):
+        return e
+    e = {k: (fold(v, values) if k in ("args", "expr") else v) for k, v in e.items()}
+    op, args = e.get("op"), e.get("args")
+    if op in COMPARE and len(args) == 2 and all(is_num(a) for a in args):
+        return 1.0 if COMPARE[op](*args) else 0.0
+    if op == "ifelse" and is_num(args[0]):
+        return args[1] if args[0] != 0 else args[2]
+    return e
+
+
+def fold_switches(model, values):
+    """Fold the switches into every equation of model whose right-hand side names one; the names folded."""
+    folded = []
+    for eq in model.get("equations", []):
+        rhs = fold(eq["rhs"], values)
+        if rhs != eq["rhs"]:
+            eq["rhs"] = rhs
+            folded.append(eq["lhs"] if isinstance(eq["lhs"], str) else json.dumps(eq["lhs"]))
+    return folded
 
 
 def has_var(case, top, model, var):
@@ -101,14 +152,18 @@ def main():
     aer = doc["models"]["Aerosol"]["variables"]
     targets = {f"{m}.{v}" for _, m, v, _ in present}
     doc["coupling"] = [c for c in doc["coupling"] if c.get("to") not in targets]
+    own = {}
     for name, m, v, desc in present:
         if m == "Aerosol":
             aer[v]["default"] = val
+            own[v] = val
             continue
         aer[f"mode_{name}"] = {"type": "parameter", "units": "1", "default": val,
                                "description": f"{mode} mode (set_case_mode.py). " + desc}
         doc["coupling"].append({"type": "variable_map", "from": f"Aerosol.mode_{name}", "to": f"{m}.{v}",
                                 "transform": "param_to_var", "description": f"the {mode} mode's value"})
+    # The coupled document's own switches folded into the Aerosol equations that read them (see the top)
+    folded = fold_switches(doc["models"]["Aerosol"], own) if mode == "wrf-chem" else []
     # MESA's residual: MOSAIC's rate for its relaxation (wrf-chem), the complementarity residual for a converged
     # semismooth Newton solve (tolerance), where the case mounts MESA's unknown and the column has it
     if "Mesa" in doc["models"] and has_var(case, doc, "GasParticle", "mesa_rate_cp"):
@@ -155,7 +210,8 @@ def main():
                                     "description": "the tolerance mode's sulfate-poor threshold"})
     p.write_text(json.dumps(doc, indent=1))
     print(case, mode, {f"{m}.{v}": val for _, m, v, _ in present},
-          {f"{m}.xt_poor": (XT_POOR_TOLERANCE if mode == "tolerance" else "default") for m in xt_mounts})
+          {f"{m}.xt_poor": (XT_POOR_TOLERANCE if mode == "tolerance" else "default") for m in xt_mounts},
+          "folded into Aerosol." + ", ".join(folded))
 
 
 main()
