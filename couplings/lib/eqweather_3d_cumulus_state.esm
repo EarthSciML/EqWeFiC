@@ -8,7 +8,7 @@
    "cumulus",
    "held-state"
   ],
-  "description": "The cumulus scheme's held state in the 3-D WRF-ARW document (cu_physics = 16, New Tiedtke, couplings/eqweather_real_cu_conus36.esm). Three things outlive a big step, or are held over it. (0) The scheme's rates themselves: cumulus_driver runs once per step at RK stage 1 and update_phy_ten adds the same rates in every stage, so they are held states (`dth_cu` ... `dv_cu`) set by the run-config map `cu_capture` before the split from the scheme evaluated at the step's start state, as the radiation's heating is held by `rad_capture`. Holding them rather than selecting the scheme in the frozen physics operator also keeps the scheme's deep chain of observeds out of every dynamics term's right-hand side. (1) The advective forcing New Tiedtke reads: the cumulus driver hands the scheme RTHFTEN and RQVFTEN, which rk_tendency and rk_scalar_tend set from the LAST Runge-Kutta stage's advection of theta_m and q_v (module_em.F, set_tend), so the scheme at step n reads step n-1's dynamics. They are held here as the coupled advective tendencies (`adv_theta_held`, `adv_qv_held`) and uncoupled by the column adapter (components/atmospheric_dynamics/ntiedtke/ntiedtke_wrf_columns.esm) with the next step's mass, as phy_prep does. They start at zero, which is what cu_ntiedtke_pre_run makes them at the first step. (2) The accumulated convective precipitation RAINC (mm), which the cumulus driver increments by RAINCV = PRATEC dt every step (stepcu = 1). As the radiation's held fields are (couplings/lib/eqweather_3d_radiation_state.esm), these are time-constant states (D = 0) moved only by run-config maps: `cu_force_capture` right after the split (adv_theta_held := the host's advection, adv_qv_held := the water-vapour advection) and `cu_rain` right before it (rainc := rainc_next and the land surface's rainbl := rainbl_cu, with the scheme evaluated at the step's start state, where the frozen `phys` operator evaluates it)."
+  "description": "The cumulus scheme's held state in the 3-D WRF-ARW document (cu_physics = 16, New Tiedtke, couplings/eqweather_real_cu_conus36.esm). Three things outlive a big step, or are held over it. (0) The scheme's rates themselves: cumulus_driver runs once per step at RK stage 1 and update_phy_ten adds the same rates in every stage, so they are held states (`dth_cu` ... `dv_cu`) set by the run-config map `cu_capture` before the split from the scheme evaluated at the step's start state, as the radiation's heating is held by `rad_capture`. Holding them rather than selecting the scheme in the frozen physics operator also keeps the scheme's deep chain of observeds out of every dynamics term's right-hand side. (1) The advective forcing New Tiedtke reads: the cumulus driver hands the scheme RTHFTEN and RQVFTEN, which rk_tendency and rk_scalar_tend set from the LAST Runge-Kutta stage's advection of theta_m and q_v (module_em.F, set_tend), so the scheme at step n reads step n-1's dynamics. They are held here as the coupled advective tendencies (`adv_theta_held`, `adv_qv_held`) and uncoupled by the column adapter (components/atmospheric_dynamics/ntiedtke/ntiedtke_wrf_columns.esm) with the next step's mass, as phy_prep does. They start at zero, which is what cu_ntiedtke_pre_run makes them at the first step. (2) The accumulated convective precipitation RAINC (mm), which the cumulus driver increments by RAINCV = PRATEC dt every step (stepcu = 1). As the radiation's held fields are (couplings/lib/eqweather_3d_radiation_state.esm), the rates and RAINC are time-constant states (D = 0) moved only by run-config maps, and the advective forcing relaxes to the host's advection on the step dt_cap, D(adv_theta_held) = (adv_theta_in - adv_theta_held)/dt_cap (likewise q_v), an equation the run config advances only in the split's `finish_last` operator `cu_force_fin`, once at the last RK stage's input, so that one increment of dt_cap = dt makes it exactly WRF's last-stage advection (the run config holds every other state here in `cu_hold`); the maps are `cu_force_capture` right after the split (forcing_on := 1) and `cu_rain` right before it (rainc := rainc_next and the land surface's rainbl := rainbl_cu, with the scheme evaluated at the step's start state, where the frozen `phys` operator evaluates it)."
  },
  "metaparameters": {
   "NX": {
@@ -51,7 +51,7 @@
       "y",
       "lev"
      ],
-     "description": "Coupled advective tendency of theta_m the previous step's last RK stage left (WRF t_tend from advect_scalar, before set_tend's msfty)."
+     "description": "Coupled advective tendency of theta_m the previous step's last RK stage left (captured at that stage's input by the finish_last operator cu_force_fin) (WRF t_tend from advect_scalar, before set_tend's msfty)."
     },
     "adv_qv_held": {
      "type": "unknown",
@@ -62,7 +62,7 @@
       "y",
       "lev"
      ],
-     "description": "Coupled advective tendency of q_v the previous step's last RK stage left (WRF advect_tend in rk_scalar_tend, before msfty)."
+     "description": "Coupled advective tendency of q_v the previous step's last RK stage left (captured at that stage's input by the finish_last operator cu_force_fin) (WRF advect_tend in rk_scalar_tend, before msfty)."
     },
     "forcing_on": {
      "type": "unknown",
@@ -227,6 +227,34 @@
       "y"
      ],
      "description": "RAINC after this step, rainc + raincv; the run config's map cu_rain hands it on."
+    },
+    "dt_cap": {
+     "type": "parameter",
+     "units": "s",
+     "default": 180.0,
+     "description": "The split invocation's step, bound by the run config's bind_dt (node) on the finish_last operator cu_force_fin, which captures the advective forcing."
+    },
+    "adv_theta_in": {
+     "type": "parameter",
+     "units": "Pa*K/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "The host's coupled advective tendency (coupling target) that adv_theta_held captures."
+    },
+    "adv_qv_in": {
+     "type": "parameter",
+     "units": "Pa/s",
+     "shape": [
+      "x",
+      "y",
+      "lev"
+     ],
+     "default": 0.0,
+     "description": "The host's coupled advective tendency (coupling target) that adv_qv_held captures."
     }
    },
    "equations": [
@@ -257,7 +285,35 @@
         "from": "lev"
        }
       },
-      "expr": 0.0
+      "expr": {
+       "op": "/",
+       "args": [
+        {
+         "op": "-",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "adv_theta_in",
+            "i",
+            "j",
+            "k"
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "adv_theta_held",
+            "i",
+            "j",
+            "k"
+           ]
+          }
+         ]
+        },
+        "dt_cap"
+       ]
+      }
      }
     },
     {
@@ -287,7 +343,35 @@
         "from": "lev"
        }
       },
-      "expr": 0.0
+      "expr": {
+       "op": "/",
+       "args": [
+        {
+         "op": "-",
+         "args": [
+          {
+           "op": "index",
+           "args": [
+            "adv_qv_in",
+            "i",
+            "j",
+            "k"
+           ]
+          },
+          {
+           "op": "index",
+           "args": [
+            "adv_qv_held",
+            "i",
+            "j",
+            "k"
+           ]
+          }
+         ]
+        },
+        "dt_cap"
+       ]
+      }
      }
     },
     {
