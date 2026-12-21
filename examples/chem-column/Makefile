@@ -167,13 +167,17 @@ $(BUILD)/netcdf/.done:
 # Serial GNU build (configure option 32, no nesting) of em_scm_xy with chemistry and KPP, real32 as WRF-Chem runs.
 WRF_ENV := NETCDF=$(BUILD)/netcdf WRF_EM_CORE=1 WRF_NMM_CORE=0 WRF_DA_CORE=0 WRF_PLUS_CORE=0 WRF_CHEM=1 WRF_KPP=1 \
     YACC='yacc -d' FLEX_LIB_DIR="$$(dirname "$$(gcc -print-file-name=libfl.a)")"
+# WRF_COMPILE builds the tree $(1) (the counting build of make count is the same recipe on a second tree). On a clean
+# tree the KPP coupler's registry pass runs before the main one has written Registry/io_boilerplate_temporary.inc, so
+# KPP's code is not generated; the second pass has it.
+define WRF_COMPILE
+	cd -P $(1) && printf '32\n0\n' | env $(WRF_ENV) ./configure > configure.log 2>&1
+	cd -P $(1) && env $(WRF_ENV) ./compile -j $(JOBS) em_scm_xy > compile.log 2>&1
+	cd -P $(1) && test -x main/wrf.exe || env $(WRF_ENV) ./compile -j $(JOBS) em_scm_xy > compile2.log 2>&1
+	test -x $(1)/main/wrf.exe && test -x $(1)/main/ideal.exe
+endef
 $(BUILD)/wrf-build.done: $(WRF)/.pin-$(WRF_REV) $(BUILD)/netcdf/.done
-	cd -P $(WRF) && printf '32\n0\n' | env $(WRF_ENV) ./configure > configure.log 2>&1
-	cd -P $(WRF) && env $(WRF_ENV) ./compile -j $(JOBS) em_scm_xy > compile.log 2>&1
-# On a clean tree the KPP coupler's registry pass runs before the main one has written
-# Registry/io_boilerplate_temporary.inc, so KPP's code is not generated; the second pass has it.
-	cd -P $(WRF) && test -x main/wrf.exe || env $(WRF_ENV) ./compile -j $(JOBS) em_scm_xy > compile2.log 2>&1
-	test -x $(WRF)/main/wrf.exe && test -x $(WRF)/main/ideal.exe
+	$(call WRF_COMPILE,$(WRF))
 	touch $@
 
 $(RUN)/namelist.input: wrf/namelist.input wrf/input_sounding wrf/input_soil wrf/force_ideal.cdl $(WRF)/.pin-$(WRF_REV)
@@ -430,6 +434,67 @@ bench-julia-env: julia/Project.toml julia/Manifest.toml $(BENCH_JL_PINS) $(BUILD
 	    EarthSciIntegrator=$(BENCH_JL_INTEGRATOR)/julia/EarthSciIntegrator.jl
 	JULIA_DEPOT_PATH=$(JL_DEPOT) $(JULIA) --project=$(BENCH_JL_ENV) \
 	    -e 'using Pkg; Pkg.resolve(); Pkg.instantiate(); Pkg.precompile()'
+
+# ---------------------------------------------------------------- counts of work
+# make count, on one thread: how many units of work each process does per column and step in WRF-Chem and in this
+# column (the Rust runner of the benchmark, in the WRF-Chem-rule mode), for comparing the two process by process
+# (README, "Counts of work"). WRF-Chem's counts come from a second build of the same pin with counters added
+# (wrf/count.patch, applied to that tree only: KPP's Rosenbrock statistics, MOSAIC's phase-state, MESA, activity,
+# water and ASTEM routines, nucleation, coagulation, section moving, vertical mixing and dry deposition). It writes
+# one line per step to the file ESM_COUNT names, and nothing when ESM_COUNT is unset. The counters change no
+# result: count checks that the counting build's history has the same bits as the plain build's. Ours come from
+# run_plan's ESI_PROFILE=1 report over COUNT_STEPS. The table pairs them with the times per process of a bench run
+# (BENCH_WRF, or BENCH_OUT's wrf, when it has a wrf.json).
+COUNT_STEPS ?= $(BENCH_STEPS)
+# COUNT_PERF=1 also records a sampling profile (perf record) of the plain wrf.exe, which splits WRF-Chem's aerosol
+# time among its processes in the table.
+COUNT_PERF ?=
+# The plan the runner replays (the example's WRF-Chem-rule plan by default; a plan made by another checkout's planner
+# when the runner is built from other checkouts, as for make bench). Our counts need a runner whose ESI_PROFILE report
+# has counts per schedule node (EarthSciIntegrator PR #296 or later).
+COUNT_PLAN ?= $(CASES)/wrf-chem/plan
+COUNT_OUT ?= $(BUILD)/count
+COUNT_OUT_DIR := $(abspath $(COUNT_OUT))
+WRF_COUNT := $(SRC)/WRF-count
+WRF_INPUTS := GENPARM.TBL LANDUSE.TBL RRTM_DATA SOILPARM.TBL VEGPARM.TBL force_ideal.nc input_soil input_sounding \
+    wrfchemi_00z_d01 wrfchemi_12z_d01 wrfinput_d01 namelist.input
+
+$(WRF_COUNT)/.pin-$(WRF_REV):
+	$(FETCH) $(WRF_URL) $(WRF_REV) $(WRF_COUNT) --submodules
+
+$(BUILD)/wrf-count-build.done: $(WRF_COUNT)/.pin-$(WRF_REV) wrf/count.patch $(BUILD)/netcdf/.done
+	git -C $(WRF_COUNT) apply --reverse --check $(CURDIR)/wrf/count.patch 2>/dev/null || \
+	    git -C $(WRF_COUNT) apply $(CURDIR)/wrf/count.patch
+	$(call WRF_COMPILE,$(WRF_COUNT))
+	touch $@
+
+.PHONY: count
+count: $(BUILD)/wrf.done $(BUILD)/wrf-count-build.done $(BUILD)/reference.done $(BUILD)/python.done \
+    $(CASES)/wrf-chem/plan.done $(BENCH_DEPS_rust)
+	rm -rf $(COUNT_OUT_DIR)/wrf
+	mkdir -p $(COUNT_OUT_DIR)/wrf $(COUNT_OUT_DIR)/requests
+	cp $(addprefix $(RUN)/,$(WRF_INPUTS)) $(COUNT_OUT_DIR)/wrf/
+	cd $(COUNT_OUT_DIR)/wrf && env -u ESM_DUMP ESM_COUNT=$(COUNT_OUT_DIR)/wrf/counts.jsonl OMP_NUM_THREADS=1 \
+	    $(WRF_EXEC) $(WRF_COUNT)/main/wrf.exe > wrf.log 2>&1 || true
+	grep -F "SUCCESS COMPLETE WRF" $(COUNT_OUT_DIR)/wrf/wrf.log
+	$(PY) count.py same $(WRFOUT) $(COUNT_OUT_DIR)/wrf/$(notdir $(WRFOUT))
+	$(if $(COUNT_PERF),rm -rf $(COUNT_OUT_DIR)/perf && mkdir -p $(COUNT_OUT_DIR)/perf && \
+	    cp $(addprefix $(RUN)/,$(WRF_INPUTS)) $(COUNT_OUT_DIR)/perf/ && cd $(COUNT_OUT_DIR)/perf && \
+	    env -u ESM_DUMP OMP_NUM_THREADS=1 perf record -F 1999 -o perf.data -- $(WRF_EXEC) $(WRF)/main/wrf.exe \
+	    > wrf.log 2>&1 || true; perf report -i $(COUNT_OUT_DIR)/perf/perf.data --no-children --sort symbol --stdio \
+	    > $(COUNT_OUT_DIR)/perf/perf.txt 2> /dev/null)
+	$(PY) count.py summary $(COUNT_OUT_DIR)/wrf/counts.jsonl $(COUNT_OUT_DIR)/wrf-counts.json \
+	    --steps $(firstword $(COUNT_STEPS))-$(lastword $(COUNT_STEPS))
+	cd $(CASES)/wrf-chem/couplings && env $(CARRY_wrf-chem) $(PY) $(CURDIR)/bench.py requests $(CASES)/wrf-chem \
+	    $(COUNT_OUT_DIR)/requests/wrf-chem.jsonl $(COUNT_STEPS)
+	cd $(CASES)/wrf-chem/couplings && env $(BENCH_THREADS_ENV) ESI_PROFILE=1 $(PY) $(CURDIR)/bench.py serve rust \
+	    wrf-chem $(abspath $(COUNT_PLAN)) $(COUNT_OUT_DIR)/requests/wrf-chem.jsonl $(COUNT_OUT_DIR)/rust-wrf-chem \
+	    $(addprefix --repo ,$(BENCH_REPOS_rust)) -- $(BENCH_CMD_rust)
+	$(PY) count.py profile $(COUNT_OUT_DIR)/rust-wrf-chem/stderr.txt $(words $(COUNT_STEPS)) \
+	    $(COUNT_OUT_DIR)/rust-counts.json
+	$(PY) count.py table $(COUNT_OUT_DIR)/wrf-counts.json $(COUNT_OUT_DIR)/rust-counts.json \
+	    $(if $(wildcard $(BENCH_WRF_DIR)/wrf.json),--wrf-times $(BENCH_WRF_DIR)/wrf.json) \
+	    $(if $(COUNT_PERF),--perf $(COUNT_OUT_DIR)/perf/perf.txt) --out $(COUNT_OUT_DIR)/count.md
 
 # ---------------------------------------------------------------- the cost-accuracy curve
 # make curve: the tolerance mode's time per step against the difference of its end state from a tighter reference
