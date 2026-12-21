@@ -76,52 +76,60 @@ WRF-Chem is EqWeFiC's instrumented WRF v4.8.0, which writes a JSON dump around e
 
 ### WRF-Chem rule
 
-**Free run.** Over all 430 steps the gases stay within 1e-5 of WRF-Chem except the ones that trade with the particles: at most 5e-3 for nitric acid, 2e-2 for ammonia and 6e-3 for sulfuric acid. The gas-plus-particle totals stay within 7e-5 at the surface and 1.2e-5 over the column. Most of the larger aerosol errors are in how a total is split between gas and particle. Surface nitrate, chloride and ammonium differ by up to 98%, 130% and 15% between minutes 140 and 330, when little of each is in the particles at the lowest level (0.04 µg/kg of nitrate at the end). Over the column, ammonium stays within 2e-2, chloride within 3e-3 and sulfate within 1e-4, while nitrate swings by up to 38% around minute 254. The dry aerosol mass of each section stays within 3.2e-2 over the column. These swings come and go rather than grow: at the end of the run every column burden is within 2e-2 of WRF-Chem's, nitrate's included.
+The gas chemistry runs KPP's Ros3, as WRF-Chem does (`ICNTRL(3) = 2`). Until 2026-12-19 this mode ran Rodas3; the results below are with Ros3, and the change is described after the reset table.
+
+**Free run.** Over all 430 steps, the gases that do not trade with the particles stay within 5.6e-6 of WRF-Chem over the column (hydrogen peroxide and nitric oxide; ozone 3.9e-6, hydroxyl 2.9e-6) and within 1.9e-4 at the surface (hydroxyl at minute 3, at a few parts in 10⁴ ppbv; nitric oxide 3.6e-5, nitrogen dioxide 1.6e-5, the others within 6.2e-6). The gases that trade with the particles differ by at most 3.8e-3 for nitric acid, 1.8e-2 for ammonia, 2.9e-3 for sulfuric acid and 1.2e-3 for hydrogen chloride over the column. The gas-plus-particle totals stay within 7.4e-5 at the surface and 1.4e-5 over the column. Most of the larger aerosol errors are in how a total is split between gas and particle. Surface nitrate, chloride and ammonium differ by up to 110%, 140% and 15% between minutes 140 and 330, when little of each is in the particles at the lowest level (0.04 µg/kg of nitrate at the end). Over the column, ammonium stays within 1.7e-2, chloride within 2.5e-3 and sulfate within 7.1e-5, while nitrate swings by up to 41% around minute 258. The dry aerosol mass of each section stays within 2.9e-2 over the column. These swings come and go rather than grow: at the end of the run every column burden is within 1e-2 of WRF-Chem's except nitrate's, which swings between −6% and +10% over the last three hours and ends 8.8% high.
 
 **Reset runs.** The table gives the mean absolute column error per step, in units of WRF-Chem's change over the step, with 95% intervals.
 
 | Quantity | Mean absolute error |
 | --- | --- |
 | ammonia | 1.4e-4 [8.7e-5, 2.0e-4] |
-| nitric acid | 3.0e-5 [2.4e-5, 3.5e-5] |
+| nitric acid | 2.6e-5 [2.2e-5, 3.1e-5] |
 | hydrogen chloride | 4.7e-4 [4.1e-4, 5.3e-4] |
-| sulfuric acid | 2.5e-4 [1.9e-4, 3.1e-4] |
+| sulfuric acid | 2.3e-4 [1.8e-4, 2.8e-4] |
 | sulfate | 1.7e-4 [1.6e-4, 1.8e-4] |
 | nitrate | 1.3e-4 [9.7e-5, 1.7e-4] |
 | ammonium | 1.6e-4 [1.1e-4, 2.2e-4] |
 | chloride | 5.4e-4 [4.9e-4, 6.0e-4] |
 | aerosol water | 3.5e-3 [2.7e-3, 4.4e-3] |
 | ammonia + ammonium | 2.7e-5 [2.5e-5, 2.9e-5] |
-| nitric acid + nitrate | 2.2e-5 [1.6e-5, 2.6e-5] |
-| sulfuric acid + sulfate | 2.0e-4 [1.8e-4, 2.4e-4] |
+| nitric acid + nitrate | 1.8e-5 [1.5e-5, 2.1e-5] |
+| sulfuric acid + sulfate | 2.0e-4 [1.8e-4, 2.3e-4] |
 
 The errors of ammonia, ammonium and nitrate rise about tenfold after step 300, and sulfuric acid's after step 230. Hydrogen chloride + chloride shows an error of one unit at steps 1 and 2. With no deposition in those steps the total only moves between gas and particle: WRF-Chem's column total changes by 1e-8 of itself through rounding, and ours does not change. That unit is a rounding-sized denominator, not a model difference. Without those two steps the total's mean error is 3.3e-4.
+
+**The gas-chemistry method.** WRF-Chem's KPP runs Ros3 (`ICNTRL(3) = 2` in `chem/KPP/inc/kpp_ctrl_default.inc`). Until 2026-12-19 this mode ran Rodas3, which takes the same KPP step-size controller and tolerances but has a different error estimate. On the same date the runs began to take the two oxygen atoms, O(³P) and O(¹D), from WRF-Chem (see "Every state starts a step from a declared source" in `validation/wrfchem-column/README.md`). WRF-Chem keeps them from one chemistry step to the next outside its chem array; before, `validation/wrfchem-column/multistep/msrun.py` started them at every step from the case's fixed value, 1.1 to 5.8 times WRF-Chem's start of O(³P) at step 200 and 2.7 to 27 times at step 5.
+
+With both changes, the gas errors fall. Over steps 3–430, `validation/wrfchem-column/multistep/gasscore.py` gives each of the 64 gases' mean absolute column error per step (in units of WRF-Chem's change over the step). Against Rodas3 started from the fixed oxygen atoms, 60 of the 64 fall in the reset run, by 33% at the median: hydroxyl from 1.2e-3 to 8.6e-5, hydroperoxyl from 5.2e-4 to 8.4e-5, nitric oxide from 8.9e-4 to 1.4e-4, nitrogen dioxide from 7.0e-4 to 1.2e-4 and ozone from 4.6e-4 to 2.3e-4. In the free run 58 of 64 fall, by 33% at the median: ozone from 2.0e-2 to 1.3e-2, nitric oxide from 1.3e-3 to 1.8e-4 and hydroxyl from 1.4e-3 to 3.0e-4, while the gases that trade with the particles move with the gas-particle swings described above (sulfuric acid 0.25 to 0.28). Most of the gain needs both changes: with Rodas3, starting the oxygen atoms from WRF-Chem leaves the reset scores' median unchanged (50 of 64 fall, the largest by 43%); with Ros3 and the fixed start, 58 of 64 fell, by 6% at the median. The aerosol scores of the reset table hardly move.
+
+Our Ros3 now takes as many steps as WRF-Chem's. At steps 200–204, WRF-Chem's KPP takes 361.8 Rosenbrock steps per column step (346.6 accepted); ours takes 362.8 (347.4 accepted, 15.4 rejected). Over every tenth step (5, 15, …, 425), WRF-Chem's takes 422.7 and ours 425.8. Rodas3 takes 269.4 at steps 200–204, as before. Started from the fixed oxygen atoms, Ros3 took 1273 (343 rejected), because its error estimate rejects that start until the step falls to about 1e-5 s. On one thread, a step takes 0.91 s with Ros3 against 0.88 s with Rodas3 (steps 200–204), and the gas chemistry 0.14 s of it against 0.11 s; a Ros3 step costs about 0.39 ms against 0.42 ms for a Rodas3 step (two right-hand sides instead of three, but fewer levels in each lock-step round, since the levels need different numbers of steps).
 
 ### Tolerance
 
 All 430 steps of both tolerance runs converged, including the steps that failed in earlier versions of this mode (free step 351 and reset steps 35 and 368 in particle mixing; reset steps 1, 7 and 35 and free step 18 in MESA). This mode has no fallback for MESA, so every MESA solve converged on its first attempt. On the steps checked in [EqWeFiC #97](https://github.com/EarthSciML/EqWeFiC/pull/97), its results agree to 9e-10 (median relative difference) with an earlier formulation that left out the shared-ion limits and needed a ladder of fallback solves, well inside the 1e-5 tolerance of the time integration. The tolerance mode is converged and WRF-Chem's ASTEM step is not, so it is not expected to match WRF-Chem, and the differences below come from that.
 
-**Free run.** Gases that do not trade with the particles stay within 2.2e-4 of WRF-Chem over the column, and ozone within 7.7e-6. The largest of these differences is nitric oxide in the first few minutes. Over the column, the gases that trade with the particles differ by at most 3.3e-2 for ammonia, 9.2e-3 for sulfuric acid, 5.0e-3 for nitric acid and 1.3e-3 for hydrogen chloride. Unlike the WRF-Chem-rule run, these differences have a sign that persists. At the end of the run, ammonia is 2.7% lower than WRF-Chem's and sulfuric acid 0.5% lower.
+**Free run.** Gases that do not trade with the particles stay within 2.2e-4 of WRF-Chem over the column, and ozone within 3.1e-6. The largest of these differences is nitric oxide in the first few minutes. Over the column, the gases that trade with the particles differ by at most 3.3e-2 for ammonia, 9.2e-3 for sulfuric acid, 5.0e-3 for nitric acid and 1.3e-3 for hydrogen chloride. Unlike the WRF-Chem-rule run, these differences have a sign that persists. At the end of the run, ammonia is 2.7% lower than WRF-Chem's and sulfuric acid 0.5% lower.
 
-The differences are in how each total is split between gas and particle. Over the column, nitrate is 35% higher than WRF-Chem's at the end (49% at most, at minute 371) and ammonium is 2.4% higher. Chloride stays within 2.8e-3 and sulfate within 1.8e-4. At the surface, where little nitrate and chloride is in the particles, they differ by up to 220% and 200% in the first hour; at the end, surface nitrate is 11% lower and chloride 79% lower (0.04 and 0.0003 µg/kg in WRF-Chem). Aerosol water is within 1.4e-2 over the column. The dry mass of each size section is within 9.1e-2 over the column, and the total dry mass is within 4.2e-3.
+The differences are in how each total is split between gas and particle. Over the column, nitrate is 35% higher than WRF-Chem's at the end (49% at most, at minute 371) and ammonium is 2.4% higher. Chloride stays within 2.8e-3 and sulfate within 1.8e-4. At the surface, where little nitrate and chloride is in the particles, they differ by up to 220% and 110% in the first hour; at the end, surface nitrate is 11% lower and chloride 79% lower (0.04 and 0.0003 µg/kg in WRF-Chem). Aerosol water is within 1.4e-2 over the column. The dry mass of each size section is within 9.1e-2 over the column, and the total dry mass is within 4.2e-3.
 
-The gas-plus-particle totals stay within 2.8e-4 over the column (ammonia + ammonium; the others within 4.8e-5) and within 4.7e-4 at the surface. That is more than in the WRF-Chem-rule run (1.2e-5) and is consistent with the different split. Gas and particles deposit at different rates, so with less ammonia in the gas, less is deposited and the total stays higher.
+The gas-plus-particle totals stay within 2.8e-4 over the column (ammonia + ammonium; the others within 4.8e-5) and within 4.7e-4 at the surface. That is more than in the WRF-Chem-rule run (1.7e-5) and is consistent with the different split. Gas and particles deposit at different rates, so with less ammonia in the gas, less is deposited and the total stays higher.
 
 **Reset runs.** The table gives the mean absolute column error per step, in units of WRF-Chem's change over the step, with 95% intervals. The WRF-Chem-rule column is from the table above.
 
 | Quantity | Tolerance | WRF-Chem rule |
 | --- | --- | --- |
 | ammonia | 0.70 [0.63, 0.79] | 1.4e-4 |
-| nitric acid | 0.12 [0.10, 0.14] | 3.0e-5 |
+| nitric acid | 0.12 [0.10, 0.14] | 2.6e-5 |
 | hydrogen chloride | 0.21 [0.19, 0.23] | 4.7e-4 |
-| sulfuric acid | 3.5e-4 [3.0e-4, 4.2e-4] | 2.5e-4 |
+| sulfuric acid | 3.5e-4 [3.0e-4, 4.2e-4] | 2.3e-4 |
 | sulfate | 2.3e-4 [2.1e-4, 2.5e-4] | 1.7e-4 |
 | nitrate | 1.3 [1.1, 1.5] | 1.3e-4 |
 | ammonium | 0.92 [0.86, 0.99] | 1.6e-4 |
 | chloride | 0.44 [0.39, 0.48] | 5.4e-4 |
 | aerosol water | 2.1 [2.0, 2.3] | 3.5e-3 |
 | ammonia + ammonium | 2.7e-5 [2.5e-5, 3.0e-5] | 2.7e-5 |
-| nitric acid + nitrate | 2.5e-5 [2.0e-5, 2.9e-5] | 2.2e-5 |
+| nitric acid + nitrate | 2.5e-5 [2.0e-5, 2.9e-5] | 1.8e-5 |
 | sulfuric acid + sulfate | 2.9e-4 [2.5e-4, 3.4e-4] | 2.0e-4 |
 
 In a single step, the converged gas-particle exchange of ammonia, nitric acid, hydrogen chloride and their particle forms differs from WRF-Chem's by about as much as WRF-Chem's whole change over the step. Ammonia, ammonium and nitrate grow from 0.15–0.6 of a step change in the first hour to 1.3–3.2 in the last. Sulfuric acid and sulfate condense without going back to the gas, and they stay as close to WRF-Chem as in the WRF-Chem-rule mode. The gas-plus-particle totals are as close as in the WRF-Chem-rule mode, because the split does not change them within a step. Hydrogen chloride + chloride scores one unit at steps 1 and 2 for the same rounding reason as in the WRF-Chem-rule mode. Without those two steps, its mean error is 3.3e-4.
@@ -130,25 +138,27 @@ The free run stays much closer to WRF-Chem than these per-step scores suggest. A
 
 ## Cost
 
-Times are wall-clock times on Intel Xeon Gold 6248 nodes (2.5 GHz, 40 cores). The first column is a clean end-to-end run from an empty `.build` with `JOBS=16`. It used the earlier EarthSciIntegrator pin (b66e252b), and the WRF-Chem-rule runs it gave are bit for bit those of the current pins. The second column is the rebuild and rerun with the current pins on one node (exclusive) after the WRF-Chem reference existed, with an incremental build. The two tolerance runs ran at the same time on that one 40-core node, 16 threads each, so each had less than the whole node.
+Times are wall-clock times on Intel Xeon Gold 6248 nodes (2.5 GHz, 40 cores). The third column is the final state, Ros3 with the oxygen atoms from WRF-Chem: its own targets with `THREADS=16` on 16 cores of a shared node, from the existing builds and WRF-Chem reference (WRF-Chem run again for the new forcing, serial, with dumps). Its two tolerance runs ran at the same time, each with 16 cores of its own shared node. The first two columns were timed with Rodas3 and the fixed oxygen atoms. The first column is a clean end-to-end run from an empty `.build` with `JOBS=16`. It used the earlier EarthSciIntegrator pin (b66e252b), and the WRF-Chem-rule runs it gave are bit for bit those of the current pins. The second column is the rebuild and rerun with the current pins on one node (exclusive) after the WRF-Chem reference existed, with an incremental build. The two tolerance runs ran at the same time on that one 40-core node, 16 threads each, so each had less than the whole node.
 
-| Stage | Clean run | Current pins | Peak memory |
-| --- | --- | --- | --- |
-| Build `esm` and `run_plan` | 24:53 | 2:43 (incremental) | 1.7 GB (incremental) |
-| Build WRF-Chem | 1:21:42 | — | |
-| Run WRF-Chem (430 steps, serial) | 8:16 | — | 180 MB |
-| Reduce the dumps to `forcing.npz` | 2:41 | — | |
-| Build the two cases | 4:55 | 4:53 | 0.4 GB |
-| Plan the two cases (two plans each) | 4:04 | 3:56 | 1.6 GB |
-| Free run, WRF-Chem rule (16 threads) | 8:04 | 8:03 (1.1 s a step) | 5.0 GB |
-| Reset run, WRF-Chem rule (16 threads) | 8:08 | 8:03 | 5.0 GB |
-| Free run, tolerance (16 threads, sharing the node) | — | 10:50:46 (91 s a step on average, at most 422 s) | 5.6 GB |
-| Reset run, tolerance (16 threads, sharing the node) | — | 11:15:08 (94 s a step on average, at most 168 s) | 5.7 GB |
-| Compare and plots | 0:37 (WRF-Chem-rule runs only) | 1:00 (all four runs, on a login node) | |
+| Stage | Clean run | Current pins | Final state | Peak memory |
+| --- | --- | --- | --- | --- |
+| Build `esm` and `run_plan` | 24:53 | 2:43 (incremental) | — | 1.7 GB (incremental) |
+| Build WRF-Chem | 1:21:42 | — | — | |
+| Run WRF-Chem (430 steps, serial) | 8:16 | — | 9:16 | 180 MB (final state: 310 MB with the reduction) |
+| Reduce the dumps to `forcing.npz` | 2:41 | — | 3:00 | |
+| Build the two cases | 4:55 | 4:53 | 5:02 | 0.4 GB |
+| Plan the two cases (two plans each) | 4:04 | 3:56 | 4:22 | 1.6 GB |
+| Free run, WRF-Chem rule (16 threads) | 8:04 | 8:03 (1.1 s a step) | 8:43 (1.2 s a step) | 5.0 GB |
+| Reset run, WRF-Chem rule (16 threads) | 8:08 | 8:03 | 8:57 | 5.0 GB |
+| Free run, tolerance (16 threads, sharing the node) | — | 10:50:46 (91 s a step on average, at most 422 s) | 10:59:02 (92 s a step on average, at most 328 s) | 5.6 GB (final state: 5.4 GB) |
+| Reset run, tolerance (16 threads, sharing the node) | — | 11:15:08 (94 s a step on average, at most 168 s) | 11:48:54 (99 s a step on average, at most 174 s) | 5.7 GB (final state: 5.4 GB) |
+| Compare and plots | 0:37 (WRF-Chem-rule runs only) | 1:00 (all four runs, on a login node) | 0:37 (WRF-Chem-rule runs only) | |
 
 ## The runs with the XLA compiler
 
 The same plans can run with every document built by EarthSciAST's XLA compiler instead of its native one: `run_plan --compiler xla`, on the same host stepper (the plans' splitting, solves and sub-steps are unchanged; only each document's right-hand side, Jacobian and residual programs are compiled by XLA). `make COMPILER=xla <run>` runs any of the four runs this way into `.build/runs-xla`, from the same cases and plans; the native targets are unchanged.
+
+The WRF-Chem-rule results of this section were made while that mode's gas chemistry ran Rodas3 with the oxygen atoms started from the case's fixed value (see "The gas-chemistry method" above), and have not been made again since; the native numbers they quote are those of those runs.
 
 ```sh
 make build-xla                      # once: fetch xla_extension and build the XLA run_plan
@@ -177,6 +187,8 @@ make compare-xla
 ## The Julia runtime
 
 EarthSciIntegrator's Julia runtime runs the same plans: its `tools/run_plan.jl`, with every derived document built by EarthSciAST.jl's native compiler. It answers `msrun.py`'s requests as Rust's `run_plan --serve` does, so the runs are the same as above with another `RUN_PLAN`.
+
+The WRF-Chem-rule results of this section were made while that mode's gas chemistry ran Rodas3 with the oxygen atoms started from the case's fixed value (see "The gas-chemistry method" above), and have not been made again since; the native numbers they quote are those of those runs.
 
 **Requirements.** Julia 1.13.3 (for example `juliaup add 1.13.3`; the manifest was resolved with it) in addition to the above, and about 9 GB of RAM per run. The environment goes in `.build/julia-env`, with a depot of its own in `.build/julia-depot` (about 0.7 GB), so it does not touch `~/.julia`.
 
@@ -250,7 +262,7 @@ make bench INTEGRATOR_DIR=$HOME/src/EarthSciIntegrator AST_DIR=$HOME/src/EarthSc
 make bench BENCH_RUNNERS=julia JL_AST_DIR=$HOME/src/EarthSciAST-julia BENCH_OUT=.build/bench/my-julia-branch
 ```
 
-`INTEGRATOR_DIR`, `AST_DIR` and `ASTDIFF_DIR` set the sources of both runners, and `JL_INTEGRATOR_DIR`, `JL_AST_DIR` and `JL_ASTDIFF_DIR` those of the Julia runner alone (until [EarthSciAST #1066](https://github.com/EarthSciML/EarthSciAST/pull/1066) is merged, the Julia runner needs an EarthSciAST that has it). A repository not given is the example's pin of it. With any of the three set, `bench-build-run-plan.sh` builds `run_plan` into `.build/bench/build/rust` from a copy of EarthSciIntegrator's Rust workspace, with the given EarthSciAST and EarthSciASTDiff as path patches, so nothing is written into the checkouts; and `bench.py julia-env` writes a Julia environment in `.build/bench/build/julia-env` whose three path packages are the given directories and whose registered packages are those of `julia/Manifest.toml`, resolved again if the checkouts need it. Both are brought up to date at every `make bench`. The table and `bench.json` record each checkout's commit and how many of its files differ from that commit. Each run writes into `BENCH_OUT` (`.build/bench/out` by default): give each run its own to keep it.
+`INTEGRATOR_DIR`, `AST_DIR` and `ASTDIFF_DIR` set the sources of both runners, and `JL_INTEGRATOR_DIR`, `JL_AST_DIR` and `JL_ASTDIFF_DIR` those of the Julia runner alone (until [EarthSciAST #1066](https://github.com/EarthSciML/EarthSciAST/pull/1066) is merged, the Julia runner needs an EarthSciAST that has it). A repository not given is the example's pin of it. With any of the three set, `bench-build-run-plan.sh` builds `run_plan` into `.build/bench/build/rust` from a copy of EarthSciIntegrator's Rust workspace, with the given EarthSciAST and EarthSciASTDiff as path patches, so nothing is written into the checkouts; and `bench.py julia-env` writes a Julia environment in `.build/bench/build/julia-env` whose three path packages are the given directories and whose registered packages are those of `julia/Manifest.toml`, resolved again if the checkouts need it. Both are brought up to date at every `make bench`. `BENCH_RUN_PLAN=<run_plan>` uses a `run_plan` already built from the given checkouts instead of building one. The table and `bench.json` record each checkout's commit and how many of its files differ from that commit. Each run writes into `BENCH_OUT` (`.build/bench/out` by default): give each run its own to keep it.
 
 **Output.** The table goes to the terminal and to `BENCH_OUT/bench.txt`, and everything behind it (each run's and each step's times, the commands, the thread settings, the checkouts, the machine) to `BENCH_OUT/bench.json`. `bench.py compare` sets two runs side by side, with the ratio of their later steps, and compares each step's end state between them (the same bits, or the largest relative difference among values at least 1e-3 of their variable's largest):
 
@@ -295,6 +307,70 @@ make bench BENCH_RUNNERS=julia JL_AST_DIR=$HOME/src/EarthSciAST-julia BENCH_OUT=
 
 The quiet-node column is one repeat of each WRF-Chem run; the busy-node column for WRF-Chem and Rust is one `make bench BENCH_RUNNERS=rust` (two repeats), the Julia row comes from another busy node, and the tolerance step was run with EarthSciIntegrator, EarthSciAST and EarthSciASTDiff at their `main` of that day (`INTEGRATOR_DIR` and the others), whose WRF-Chem-rule end states are those of the example's pins to the last bit (`bench.py compare`). On a busy node the runs slow down by 5–15%, unevenly, so the small differences between WRF-Chem runs are not reliable there (vertical mixing came out at 0.2 ms per column in one such run). The Julia runner's later steps take longer than in #264 because #264 ran newer checkouts of EarthSciIntegrator and EarthSciAST than the example's Julia pins (EarthSciIntegrator with the groups of a grouped subcycle on the Julia executor's threads, decision D238, and EarthSciAST with later work on lane programs). `make bench BENCH_RUNNERS=julia` with `JL_INTEGRATOR_DIR` and `JL_AST_DIR` at those checkouts gave a load of 1,250 s, a first step of 742 s and later steps of 18.2 s (17.5 to 19.0), as in #264.
 
+## Cost-accuracy curve
+
+`make curve` measures what the tolerance mode's accuracy costs: for each relative tolerance of its time integration it runs recorded steps with the Rust runner on one thread, and gives the time per step against the difference of the step's end state from a reference run at a tighter tolerance. The WRF-Chem-rule mode and WRF-Chem itself are two more points. Later changes to the runners are meant to lower the whole curve, so the target runs on other checkouts as `make bench` does, and `bench.py curve-compare` sets two curves side by side.
+
+```sh
+make curve                                         # step 200; tolerances 1e-2, 1e-3, 1e-4, 1e-5; reference at 1e-7
+make curve CURVE_STEPS="200 300" CURVE_TOLERANCES="1e-2 1e-3 1e-4 1e-5 1e-6"
+make curve CURVE_REFERENCE=.build/curve/out/reference CURVE_OUT=.build/curve/my-branch \
+    INTEGRATOR_DIR=$HOME/src/EarthSciIntegrator AST_DIR=$HOME/src/EarthSciAST
+.build/venv/bin/python bench.py curve-compare .build/curve/out/curve.json .build/curve/my-branch/curve.json
+```
+
+**What is varied.** The tolerance mode has these tolerances, all set in the case's run config (`validation/wrfchem-column/build_case.sh tolerance` makes it, see that directory's README), which the planner copies into the plan:
+
+| Tolerance | Value | Where it is set | In the curve |
+| --- | --- | --- | --- |
+| ASTEM sub-steps (the aerosol's gas-particle exchange, ROS2 with step doubling, grouped by level): relative tolerance | 1e-5 | `astem_substeps.tolerance.reltol`, `set_tolerance_locate.py --reltol` | varied |
+| the same: absolute tolerances | gases 1 molecule cm-3, `Aerosol.r` 1e-20 mol/mol, `Aerosol.n` 1e-2 per mol | `astem_substeps.tolerance.abstol`, `set_astem_abstol.py` | held |
+| the same: largest sub-step | 100 s | `astem_substeps.limits`, `wrf_to_tolerance.py` | held |
+| gas chemistry (CBM-Z, KPP's Rodas3 over the column) | relative 1e-3, absolute 1 molecule cm-3, first step 0.6 s | the `gaschem` leaf's `control` | held |
+| MESA, the solid-salt equilibrium (semismooth Newton; at entry, after the non-volatile stage and after every ASTEM sub-step) | residual 1e-10 | each `mesa` solve's `converged.residual`, `tolerance_schedule.py` | held |
+| the non-volatile stage, particle and gas mixing, section moving, nucleation | none: one step each over the 60 s | | |
+
+The curve is about the time integration of the aerosol, which is where the tolerance mode differs from the WRF-Chem-rule mode and where its cost is, so only the ASTEM relative tolerance is varied. The absolute tolerances are floors below which a value is not resolved (they are physical magnitudes, not accuracy targets), and the measure of difference below ignores values that small, so they are held. MESA's residual of 1e-10 is far below every tolerance of the curve and is held. The gas chemistry's tolerance is WRF-Chem's own KPP setting and the same in every point and in the reference, so the curve does not contain the gas chemistry's own integration error. How large that is was measured once at the 1e-2 point, with the gas chemistry's relative tolerance at 1e-6 (an edited run config, planned in the same way): the end state moved by at most 1.0e-4 in the gases (root mean square 4.1e-6) and by at most 5.7e-3 in one value of nitrate (root mean square 2.8e-4; the other aerosol groups by less than 3e-6), and the step took 447 s against 400 s. In the gases that is more than the curve's difference at 1e-3 and tighter; in the aerosol it is about the curve's difference at 1e-3. A curve of the fully converged column would have to tighten both.
+
+**How a tolerance is changed.** `make curve-plans` copies the tolerance case to `.build/curve/case`, writes one run config per tolerance, `t_curve_<tolerance>.run.json`, with `set_tolerance_locate.py t_newton.run.json t_curve_<tolerance>.run.json --reltol <tolerance> --locate` (the command with which `build_case.sh` makes the example's `t_l75_5.run.json`), and plans each into `.build/curve/plan-<tolerance>`. Nothing is edited by hand. `t_curve_1e-5.run.json` is byte for byte the example's `t_l75_5.run.json`, and its plan has the same derived documents and plan report as the example's; the plans of the other tolerances differ from it only in `reltol` and in the run config's name and hash recorded in `plan.json`. A plan takes 67–74 s (`.build/curve/plan-<tolerance>.log`), and the six plans of the results below took 2:21 with `make -j4 curve-plans`, at 1.6 GB.
+
+**The reference.** The tolerance mode at `CURVE_REFERENCE_RELTOL` (1e-7), run into `CURVE_OUT/reference`. `CURVE_REFERENCE=<directory>` uses the end states of an earlier reference run instead (its `out_<step>.json` for every step of `CURVE_STEPS`), so that a rerun does not repeat it; to compare two curves, give both the same reference. A second-order method's work should go with the cube root of the tolerance, about 5 times the 1e-5 step's time from 1e-5 to 1e-7. It took 1.8 times as long (1,944 s), since the cost of a step grows far more slowly with the tolerance than that (below). Between 1e-6 and 1e-7 the end state still moves by 4.9e-5 at most (root mean square 1.8e-6). The differences fall about 4.5 times for each tenfold tightening, so the reference's own error is about a fifth of that, some 20 times below the difference of the 1e-5 point.
+
+**The measure of difference.** For each value of the end state, |x − x_ref| / max(|x_ref|, floor), where the floor is the larger of 1e-3 of the largest |x_ref| of its variable (as for compare.py's relative errors against WRF-Chem) and the integration's absolute tolerance for that kind of value (1 molecule cm-3 for a gas, 1e-20 mol/mol for an aerosol component and for the water, 1e-2 per mol for number), so that neither values near zero nor variables that are near zero everywhere dominate. The values are those of the chemistry state WRF-Chem carries from step to step, in its units: the gases (without O1D and O3P, which only KPP holds, and the case's stored diagnostics), each aerosol component over the levels and sections, the number, and the aerosol water. Over a group of values, and over all of them, the table gives the largest and the root mean square, over every step of `CURVE_STEPS`. Groups: the gases; each of the ten aerosol components (sulfate, nitrate, chloride, carbonate, ammonium, sodium, calcium, other inorganic, organic carbon, black carbon), each one variable over the 59 levels and 8 sections; number; water.
+
+**The points.** Each tolerance is served by `bench.py serve` (as `make bench` serves its runners) from WRF-Chem's state at the start of each step (the reset run's requests), and a point's time is the runner's own run time of the step. A point whose steps take less than `CURVE_REWARM` seconds (300) is served twice in one process and timed the second time, since the first includes what the runner sets up on first use (1.1 s in the WRF-Chem-rule mode); its two passes' end states are compared and recorded. The WRF-Chem-rule point is the example's WRF-Chem-rule plan and requests. WRF-Chem's point is its chemistry state at the end of the same step (at the exit of `chem_driver`, the last process's dump, which the compact forcing keeps), and its cost its time per column and step for the processes the column computes, from `make bench` (`CURVE_WRF`, by default `make bench`'s own `wrf` directory; `BENCH_WRF=<directory>` names another).
+
+**Counts.** Every point runs with `ESI_PROFILE=1`, and the table gives the runtime's counts per step: today the evaluations of the plan's documents by kind (Jacobian, right-hand side, held, residual, switching). The run also sets `ESI_PROFILE_JSON=<point>/profile.json`; a runtime that writes the run profile of EarthSciIntegrator's `spec/profile.md` there adds its counts of sub-steps, rejected trials, trials, leaf steps and Jacobians, solve iterations and Jacobians, and factorizations to the table, with no change here.
+
+**Running the points as separate jobs.** A point (`make curve-tol-<tolerance>`, `curve-rule`, `curve-reference`) keeps its output in `CURVE_OUT/<point>` and is not run again while its `result.json` is of the same runner, plan and requests, so the points can run at the same time as separate one-thread jobs after `make curve-plans`, and `make curve` then only writes the table. `make -j<n> curve` runs them side by side in one job.
+
+**Cost.** On Xeon Gold 6248 nodes at step 200, the default curve is about 80 minutes of one core: 7, 9, 13 and 18 minutes for the four tolerances, 2 seconds for the WRF-Chem-rule point and 32 minutes for the reference, plus about 6 minutes of planning (five plans, one after another); with `CURVE_REFERENCE` given, about 50 minutes. Each further step adds as much again. A point takes 2.7–2.9 GB of memory.
+
+**Output.** The table goes to the terminal and to `CURVE_OUT/curve.txt`, everything behind it to `CURVE_OUT/curve.json`, and the figure to `CURVE_OUT/curve.png`.
+
+**Results.** Step 200 on 2026-12-17, the Rust runner at the `main` of EarthSciIntegrator (f56b3c2b), EarthSciAST (ca579c4c) and EarthSciASTDiff (371f13f), one thread of Xeon Gold 6248 nodes that other jobs shared, each point a job of its own, run at the same time (so times vary by up to 10–15% between points). The 1e-5 point's end state is the same bits as the tolerance-mode baseline of these checkouts. WRF-Chem's time per column and step is from `make bench` on the same day.
+
+| Point | Time per step, s | Largest difference | Root mean square | Largest at | Gases (root mean square) | Nitrate | Chloride | Ammonium | Water | Jacobian evaluations per step |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| tolerance 1e-2 | 400 | 1.8e-2 | 8.1e-4 | nitrate, level 42, section 6 | 2.1e-6 | 3.6e-3 | 2.4e-4 | 2.0e-4 | 2.1e-4 | 14,584 |
+| tolerance 1e-3 | 529 | 6.7e-3 | 2.5e-4 | nitrate, level 38, section 6 | 5.6e-7 | 1.1e-3 | 6.7e-5 | 6.0e-5 | 6.1e-5 | 20,197 |
+| tolerance 1e-4 | 789 | 1.3e-3 | 5.7e-5 | nitrate, level 39, section 6 | 1.2e-7 | 2.5e-4 | 2.1e-5 | 1.6e-5 | 1.5e-5 | 28,481 |
+| tolerance 1e-5 | 1,057 | 2.3e-4 | 1.1e-5 | nitrate, level 38, section 6 | 2.5e-8 | 4.8e-5 | 4.7e-6 | 3.5e-6 | 3.2e-6 | 42,702 |
+| tolerance 1e-6 | 1,426 | 4.9e-5 | 1.8e-6 | nitrate, level 12, section 2 | 1.5e-8 | 8.1e-6 | 9.9e-7 | 7.4e-7 | 6.7e-7 | 59,716 |
+| WRF-Chem rule | 2.05 | 2.0e2 | 2.4e0 | water, level 50, section 4 | 7.1e-4 | 4.5e0 | 2.8e-1 | 1.5e-1 | 1.0e1 | 600 |
+| WRF-Chem | 0.0175 | 2.0e2 | 2.4e0 | water, level 50, section 4 | 7.1e-4 | 4.5e0 | 2.8e-1 | 1.5e-1 | 1.0e1 | – |
+| reference, tolerance 1e-7 | 1,944 | | | | | | | | | 77,338 |
+
+The other groups (sulfate, the inert components, number) differ by 1e-8 to 4e-6 (root mean square) at the tolerance points and by 1e-4 to 2e-4 at the WRF-Chem-rule point and WRF-Chem; `CURVE_OUT/curve.txt` has every group. The tolerance points are timed on a single pass (each step takes longer than `CURVE_REWARM`), so they include about a second of first use.
+
+![Cost against difference at step 200](viz/cost-accuracy.png)
+
+What the curve shows:
+
+- **Cost grows slowly with the tolerance; the difference falls fast.** From 1e-2 to 1e-6 the time per step grows 3.6 times (about 1.4 times per tenfold tightening, so cost goes roughly as the tolerance to the power −0.14), and the evaluations of the Jacobians 4.1 times. The difference falls about 4.5 times per tenfold tightening (root mean square from 8.1e-4 to 1.8e-6, the largest from 1.8e-2 to 4.9e-5). The step doubling's error control is therefore not what sets most of the cost: even at 1e-2 a step takes 400 s and 14,600 Jacobian evaluations. The run profile of EarthSciIntegrator's unit A4 (not on `main` yet), run once at 1e-2 as a check of this target, counted 3,026 accepted ASTEM sub-steps over the 59 levels, 1,972 trials and only 5 rejected trials; what makes so many sub-steps at a loose tolerance is a question for the tolerance-mode units.
+- **Nitrate carries the difference** at every tolerance (the largest value is always a nitrate value, in section 6 at levels 38–42, and nitrate's root mean square is 10 to 15 times the next group's), followed by chloride, ammonium and the aerosol water, the semi-volatile species that move between gas and particle. The gases, sulfate, the inert components and number differ about 1,000 to 2,000 times less than nitrate.
+- **The WRF-Chem-rule mode is not on the curve.** It is 200 times cheaper than the 1e-2 point and 3,000 times further from the reference (root mean square 2.4, largest 200), and WRF-Chem itself is at the same distance (its groups agree with the WRF-Chem-rule mode's to two figures), as it should be, since that mode reproduces WRF-Chem's step. Its difference is not one of tolerance but of method: WRF-Chem's one ASTEM sub-step per level and step with its phase bookkeeping, against the converged exchange. Nitrate (root mean square 4.5, largest 41), the aerosol water (10, 200) and chloride (0.28, 3.0) carry it. The largest value is the water of section 4 at level 50, which the WRF-Chem-rule mode, carrying WRF-Chem's stored water across steps, keeps on the upper (wet) branch of the deliquescence hysteresis, while the tolerance mode finds it dry. See Tolerance under Results for the same difference over the whole run.
+
 ## Counts of work
 
 `make count` counts, on one thread, how many units of work each process does per column and step in WRF-Chem and in this column, and sets them beside each process's time, so that the factor between the two is split into a count ratio and a cost per unit. It needs what `make bench` needs, and builds WRF-Chem a second time.
@@ -311,7 +387,7 @@ make count INTEGRATOR_DIR=$HOME/src/EarthSciIntegrator AST_DIR=$HOME/src/EarthSc
 
 **The table.** `count.py table` writes `COUNT_OUT/count.md` (`.build/count` by default): for each process, WRF-Chem's count of a unit of work and ours, WRF-Chem's time per unit and ours, their ratios, and the product, which is the ratio of the process's times. The units are a Rosenbrock step of one level (gas chemistry), an iteration of the MESA solver on one section (the equilibrium: phase state and MESA together), an ASTEM sub-step of one level (mass transfer), a level (coagulation, nucleation, section moving) and a column (vertical mixing with dry deposition). WRF-Chem's times are the switch-off differences of `make bench` over the same steps (`BENCH_WRF`, or `BENCH_OUT/wrf` when it has a `wrf.json`); the aerosol's time is split among its processes by the self time of WRF-Chem's routines in a sampling profile of the plain `wrf.exe` (`COUNT_PERF=1`, which needs `perf`). Ours are the profile's times per step, without the lane programs built on first use.
 
-**Results.** On 2026-12-19, on a Xeon Gold 6248 node, with EarthSciIntegrator `main` at b83dce5f, EarthSciAST `main` at 2441d2414 and the plan that `main` makes, steps 200 to 204, per column and step:
+**Results.** On 2026-12-19, on a Xeon Gold 6248 node, with EarthSciIntegrator `main` at b83dce5f, EarthSciAST `main` at 2441d2414 and the plan that `main` makes, steps 200 to 204, per column and step. These counts were taken before the WRF-Chem-rule gas chemistry switched to Ros3 and before the multistep driver started O(³P) and O(¹D) from WRF-Chem (see "The gas-chemistry method" above): our gas chemistry row is Rodas3 started from the case's fixed oxygen atoms. With both changes, ours takes 362.8 Rosenbrock steps per column and step at steps 200 to 204 (347.4 accepted; WRF-Chem 361.8, 346.6 accepted) and 425.8 over every tenth step (WRF-Chem 422.7), measured with EarthSciIntegrator `main` 9e77458b; the other rows are not affected by either change.
 
 | Process | Unit of work | WRF-Chem count | Our count | Count ratio | WRF-Chem µs per unit | Our µs per unit | Cost ratio | Time ratio |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -322,6 +398,6 @@ make count INTEGRATOR_DIR=$HOME/src/EarthSciIntegrator AST_DIR=$HOME/src/EarthSc
 | Vertical mixing with dry deposition | column | 1 | 1 | 1 | 680 | 61,800 | 91 | 91 |
 | Total of these | | | | | | | | 88 (17.4 ms against 1,530 ms) |
 
-The two columns do about the same number of units of work in every process; the factor is the cost per unit. At steps 30, 100, 300 and 400 the picture is the same (equilibrium count ratio 1.05 to 1.14, cost ratio 83 to 109; ASTEM sub-steps equal, 75 to 77 per column at steps 300 and 400), except that WRF-Chem's KPP takes 467 to 597 steps per column at steps 300 to 400 while ours stays at about 275. WRF-Chem's KPP integrates with Ros3 (`ICNTRL(3) = 2` in `chem/KPP/inc/kpp_ctrl_default.inc`; 1.96 function evaluations and 3 solves per step in the counts), our WRF-Chem-rule plan with KPP's Rodas3. The vertical mixing's WRF-Chem time is a difference of about 3 ms between runs of about 120 ms and moves between 0.45 and 1.3 ms per column from one range of steps to another.
+The two columns do about the same number of units of work in every process; the factor is the cost per unit. At steps 30, 100, 300 and 400 the picture is the same (equilibrium count ratio 1.05 to 1.14, cost ratio 83 to 109; ASTEM sub-steps equal, 75 to 77 per column at steps 300 and 400), except that WRF-Chem's KPP takes 467 to 597 steps per column at steps 300 to 400 while ours (Rodas3) stayed at about 275. WRF-Chem's KPP integrates with Ros3 (`ICNTRL(3) = 2` in `chem/KPP/inc/kpp_ctrl_default.inc`; 1.96 function evaluations and 3 solves per step in the counts), as our WRF-Chem-rule plan now does. The vertical mixing's WRF-Chem time is a difference of about 3 ms between runs of about 120 ms and moves between 0.45 and 1.3 ms per column from one range of steps to another.
 
 **Cost.** The counting build took 91 minutes on 4 cores; a counting run of `wrf.exe`, a profiled run and the five replayed steps take about 5 minutes.

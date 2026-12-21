@@ -11,6 +11,15 @@
      MSRUN_SERVE=1: one run_plan process for all the steps (run_plan --serve, EarthSciIntegrator D218):
      the plan is loaded once and each step's forcing and start state are sent to it as the run's
      values, with the same results as a plan copy per step.
+
+Every state of the plan starts a step from a declared source (2026-12-19):
+  - WRF-Chem's state: the gases of the chem array, Aerosol.r and Aerosol.n; the KPP species WRF-Chem keeps outside
+    the chem array, O1D and O3P (stepdata.kpp_only); Aerosol.water_out with MSRUN_CARRY_WATER=1 and
+    Aerosol.hysw_out (from the carried value with MSRUN_CARRY_HYSW=1). A reset step takes WRF-Chem's value at the
+    step's start; a free step our end value of the step before plus WRF-Chem's change between its chemistry steps.
+  - DEFAULT_START: the states that may start from the case's default, each with its reason. A state of kind
+    "written" must be written before anything reads it in the step, and the driver checks that on the plan.
+The driver refuses a plan with a state in neither, before it runs a step.
 """
 import json
 import os
@@ -28,7 +37,124 @@ import stepdata as sd  # noqa: E402
 import wrfchem_paths as P  # noqa: E402  (stepdata put validation/wrfchem-column on the path)
 
 # EarthSciIntegrator's run_plan binary: environment variable RUN_PLAN (or config.json "run_plan"); see wrfchem_paths.py.
-KPP_ONLY = ("O1D", "O3P")
+# The states that may start a step from the case's default: name -> (kind, reason). Kind "written": something
+# writes the state before anything reads it in the step (checked on the plan by first_reads); kind "start": the
+# default is the start WRF-Chem's own code gives it at every call, and nothing carries it between steps.
+_PEROXY = "peroxy_hold writes it from the radical's value at the gas chemistry's start (KPP's per-call peroxy pool)"
+DEFAULT_START = {
+    **{f"CBMZColumn.{r}_call": ("written", _PEROXY)
+       for r in ("ANO2", "C2O3", "CH3O2", "ETHP", "ISOPN", "ISOPO2", "ISOPP", "NAP", "RO2", "XO2")},
+    "Aerosol.dp_wet_call": ("written", "mtc_hold writes the wet diameter at ASTEM's call"),
+    "Aerosol.phase_jhyst_stored": ("written", "jhyst_store writes it after the step's MESA solve"),
+    "Aerosol.phase_path_held": ("written", "phase_release writes it at ASTEM's entry"),
+    "Aerosol.phase_mix_sub": ("written", "phase_jsolid writes it at each ASTEM sub-step's start"),
+    "Aerosol.phase_solid_sub": ("written", "phase_jsolid writes it at each ASTEM sub-step's start"),
+    "Aerosol.water_out": ("written", ("without MSRUN_CARRY_WATER: ASTEM's water diagnostic writes it first (tolerance "
+                                      "mode); the WRF-Chem-rule mode reads it first and carries it")),
+    "Kelvin.aw": ("written", "kelvin_start writes the Kelvin solve's start at ASTEM's entry"),
+    "Aerosol.r_solid": ("start", ("0, MOSAIC's (aer(:, jsolid) is rebuilt at every call); in WRF-Chem-rule mode "
+                                  "phase_jsolid writes it at each sub-step, in tolerance mode it has no tendency "
+                                  "(Aerosol.substep_phase_held = 0)")),
+    "Mesa.e_salt": ("start", ("0, MOSAIC's start of MESA: every hand-off starts with no salt solid "
+                              "(couplings/mosaic_mesa_equilibrium.esm)")),
+    "MesaIon.ion_mult": ("start", "0, the shared-ion multipliers' start of every MESA solve (tolerance mode)"),
+}
+
+
+def _names(e, out):
+    if isinstance(e, str):
+        out.add(e)
+    elif isinstance(e, dict):
+        for v in e.values():
+            _names(v, out)
+    elif isinstance(e, list):
+        for v in e:
+            _names(v, out)
+
+
+def plan_states(plan):
+    ops = json.loads((Path(plan) / "plan.json").read_text())["operators"]
+    return set().union(*(o.get("writes", []) for o in ops.values()))
+
+
+def first_reads(plan):
+    """The states whose value at a step's start is read before anything writes it, in the plan's schedule order:
+    a leaf reads every state it integrates and every variable it reads; a map reads what its source expressions
+    reference, followed through the map document's own equations (the variable it overwrites included)."""
+    plan = Path(plan)
+    p = json.loads((plan / "plan.json").read_text())
+    ops = p["operators"]
+    order = []
+
+    def walk(n):
+        if isinstance(n, list):
+            for x in n:
+                walk(x)
+        elif isinstance(n, dict):
+            if "leaf" in n:
+                order.extend(("leaf", x) for x in (n["leaf"] if isinstance(n["leaf"], list) else [n["leaf"]]))
+            if "map" in n:
+                order.append(("map", n["map"]))
+            for k in ("sequence", "subcycle", "every", "body", "then", "nodes"):
+                if k in n:
+                    walk(n[k])
+    walk(p["schedule"])
+    states = plan_states(plan)
+    touched, read = set(), set()
+    for kind, name in order:
+        o = ops[name]
+        if kind == "leaf":
+            r, w = set(o.get("reads", [])) | set(o.get("writes", [])), set()
+        else:
+            eq = {}
+            for m in json.loads((plan / "derived" / f"{name}.map.esm").read_text())["models"].values():
+                for e in m.get("equations", []):
+                    if isinstance(e.get("lhs"), str):
+                        eq[e["lhs"]] = set()
+                        _names(e["rhs"], eq[e["lhs"]])
+            r, todo, seen = set(o.get("reads", [])), list(o["map"].values()), set()
+            while todo:
+                x = todo.pop()
+                if x not in seen:
+                    seen.add(x)
+                    if x in eq:
+                        todo += eq[x]
+                    else:
+                        r.add(x)
+            w = set(o["map"])
+        read |= (r & states) - touched
+        touched |= (r | w) & states
+    return read
+
+
+def check_sources(plan, vals):
+    """Refuse a plan with a state that has no declared start (see the module's docstring)."""
+    states = plan_states(plan)
+    sourced = states & set(vals)
+    rest = states - sourced
+    unknown = sorted(rest - set(DEFAULT_START))
+    if unknown:
+        raise SystemExit(f"{plan}: states with no declared start, neither set from WRF-Chem nor in msrun.py's "
+                         f"DEFAULT_START: {', '.join(unknown)}")
+    read = first_reads(plan)
+    bad = sorted(s for s in rest if DEFAULT_START[s][0] == "written" and s in read)
+    if bad:
+        raise SystemExit(f"{plan}: states that start from the case's default but are read before anything writes "
+                         f"them: {', '.join(bad)} (DEFAULT_START allows them only when written first)")
+    return {s: DEFAULT_START[s] for s in sorted(rest)}
+
+
+def wrf_start(K, mw):
+    """WRF-Chem's state at step K's start, the KPP-only species included."""
+    st = sd.wrf_state(K, "start", mw)
+    st["gas"].update(sd.kpp_only(K, "start"))
+    return st
+
+
+def wrf_end(K, mw):
+    st = sd.wrf_state(K, "end", mw)
+    st["gas"].update(sd.kpp_only(K, "end"))
+    return st
 # MSRUN_CARRY_WATER=1: also start each step's stored aerosol water (Aerosol.water_out, a case-only state) from the
 # carried water, as WRF-Chem carries rsub water between steps (WRF-Chem's start water in a reset run and at a free
 # run's first step; our end water plus WRF-Chem's between-step increment in a free run). Needs a case whose
@@ -100,7 +226,7 @@ def make_case(src, new, K):
         shutil.copytree(src / d, new / d)
     shutil.copy(src / "case_test.json", new / "case_test.json")
     mw = case_mw(new)
-    vals = start_values(K, sd.wrf_state(K, "start", mw), mw)
+    vals = start_values(K, wrf_start(K, mw), mw)
     for k, v in vals.items():
         set_case_default(new, k, v)
     print(f"case {new}: {len(vals)} defaults from step {K}")
@@ -232,6 +358,7 @@ def run(case, plan, K0, N, mode, outdir):
     set_hysw_out = CARRY_HYSW or case_has_hysw_out(case)
     prev = None
     clips = {}
+    checked = False
     server = Server(plan, outdir / "serve_log.txt") if SERVE else None
     for K in range(K0, K0 + N):
         done = outdir / f"end_{K}.npz"
@@ -244,13 +371,13 @@ def run(case, plan, K0, N, mode, outdir):
                 prev["hysw"] = z["hysw"]
             print(f"step {K} {mode}: kept from an earlier job", flush=True)
             continue
-        ws = sd.wrf_state(K, "start", mw)
+        ws = wrf_start(K, mw)
         if mode == "reset" or prev is None:
             st = ws
         else:
             # free run: our end state plus WRF-Chem's between-step (dynamics) increment, NOT clipped:
             # a negative value is passed on as it is, counted and reported (clipping it to zero created mass)
-            we_prev = sd.wrf_state(K - 1, "end", mw)
+            we_prev = wrf_end(K - 1, mw)
             st = {"gas": {}, "hysw": prev["hysw"] + (ws["hysw"] - we_prev["hysw"]) if CARRY_HYSW else ws["hysw"]}
             for sp, x in ws["gas"].items():
                 st["gas"][sp] = prev["gas"][sp] + (x - we_prev["gas"][sp])
@@ -272,6 +399,11 @@ def run(case, plan, K0, N, mode, outdir):
         if neg["count"]:
             print(f"step {K} {mode}: START has {neg['count']} negative values, most negative {neg['min']:.3e} ({neg['where']})", flush=True)
         vals = start_values(K, st, mw, set_hysw_out)
+        if not checked:
+            defaults = check_sources(plan, vals)
+            print(f"{len(defaults)} states start from the case's default: "
+                  + ", ".join(f"{s} ({k})" for s, (k, _) in defaults.items()), flush=True)
+            checked = True
         pdir = outdir / f"plan_{K}"
         oj = outdir / f"out_{K}.json"
         if server:
@@ -315,6 +447,6 @@ if __name__ == "__main__":
         # msrun.py edit <case> <plan> <out> <K>: the plan with step K's WRF start + forcing
         mw = case_mw(sys.argv[2])
         K = int(sys.argv[5])
-        edit_plan(sys.argv[3], sys.argv[4], start_values(K, sd.wrf_state(K, "start", mw), mw))
+        edit_plan(sys.argv[3], sys.argv[4], start_values(K, wrf_start(K, mw), mw))
     elif cmd == "run":
         run(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6], sys.argv[7])

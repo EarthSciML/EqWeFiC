@@ -210,9 +210,12 @@ $(BUILD)/wrf.done: $(RUN)/wrfchemi.done
 	grep -F "SUCCESS COMPLETE WRF" $(RUN)/wrf.log
 	touch $@
 
-# Keep only what the drivers read (extract_forcing.py), check it against the history, then delete the dumps.
+# Keep only what the drivers read (extract_forcing.py), check it against the history, then delete the dumps. When
+# extract_forcing.py keeps more than an existing forcing holds, the dumps are gone: WRF-Chem runs again.
 $(BUILD)/reference.done: $(BUILD)/wrf.done extract_forcing.py
-	$(PY) extract_forcing.py $(RUN)/dumps $(WRF)/Registry/registry.chem $(WRFOUT) $(STEPS) $(FORCING)
+	test -d $(RUN)/dumps || { rm -f $(BUILD)/wrf.done && $(MAKE) $(BUILD)/wrf.done; }
+	$(PY) extract_forcing.py $(RUN)/dumps $(WRF)/Registry/registry.chem \
+	    $(WRF)/chem/KPP/mechanisms/cbmz_mosaic/cbmz_mosaic_Parameters.f90 $(WRFOUT) $(STEPS) $(FORCING)
 	rm -rf $(RUN)/dumps
 	touch $@
 
@@ -336,6 +339,8 @@ BENCH_WRF_REPEAT ?= 2
 INTEGRATOR_DIR ?=
 AST_DIR ?=
 ASTDIFF_DIR ?=
+# A run_plan already built from INTEGRATOR_DIR, AST_DIR and ASTDIFF_DIR, used as it is instead of building one.
+BENCH_RUN_PLAN ?=
 JL_INTEGRATOR_DIR ?= $(INTEGRATOR_DIR)
 JL_AST_DIR ?= $(AST_DIR)
 JL_ASTDIFF_DIR ?= $(ASTDIFF_DIR)
@@ -360,8 +365,13 @@ else
 BENCH_RS_INTEGRATOR := $(abspath $(or $(INTEGRATOR_DIR),$(SRC)/EarthSciIntegrator))
 BENCH_RS_AST := $(abspath $(or $(AST_DIR),$(SRC)/EarthSciAST))
 BENCH_RS_ASTDIFF := $(abspath $(or $(ASTDIFF_DIR),$(SRC)/EarthSciASTDiff))
+ifeq ($(BENCH_RUN_PLAN),)
 BENCH_CMD_rust := $(BENCH_BUILD)/rust/target/release/examples/run_plan --threads 1
 BENCH_DEPS_rust := bench-build-rust
+else
+BENCH_CMD_rust := $(abspath $(BENCH_RUN_PLAN)) --threads 1
+BENCH_DEPS_rust :=
+endif
 endif
 # The pins of the repositories not given (fetched if missing).
 BENCH_RS_PINS := $(if $(INTEGRATOR_DIR),,$(SRC)/EarthSciIntegrator/.pin-$(INTEGRATOR_REV)) \
@@ -487,6 +497,82 @@ count: $(BUILD)/wrf.done $(BUILD)/wrf-count-build.done $(BUILD)/reference.done $
 	$(PY) count.py table $(COUNT_OUT_DIR)/wrf-counts.json $(COUNT_OUT_DIR)/rust-counts.json \
 	    $(if $(wildcard $(BENCH_WRF_DIR)/wrf.json),--wrf-times $(BENCH_WRF_DIR)/wrf.json) \
 	    $(if $(COUNT_PERF),--perf $(COUNT_OUT_DIR)/perf/perf.txt) --out $(COUNT_OUT_DIR)/count.md
+
+# ---------------------------------------------------------------- the cost-accuracy curve
+# make curve: the tolerance mode's time per step against the difference of its end state from a tighter reference
+# run, at each relative tolerance of CURVE_TOLERANCES of the ASTEM subcycle (the aerosol's gas-particle exchange), with
+# the WRF-Chem-rule mode and WRF-Chem as two more points, for the steps CURVE_STEPS of the reset run, with the Rust
+# runner of the bench section above (its checkouts: INTEGRATOR_DIR, AST_DIR, ASTDIFF_DIR, BENCH_RUN_PLAN) on one
+# thread. Each tolerance gets its own run config, made from the tolerance case's t_newton.run.json by
+# set_tolerance_locate.py exactly as build_case.sh makes TOL_CONFIG (t_l75_5, reltol 1e-5), and its own plan, in a
+# copy of the tolerance case under .build/curve. The table goes to the terminal and CURVE_OUT/curve.txt, everything
+# behind it to CURVE_OUT/curve.json, the figure to CURVE_OUT/curve.png; `bench.py curve-compare` compares two curves
+# (README, "Cost-accuracy curve").
+CURVE_STEPS ?= 200
+CURVE_TOLERANCES ?= 1e-2 1e-3 1e-4 1e-5
+# The reference: the tolerance mode at CURVE_REFERENCE_RELTOL, run into CURVE_OUT/reference, or CURVE_REFERENCE, the
+# directory of an earlier such run (its out_<step>.json for every step of CURVE_STEPS), used as it is.
+CURVE_REFERENCE_RELTOL ?= 1e-7
+CURVE_REFERENCE ?=
+CURVE_OUT ?= $(BUILD)/curve/out
+# A point whose steps each take less than CURVE_REWARM seconds is served twice in one process and timed the second
+# time, so that its time leaves out what the runner sets up on first use.
+CURVE_REWARM ?= 300
+# The planner of the curve's plans, and the directory of WRF-Chem's time per column and step (wrf.json of make bench).
+CURVE_ESM ?= $(ESM)
+CURVE_WRF ?= $(BENCH_WRF_DIR)
+CURVE_DIR := $(BUILD)/curve
+CURVE_CASE := $(CURVE_DIR)/case
+CURVE_OUT_DIR := $(abspath $(CURVE_OUT))
+CURVE_REF_DIR := $(abspath $(or $(CURVE_REFERENCE),$(CURVE_OUT_DIR)/reference))
+CURVE_REQ := $(CURVE_OUT_DIR)/requests
+CURVE_RELTOLS := $(CURVE_TOLERANCES) $(if $(CURVE_REFERENCE),,$(CURVE_REFERENCE_RELTOL))
+CURVE_POINTS := $(addprefix tol-,$(CURVE_TOLERANCES)) rule
+.PHONY: curve curve-plans curve-requests curve-reference $(addprefix curve-,$(CURVE_POINTS))
+
+curve: $(addprefix curve-,$(CURVE_POINTS)) $(if $(CURVE_REFERENCE),,curve-reference)
+	$(PY) bench.py curve $(CURVE_OUT_DIR)/curve $(CURVE_REF_DIR) $(CURVE_CASE) --wrf $(abspath $(CURVE_WRF)) \
+	    $(addprefix $(CURVE_OUT_DIR)/,$(CURVE_POINTS))
+curve-plans: $(foreach r,$(CURVE_RELTOLS),$(CURVE_DIR)/plan-$(r).done)
+
+$(CURVE_DIR)/case.done: $(CASES)/tolerance.done
+	rm -rf $(CURVE_CASE)
+	mkdir -p $(CURVE_CASE)
+	cp -R $(addprefix $(CASES)/tolerance/,components couplings lib case_test.json) $(CURVE_CASE)/
+	touch $@
+
+# The run config and plan of one relative tolerance; the planner's messages and its time go to plan-<tolerance>.log.
+$(CURVE_DIR)/plan-%.done: $(CURVE_DIR)/case.done $(CURVE_ESM) $(ESD_ROOT)/.pin-$(ESD_REV) \
+    $(VAL)/run_configs/set_tolerance_locate.py
+	rm -rf $(CURVE_DIR)/plan-$*
+	cd $(CURVE_CASE)/couplings && $(PY) $(VAL)/run_configs/set_tolerance_locate.py t_newton.run.json \
+	    t_curve_$*.run.json --reltol $* --locate
+	cd $(CURVE_CASE)/couplings && $(CURVE_ESM) plan t_curve_$*.run.json --out $(CURVE_DIR)/plan-$* \
+	    > $(CURVE_DIR)/plan-$*.log 2>&1
+	touch $@
+
+curve-requests: $(BUILD)/reference.done $(BUILD)/python.done $(CURVE_DIR)/case.done $(CASES)/wrf-chem.done
+	mkdir -p $(CURVE_REQ)
+	cd $(CURVE_CASE)/couplings && env $(CARRY_tolerance) $(PY) $(CURDIR)/bench.py requests $(CURVE_CASE) \
+	    $(CURVE_REQ)/tolerance.jsonl $(CURVE_STEPS)
+	cd $(CASES)/wrf-chem/couplings && env $(CARRY_wrf-chem) $(PY) $(CURDIR)/bench.py requests $(CASES)/wrf-chem \
+	    $(CURVE_REQ)/wrf-chem.jsonl $(CURVE_STEPS)
+
+# One point: serve the requests of $(4) with plan $(3) in the couplings directory $(2) into CURVE_OUT/$(1), with the
+# runner's counts (ESI_PROFILE). A point whose result.json is of the same runner, plan and requests is not run again,
+# so the points can run as separate jobs (make curve-plans first) and make curve then only writes the table.
+define CURVE_POINT
+curve-$(1): $(5) curve-requests $$(BENCH_DEPS_rust)
+	cd $(2) && env $$(BENCH_THREADS_ENV) $$(PY) $$(CURDIR)/bench.py serve rust $(6) $(3) $$(CURVE_REQ)/$(4).jsonl \
+	    $$(CURVE_OUT_DIR)/$(1) --profile --reuse --rewarm $$(CURVE_REWARM) $$(addprefix --repo ,$$(BENCH_REPOS_rust)) \
+	    -- $$(BENCH_CMD_rust)
+endef
+$(foreach r,$(CURVE_TOLERANCES),$(eval $(call CURVE_POINT,tol-$(r),$(CURVE_CASE)/couplings,$(CURVE_DIR)/plan-$(r),$(strip \
+    )tolerance,$(CURVE_DIR)/plan-$(r).done,tolerance-$(r))))
+$(eval $(call CURVE_POINT,rule,$(CASES)/wrf-chem/couplings,$(CASES)/wrf-chem/plan,wrf-chem,$(strip \
+    )$(CASES)/wrf-chem/plan.done,wrf-chem))
+$(eval $(call CURVE_POINT,reference,$(CURVE_CASE)/couplings,$(CURVE_DIR)/plan-$(CURVE_REFERENCE_RELTOL),$(strip \
+    )tolerance,$(CURVE_DIR)/plan-$(CURVE_REFERENCE_RELTOL).done,tolerance-$(CURVE_REFERENCE_RELTOL)))
 
 clean:
 	rm -rf -- "$(CURDIR)/.build"

@@ -298,7 +298,32 @@ forcing and start state into the derived documents' defaults and runs `run_plan`
   (dynamics) increment, unclipped (a negative is passed on and counted in `negatives.json`); errors accumulate.
 
 `MSRUN_CARRY_WATER=1` also carries the stored aerosol water (`Aerosol.water_out`), `MSRUN_CARRY_HYSW=1` the stored
-hysteresis water (`Aerosol.hysw_out`), both needed by the `mx_w_r8` and later configs. Each step keeps `end_<K>.npz` (the end
+hysteresis water (`Aerosol.hysw_out`), both needed by the `mx_w_r8` and later configs.
+
+**Every state starts a step from a declared source** (2026-12-19). A state of the plan starts a step either from
+WRF-Chem (reset: WRF-Chem's value at the step's start; free: our end value plus WRF-Chem's change between its
+chemistry steps) or from the case's default, and then only if it is in `msrun.py`'s `DEFAULT_START` with its reason.
+`msrun.py run` refuses a plan with a state in neither, and a state of kind "written" that the plan reads before it
+writes it, before it runs a step. The sources from WRF-Chem are the gases of the chem array, `Aerosol.r`,
+`Aerosol.n`, the carried waters above and the two KPP species WRF-Chem keeps outside the chem array, `O1D` and
+`O3P` (`stepdata.kpp_only`: KPP's input and output rows, which `examples/chem-column/extract_forcing.py` keeps).
+In WRF-Chem the start of every step's `O1D` and `O3P` equals the end of the step before bit for bit, so a free run
+carries our own. Until then both started every step from the case's fixed default, 1.1 to 5.8 times WRF-Chem's
+start of `O3P` at step 200 (2.7 to 27 times at step 5). Rodas3 tolerated that start; Ros3, the method WRF-Chem
+runs, rejects it, and took 3.5 times WRF-Chem's Rosenbrock steps. The states that may start from their default:
+
+| state | kind | reason |
+| --- | --- | --- |
+| `CBMZColumn.<radical>_call` (ten peroxy radicals) | written | `peroxy_hold` writes them at the gas chemistry's start |
+| `Aerosol.dp_wet_call` | written | `mtc_hold` writes it at ASTEM's call |
+| `Aerosol.phase_jhyst_stored` | written | `jhyst_store` writes it after the step's MESA solve |
+| `Aerosol.phase_path_held` | written | `phase_release` writes it at ASTEM's entry |
+| `Aerosol.phase_mix_sub`, `Aerosol.phase_solid_sub` | written | `phase_jsolid` writes them at each sub-step's start |
+| `Aerosol.water_out` | written | tolerance mode: ASTEM's water diagnostic writes it first (WRF-Chem rule: carried) |
+| `Kelvin.aw` | written | `kelvin_start` writes it at ASTEM's entry |
+| `Aerosol.r_solid` | start | 0, MOSAIC's; written at each sub-step (WRF-Chem rule), no tendency in tolerance mode |
+| `Mesa.e_salt` | start | 0, MOSAIC's start of every MESA hand-off |
+| `MesaIon.ion_mult` | start | 0, the start of every shared-ion MESA solve (tolerance mode) | Each step keeps `end_<K>.npz` (the end
 state in WRF-Chem's units); a job that stops resumes from the steps already written. `MSRUN_SERVE=1` runs every step in one `run_plan --serve` process (EarthSciIntegrator #218, D218): the plan
 is loaded once and each step's forcing and start state are sent to it as the run's values, with the same results as
 a plan copy per step (its log is `serve_log.txt` in the output directory). `MSRUN_KEEP_JSON=1` keeps
@@ -339,10 +364,10 @@ has the evidence (`multistep/lam.py`, `attrib.py`, `analysis/free_run/`).
 ## Gas-phase chemistry
 
 WRF-Chem's CBM-Z step (`module_kpp_cbmz_mosaic_interface.F`) per grid cell: the 66 KPP variables from `chem`
-(clipped at 0) in molecules cm-3, `Update_RCONST` once, `INTEGRATE` over the 60 s step (Rodas3, rtol real*4 1e-3,
-atol 1, `Hstart` 0.6 s, `Hmin` 0, `Hmax` 60 s, KPP's own step-size rule restarted every call; `ICNTRL` = 1, 0, 2:
-autonomous, vector tolerances, Rodas3), then `chem = max(real(var, 4), 0)`. The dump `cbmz_kpp` holds the input and
-output of that call (`var_in`, `var_out`), the rate coefficients, photolysis rates and settings.
+(clipped at 0) in molecules cm-3, `Update_RCONST` once, `INTEGRATE` over the 60 s step (Ros3, rtol real*4 1e-3,
+atol 1, `Hstart` 0.6 s, `Hmin` 0, `Hmax` 60 s, at most 100000 steps, KPP's own step-size rule restarted every call;
+`ICNTRL` = 1, 0, 2: autonomous, vector tolerances, Ros3, from `chem/KPP/inc/kpp_ctrl_default.inc`), then
+`chem = max(real(var, 4), 0)`. The dump `cbmz_kpp` holds the input and output of that call (`var_in`, `var_out`), the rate coefficients, photolysis rates and settings.
 
 | script | |
 |---|---|
@@ -370,7 +395,12 @@ Findings (2026-12-11, steps 364-413, local noon to 13:00, full photolysis):
   same first step of 0.6 s, our first Rodas3 step's error estimate is 3 to 5 times smaller than KPP's at level 1
   and up to 1000 times smaller at the top (KPP's is dominated there by atomic oxygen; KPP's analytic Jacobian
   agrees with finite differences), so KPP rejects first steps that we accept. Accepted as is (2026-12-11): the
-  residual is below WRF-Chem's own tolerance error, and the bit-for-bit difference is not pursued.
+  residual is below WRF-Chem's own tolerance error, and the bit-for-bit difference is not pursued. The cause was
+  the method (2026-12-19): WRF-Chem runs KPP's Ros3 (`ICNTRL(3) = 2`), and the leaf ran Rodas3, whose error
+  estimate differs. `run_configs/set_gaschem_kpp.py` now sets `KPP_Ros3`; the chem-column example's README has the
+  comparison before and after. The multistep runs took about 3.5 times WRF-Chem's Rosenbrock steps with Ros3 while
+  `msrun.py` started the two oxygen atoms O1D and O3P from the case's fixed value; since they start from WRF-Chem's
+  (see "Every state starts a step from a declared source"), steps 200–204 take 362.8 against KPP's 361.8.
 - **Isoprene products in free runs** (`mx_w_r15`) drift up to 0.017 of WRF-Chem's step change (signed +0.015; 0.04 by
   step 409), all at levels 18 to 23, where the relative error grows steadily to 5.6e-4 by step 412. It is the
   accepted step-sequence difference above, accumulating: at those levels a reset step is +1.0e-5 to +1.6e-5

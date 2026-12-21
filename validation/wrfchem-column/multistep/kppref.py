@@ -3,7 +3,7 @@
 dumped KPP input of each step, with WRF's settings and with tighter ones.
 
   kppref.py <K0> <K1> <variant>...      variants: wrf | tight | cont   -> <runs>/kppref/<variant>_<K>.npy (or $KPPREF_DIR)
-  wrf   : WRF's own settings (rtol = real32 1e-3, atol 1 molec/cm3, Rodas3, Hstart 0.6) -- must equal var_out
+  wrf   : WRF's own settings (rtol = real32 1e-3, atol 1 molec/cm3, Ros3, Hstart 0.6) -- must equal var_out
   tight : rtol 1e-10, atol 1e-6 (the converged solution of WRF's step: rate coefficients updated once per step)
   cont  : as tight, the step in 600 sub-steps with RCONST updated before each (the ten peroxy-dependent
           coefficients follow the state: the continuous mechanism's converged solution)

@@ -11,6 +11,13 @@ wrf_state(K, where) gives WRF-Chem's chemistry state at ktau K:
 as {"gas": {CBMZ name: ppmv[59]}, "r": [59, 8, 10] mol/mol, "n": [59, 8] 1/mol,
     "hysw": [59, 8], "water": [59, 8]}.
 
+kpp_only(K, where) gives the species KPP integrates that WRF-Chem keeps outside the chem array, O1D and O3P
+(module_kpp_cbmz_mosaic_interface.F: o1d, o3p), as {name: ppmv[59]} in WRF-Chem's real*4:
+  where = "start": KPP's input of step K (var_in = conv * o3p);
+          "end":   KPP's output of step K as WRF-Chem stores it (o3p = max(real(oconv * var_out, 4), 0)).
+Nothing else in WRF-Chem changes them: in the example's run the start of every step equals, bit for bit, the end of
+the step before (var_in(K) = conv(K) * o3p(K - 1)).
+
 WRF-Chem calls dry_dep_driver (vertical mixing and dry deposition) only from ktau 3 (chem_driver.F: ktau > 2), so
 the wesely, chem_vertmx and mosaic_drydep inputs exist from step 3 and step_forcing(1) and (2) leave them out.
 
@@ -188,3 +195,31 @@ def wrf_state(K, where, mw, dumps=DUMPS):
     else:
         raise ValueError(where)
     return chem_state(chem, mw)
+
+
+KPP_ONLY = ("O1D", "O3P")
+
+
+@lru_cache(maxsize=1)
+def _kpp_rows():
+    from replay_column import kpp_indices  # chem170_full: the KPP species indices (raw dumps only)
+    ind = kpp_indices()
+    return {sp: ind[sp] - 1 for sp in KPP_ONLY}
+
+
+def kpp_only(K, where, dumps=DUMPS):
+    k = dump("cbmz_kpp", K, dumps)
+    io = {"start": "in", "end": "out"}[where]
+    conv = conv_of(K, dumps)
+    out = {}
+    for sp in KPP_ONLY:
+        key = f"var_{io}_{sp}"
+        if key in k:
+            x = np.asarray(k[key], dtype=float)
+        elif f"var_{io}" in k and P.get_optional("forcing") is None:
+            x = np.asarray(k[f"var_{io}"], dtype=float)[_kpp_rows()[sp]]
+        else:
+            raise SystemExit(f"the forcing has no cbmz_kpp {key} at step {K}: it predates the oxygen atoms' start "
+                             "values; extract it again (examples/chem-column: make reference)")
+        out[sp] = np.maximum((x * (1.0 / conv)).astype(np.float32), 0).astype(float)
+    return out

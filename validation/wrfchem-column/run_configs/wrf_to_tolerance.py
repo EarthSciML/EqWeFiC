@@ -8,9 +8,12 @@ named expression `astem_dtmax`). In tolerance mode the sub-step is chosen by the
 error control (EarthSciIntegrator D196 `tolerance`), with only a plain upper bound kept:
   - `limits` becomes [{"max": H}] (default 100 s, the ceiling ASTEM_calculate_dtmax also applies);
   - `tolerance` becomes {"reltol": R} (default 1e-4).
-Nothing else changes. Follow it with set_astem_abstol.py (per-state absolute tolerances), set_tolerance_mode.py
-(ROS2 leaf, regime flags held over each trial) and tolerance_schedule.py (no WRF-Chem phase bookkeeping, MESA by
-semismooth Newton). The note those scripts append to the description says what changed, so this one adds none.
+It also keeps the tolerance mode's gas chemistry on KPP_Rodas3, the method its cases were made and measured with:
+the seed config, which this mode starts from, carries the WRF-Chem-rule mode's method, KPP_Ros3 since 2026-12-19
+(set_gaschem_kpp.py). Nothing else changes. Follow it with set_astem_abstol.py (per-state absolute tolerances),
+set_tolerance_mode.py (ROS2 leaf, regime flags held over each trial) and tolerance_schedule.py (no WRF-Chem phase
+bookkeeping, MESA by semismooth Newton). The note those scripts append to the description says what changed, so this
+one adds none.
 
 This step was done by hand when the tolerance cases of 2026-12-08 were made (r6_tol.run.json from
 mx_w_upd.run.json); the script reproduces that config exactly.
@@ -48,6 +51,10 @@ if sub is None:
     raise SystemExit(f"{a.src}: no astem_substeps subcycle")
 hmax = int(a.hmax) if float(a.hmax).is_integer() else a.hmax
 sub["limits"] = [{"max": hmax}]
+gas = [n for n in d["schedule"]["sequence"] if n.get("leaf") == "gaschem"]
+if len(gas) != 1:
+    raise SystemExit(f"{a.src}: {len(gas)} gaschem leaves at the top of the schedule, not one")
+gas[0]["alg"] = "KPP_Rodas3"
 sub.setdefault("tolerance", {})["reltol"] = a.reltol
 json.dump(d, open(a.dst, "w"), indent=1, ensure_ascii=False)
 print("ok", a.dst)
