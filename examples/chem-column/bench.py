@@ -106,13 +106,14 @@ def checkout(path):
 def requests(args):
     sys.path.insert(0, str(HERE.parents[1] / "validation" / "wrfchem-column" / "multistep"))
     import msrun
-    import stepdata as sd
     mw = msrun.case_mw(args.case)
     hysw_out = msrun.CARRY_HYSW or msrun.case_has_hysw_out(args.case)
     tmp = "%s.%d.tmp" % (args.out, os.getpid())
     with open(tmp, "w") as f:
         for k in args.steps:
-            vals = msrun.start_values(k, sd.wrf_state(k, "start", mw), mw, hysw_out)
+            # WRF-Chem's state at the step's start, the species KPP keeps to itself (O1D, O3P) included, as the
+            # multistep driver starts a reset step.
+            vals = msrun.start_values(k, msrun.wrf_start(k, mw), mw, hysw_out)
             f.write(json.dumps({"step": k, "values": vals}) + "\n")
     os.replace(tmp, args.out)
 
