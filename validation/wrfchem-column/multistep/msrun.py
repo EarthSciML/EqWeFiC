@@ -267,15 +267,26 @@ def run_step(pdir, outjson, log):
 
 
 class Server:
-    """One `run_plan --serve` process (EarthSciIntegrator D218): the plan loaded once, one run per step."""
+    """One `run_plan --serve` process (EarthSciIntegrator D218): the plan loaded once, one run per step. The process
+    starts at the first step, named the array parameters that step's values set (`--array-parameters`, D265): every
+    value that is an array and not a state of the plan."""
 
     def __init__(self, plan, log):
+        self.plan = plan
         self.log_path = log
         self.log = open(log, "a")
-        self.proc = subprocess.Popen([P.get("run_plan"), "--serve", str(plan)], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1)
+        self.proc = None
+
+    def start(self, vals):
+        states = plan_states(self.plan)
+        names = sorted(k for k, v in vals.items() if isinstance(v, list) and k not in states)
+        cmd = [P.get("run_plan"), "--serve"] + (["--array-parameters", ",".join(names)] if names else [])
+        self.proc = subprocess.Popen(cmd + [str(self.plan)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=self.log, text=True, bufsize=1)
 
     def run(self, vals, outjson):
+        if self.proc is None:
+            self.start(vals)
         t = time.time()
         self.proc.stdin.write(json.dumps({"values": vals, "json": str(outjson)}) + "\n")
         self.proc.stdin.flush()
@@ -288,8 +299,9 @@ class Server:
         return time.time() - t
 
     def close(self):
-        self.proc.stdin.close()
-        self.proc.wait()
+        if self.proc is not None:
+            self.proc.stdin.close()
+            self.proc.wait()
         self.log.close()
 
 

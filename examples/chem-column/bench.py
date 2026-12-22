@@ -106,13 +106,14 @@ def checkout(path):
 def requests(args):
     sys.path.insert(0, str(HERE.parents[1] / "validation" / "wrfchem-column" / "multistep"))
     import msrun
-    import stepdata as sd
     mw = msrun.case_mw(args.case)
     hysw_out = msrun.CARRY_HYSW or msrun.case_has_hysw_out(args.case)
     tmp = "%s.%d.tmp" % (args.out, os.getpid())
     with open(tmp, "w") as f:
         for k in args.steps:
-            vals = msrun.start_values(k, sd.wrf_state(k, "start", mw), mw, hysw_out)
+            # WRF-Chem's state at the step's start, the species KPP keeps to itself (O1D, O3P) included, as the
+            # multistep driver starts a reset step.
+            vals = msrun.start_values(k, msrun.wrf_start(k, mw), mw, hysw_out)
             f.write(json.dumps({"step": k, "values": vals}) + "\n")
     os.replace(tmp, args.out)
 
@@ -234,7 +235,13 @@ def profile_counts(out, text):
 def serve(args):
     out = Path(args.out).resolve()
     reqs = [json.loads(line) for line in open(args.requests) if line.strip()]
-    cmd = args.command + ["--serve", str(Path(args.plan).resolve())]
+    # The array parameters the requests set are named when the plan is loaded (run_plan --array-parameters,
+    # EarthSciIntegrator D265): every value that is an array and not a state of the plan.
+    plan_ops = json.loads((Path(args.plan) / "plan.json").read_text())["operators"]
+    states = set().union(*(o.get("writes", []) for o in plan_ops.values()))
+    names = sorted({k for r in reqs for k, v in r["values"].items() if isinstance(v, list) and k not in states})
+    cmd = args.command + ["--serve"] + (["--array-parameters", ",".join(names)] if names else []) + \
+        [str(Path(args.plan).resolve())]
     key = run_key(cmd, args.plan, args.requests, args.profile)
     if args.reuse and (out / "result.json").exists():
         if json.loads((out / "result.json").read_text()).get("key") == key:
