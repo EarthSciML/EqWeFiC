@@ -72,6 +72,7 @@ else
   $PY "$R/set_astem_abstol.py" r6_tol.run.json
   $PY "$R/set_tolerance_mode.py" --drop NonVol.nh3_ok r6_tol.run.json
   $PY "$R/tolerance_schedule.py" r6_tol.run.json t_newton.run.json --mesa newton
+  $PY "$R/set_gaschem_groups.py" t_newton.run.json t_newton.run.json     # the gas chemistry per level
   for n in 4 5 6; do
     $PY "$R/set_tolerance_locate.py" t_newton.run.json t_h75_$n.run.json --reltol 1e-$n
     $PY "$R/set_tolerance_locate.py" t_newton.run.json t_l75_$n.run.json --reltol 1e-$n --locate
