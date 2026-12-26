@@ -64,7 +64,7 @@ component's default.
 | #82 | ASTEM's mass-transfer coefficients from the wet diameter at the ASTEM call's entry (`dp_wet_call`, switch `mtc_per_call`), as WRF-Chem calls `aerosolmtc` once per call | `model_edits/apply_mtc_per_call.py` | `run_configs/add_mtc_hold.py`; `set_case_mode.py` sets `mtc_per_call` |
 | #83 | CBM-Z's ten peroxy-dependent rate coefficients from the peroxy radicals at the gas-chemistry call's entry (`CBMZColumn.<X>_call`, switch `peroxy_per_call`), as WRF-Chem calls `Update_RCONST` once per chemistry step | none (the PR's documents) | `run_configs/add_peroxy_hold.py`; `set_case_mode.py` sets `peroxy_per_call` |
 | #80 | one sulfate-poor threshold, X_T >= 2, in every MOSAIC component in tolerance mode | none (the PR's components, `xt_poor`) | `set_case_mode.py` |
-| this one | the number fitted to each section's dry volume (`Aerosol.n_fitted`); coagulation's dry mass, volume and density from the state in place of one step's recorded values | none (the PR's documents) | `run_configs/add_number_fit.py` |
+| #116 | the number fitted to each section's dry volume (`Aerosol.n_fitted`); coagulation's dry mass, volume and density from the state in place of one step's recorded values | none (the PR's documents) | `run_configs/add_number_fit.py` |
 
 **EarthSciIntegrator.** `plan_one` and `run_plan` from main, which has the grouped subcycles of D196, map nodes,
 `uses_increment` and leaf `bind_dt` the seed uses, and these merged PRs:
