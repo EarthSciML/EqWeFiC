@@ -18,7 +18,7 @@ It is built in stages:
 | Chemistry | CBM-Z and MOSAIC with 8 sections (`chem_opt = 170`), called every time step |
 | Emissions | Human-made: made up (`make_emissions.py`: a suburban mixture spread by urban land, ammonia on cropland, a daily cycle in local solar time). Biogenic: Gunther (`bio_emiss_opt = 1`) |
 | Other processes | Madronich photolysis every 30 min, Wesely dry deposition, vertical mixing, grid-scale rain scavenging (`wetscav_onoff = -1`; in EqWeFiC not yet for the aerosol), advection and horizontal diffusion of the species |
-| Initial and boundary values | WRF-Chem's built-in profiles |
+| Initial and boundary values | WRF-Chem's built-in profiles. WRF-Chem reads them at the inflow edges at the heights of the moment; EqWeFiC's coupled run uses the heights at the start, which changes the edge ozone by 9e-5 in the median and 2.8% at worst after 6 hours |
 
 The settings are variables of the Makefile: `DX_KM`, `RUN_MINUTES` (1440), `TIME_STEP` and `CHEM_MINUTES` (0: from the grid spacing, and every time step), `HISTORY_S` (3600), `EMISSIONS` (`synthetic`), `PRECISION` of WRF-Chem (`single`, as WRF-Chem is normally built, or `double`).
 
@@ -96,10 +96,14 @@ Disk: 41 GB, and 28 GB for the ERA5 files. Of the 41 GB, 32 GB are the geography
 | `lift_case.py` | The column case as one run over all columns of the grid |
 | `run_grid.py` | That run from `column_forcing.py`'s files, and its end states against WRF-Chem's |
 | `split_profile.py` | The time by document: calls, what a call serves, ms; several runners' side by side |
+| `render_equations.py` | The equations of a coupled document as they are written, one component at a time, with the schemes that define its derivatives |
 | `gas_solver.py`, `gas_solver.f90` | WRF-Chem's compiled gas solver by itself on the sample's levels: steps, time and results, without running WRF |
 | `wrf-double.patch` | What WRF-Chem needs to compile with `PRECISION=double` |
+| `wrf-no-aerosol-shortwave.patch` | Removes the aerosol's scattering from the Dudhia shortwave (`AEROSOL_SHORTWAVE=off`) |
 
 WRF-Chem is WRF v4.8.0 with EqWeFiC's recording hooks (the pin of `examples/chem-column`), conus36's `wrf-consistency.patch`, the timers, and the record of the columns.
+
+`AEROSOL_SHORTWAVE=off` builds and runs WRF-Chem without the aerosol's effect on the shortwave, with `wrf-no-aerosol-shortwave.patch`, in directories of its own beside the unpatched ones. The patch sets the dry PM2.5 and the aerosol water that the Dudhia scheme scatters by to zero. This case leaves out the aerosol's effect on radiation (`aer_ra_feedback = 0`), but the scheme applies it whenever WRF-Chem passes those two fields, and no namelist setting turns that off. It was the only way the chemistry changed the weather here: in double precision at 144 km, the patched run's winds, temperature, moisture, cloud and rain equal those of WRF without chemistry bit for bit at every step compared over 6 hours. The unpatched run differs from it after 6 hours by 1.1% in the west-east wind and 0.4% in water vapour (root mean square, relative to the field). Runs in which the chemistry does not act on the weather are compared with the patched one. Leave `wrf-columns.patch` out of a double-precision build (`WRF_PATCHES`): a build with it stopped in the first step.
 
 ## Cost
 

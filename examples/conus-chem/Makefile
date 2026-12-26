@@ -12,7 +12,8 @@ JOBS ?= 2
 # The settings of the case. TIME_STEP and CHEM_MINUTES of 0 mean: the time step from the spacing (namelists.py), and
 # chemistry at every time step. HISTORY_S is the interval of the history files. EMISSIONS names the human-made
 # emissions; synthetic (make_emissions.py) is the only one so far. PRECISION of WRF-Chem: single, as WRF-Chem is
-# normally built, or double.
+# normally built, or double. AEROSOL_SHORTWAVE: on is WRF-Chem as it is, whose Dudhia shortwave scatters by PM2.5 even
+# with aer_ra_feedback = 0; off removes that (wrf-no-aerosol-shortwave.patch), in a build and runs of its own.
 DX_KM ?= 144
 RUN_MINUTES ?= 1440
 TIME_STEP ?= 0
@@ -20,23 +21,28 @@ CHEM_MINUTES ?= 0
 HISTORY_S ?= 3600
 EMISSIONS ?= synthetic
 PRECISION ?= single
+AEROSOL_SHORTWAVE ?= on
 ifeq ($(filter $(EMISSIONS),synthetic),)
 $(error EMISSIONS must be synthetic, not $(EMISSIONS))
 endif
 ifeq ($(filter $(PRECISION),single double),)
 $(error PRECISION must be single or double, not $(PRECISION))
 endif
+ifeq ($(filter $(AEROSOL_SHORTWAVE),on off),)
+$(error AEROSOL_SHORTWAVE must be on or off, not $(AEROSOL_SHORTWAVE))
+endif
 
 GRID := $(DX_KM)km$(if $(filter-out 0,$(TIME_STEP)),-$(TIME_STEP)s)
 P := $(filter double,$(PRECISION))
-TAG := $(GRID)$(if $(P),-double)
+KIND := $(if $(P),-double)$(if $(filter off,$(AEROSOL_SHORTWAVE)),-no-aerosol-shortwave)
+TAG := $(GRID)$(KIND)
 # WPS, the input data, and the Python environment are examples/conus36's, built there (its WRF is what WPS links to).
 CONUS36_BUILD ?= $(BUILD)/conus36
 WPS := $(CONUS36_BUILD)/src/WPS
 PY := $(CONUS36_BUILD)/venv/bin/python
 WPSRUN := $(BUILD)/wps-$(DX_KM)km
-WRF := $(SRC)/WRF$(if $(P),-double)
-WRF_DONE := $(BUILD)/wrf-build$(if $(P),-double).done
+WRF := $(SRC)/WRF$(KIND)
+WRF_DONE := $(BUILD)/wrf-build$(KIND).done
 INPUT_MET := $(BUILD)/real-met-$(TAG)
 INPUT := $(BUILD)/real-$(TAG)
 MET := $(BUILD)/wrf-met-$(TAG)-$(RUN_MINUTES)min
@@ -51,7 +57,7 @@ export OMP_NUM_THREADS := 1
 # two consistency changes of the dynamics, a timer around each process, and a record of every column's forcing and state.
 WRF_URL := https://github.com/ctessum-claude/WRF.git
 WRF_REV := aceda1d770e2b437b6f5bad9290a2fec96ccc8dd
-WRF_PATCHES ?= ../conus36/wrf-consistency.patch wrf-timers.patch wrf-columns.patch $(if $(filter double,$(PRECISION)),wrf-double.patch)
+WRF_PATCHES ?= ../conus36/wrf-consistency.patch wrf-timers.patch wrf-columns.patch $(if $(P),wrf-double.patch) $(if $(filter off,$(AEROSOL_SHORTWAVE)),wrf-no-aerosol-shortwave.patch)
 FETCH := $(ROOT)/examples/thunderstorm/fetch.sh
 
 .PHONY: reference met-reference sample columns inputs build conus36 clean show
