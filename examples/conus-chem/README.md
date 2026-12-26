@@ -5,7 +5,7 @@ Run WRF-Chem's `chem_opt = 170` chemistry (CBM-Z gas chemistry through KPP and t
 It is built in stages:
 
 1. **The reference**: serial WRF-Chem on the grid, with its time per process.
-2. **EqWeFiC's chemistry over WRF-Chem's columns**: a sample of the grid's columns, one at a time, driven by WRF-Chem's meteorology, photolysis rates and emissions. All columns in one run come next.
+2. **EqWeFiC's chemistry over WRF-Chem's columns**: a sample of the grid's columns, one at a time, driven by WRF-Chem's meteorology, photolysis rates and emissions. All columns in one run (`lift_case.py`, `run_grid.py`) work too; planning that run needs an EarthSciAST later than 0.23.0 (its `main` has what is needed, a way to lift a reaction system), and an EarthSciIntegrator built on it.
 3. **The coupled run**, with the species carried by EqWeFiC's own dynamics. Not here yet.
 
 ## The case
@@ -36,7 +36,7 @@ The settings are variables of the Makefile: `DX_KM`, `RUN_MINUTES` (1440), `TIME
 - **Biogenic emission by the wrong land use (B52).** The Gunther scheme reads tables for USGS land-use numbers with this grid's MODIS numbers. Evergreen forest and grassland emit nothing, cropland emits as conifer forest (isoprene 7.0e-3 ppm m/min in step 1, against 1.1e-4 from deciduous forest), and deciduous forest emits soil NO as farmland does (8.8e-3, against 9.1e-5 from cropland).
 - **Isoprene and monoterpenes never reach the gas chemistry (B25).** WRF-Chem adds the biogenic emissions to the wrong species of this mechanism, so mainly the NO arrives.
 
-**What EqWeFiC's column still lacks**: rain scavenging of the aerosol. WRF-Chem's `wetdep_ls` acts on sulfuric acid vapour and on every aerosol species; the column of this branch applies its component to the vapour only. In the one column of the sample with rain that matters, WRF-Chem removes up to 0.9 % of a species in a 600 s step. A separate change adds it (#115), and the figures below are from before it. The vapour's removal comes before the aerosol in EqWeFiC and after it in WRF-Chem, with or without that change.
+**What EqWeFiC's column still lacks**: rain scavenging of the aerosol. WRF-Chem's `wetdep_ls` acts on sulfuric acid vapour and on every aerosol species; the column of this branch applies its component to the vapour only. In the one column of the sample with rain that matters, WRF-Chem removes up to 0.9 % of a species in a 600 s step. A separate change adds it (#115), and the figures below are from before it. The vapour's removal comes before the aerosol in EqWeFiC and after it in WRF-Chem, with or without that change: in the first step of the run's column with the largest vapour difference, a raining one, that is 2.8 % of the vapour, and 0.06 % with WRF-Chem's order.
 
 `namelist.chem` sets `mozart_ph_diag = 1` although this mechanism is not MOZART: without it MOSAIC writes outside arrays that WRF did not allocate, and this case stops after its first step (B51). With cloud chemistry off the switch only allocates the arrays and stores an aerosol pH.
 
@@ -93,6 +93,8 @@ Disk: 41 GB, and 28 GB for the ERA5 files. Of the 41 GB, 32 GB are the geography
 | `run_sample.py` | Runs the sample and measures each column |
 | `sample_table.py` | The cost by kind of column, and by process beside WRF-Chem's |
 | `compare_columns.py` | The end states against WRF-Chem's |
+| `lift_case.py` | The column case as one run over all columns of the grid |
+| `run_grid.py` | That run from `column_forcing.py`'s files, and its end states against WRF-Chem's |
 | `split_profile.py` | The time by document: calls, what a call serves, ms; several runners' side by side |
 | `gas_solver.py`, `gas_solver.f90` | WRF-Chem's compiled gas solver by itself on the sample's levels: steps, time and results, without running WRF |
 | `wrf-double.patch` | What WRF-Chem needs to compile with `PRECISION=double` |
