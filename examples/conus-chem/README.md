@@ -218,6 +218,36 @@ The rest of WRF-Chem's is the transfer coefficients and wet diameters (1.7 ms), 
 
 Difference of the end state from WRF-Chem's after one 600 s step, root mean square over the column's layers and relative to the value's own, in the worst of the 47 columns: O3 1e-6, NO2 1.4e-3, HNO3 8e-5, NH3 7e-3, sulfate over all sections 6e-4 (the raining column), nitrate 1.5e-2.
 
-**Open**: the particle number differs by up to 7e-4 in the same measure. Where it was looked at, that was in the smallest section in the boundary layer, 0.3 to 4 % fewer particles there than in WRF-Chem. Nucleation, coagulation, movement between sections and the hysteresis of water are on in both models. The cause is not traced.
+**The particle number** differs by up to 7e-4 in the same measure, and in 6 of the 47 columns it is negative in a section. Coagulation read one recorded column's dry mass, volume and density, and the number was not fitted to its section. #116 corrects both; no column is negative with it, and the median difference of the number falls from 3e-4 to 4e-6. The figures above are from before it.
 
 The tolerance mode (converged solves instead of WRF-Chem's rules) does not run on these columns yet: its first equilibrium solve fails.
+
+### All columns in one run
+
+The 651 columns together, on a Xeon Gold 6248 with one thread, 8 columns taken at a time (`run_grid.py`), with the corrections of #115 and #116. Each of the four steps starts from WRF-Chem's state, so they show how the cost and the differences vary over the day, not how differences build up in a long run. The node was busy with other work, so the times are rough.
+
+| Step | Hours into the run | ms per column and step | GB while it runs | GB at most |
+| ---: | ---: | ---: | ---: | ---: |
+| 3 | 0.5 | 2,001 | 1.65 | 4.13 |
+| 6 | 1 | 1,944 | 1.66 | 4.34 |
+| 33 | 5.5 | 1,644 | 1.69 | 4.17 |
+| 87 | 14.5 | 1,748 | 1.69 | 3.96 |
+
+One step of the whole grid takes 18 to 22 minutes. The most memory is reached when `run_plan` writes the end states of all columns as one JSON file.
+
+Difference from WRF-Chem's end state, in the measure above, over all columns and the four steps:
+
+| | median | 99th percentile | largest |
+| --- | ---: | ---: | ---: |
+| O3 | 6e-7 | 4e-6 | 1e-5 |
+| NO2 | 9e-5 | 9e-4 | 1.2e-3 |
+| HNO3 | 2e-6 | 1.4e-4 | 2.5e-4 |
+| NH3 | 4e-5 | 2.1e-2 | 0.27 |
+| H2SO4 vapour | 7e-5 | 7e-3 | 2.7e-2 (the order of its scavenging) |
+| Sulfate, by section | 9e-6 | 1.8e-3 | 3.2e-3 |
+| Nitrate, by section | 5e-5 | 1.9e-2 | 3.4e-2 |
+| Ammonium, by section | 4e-6 | 1.4e-3 | 1.5e-2 |
+| Organic carbon, by section | 1e-7 | 4e-4 | 6e-4 |
+| Particle number, by section | 8e-5 | 2.5e-3 | 3.4e-3 |
+
+No column has a negative particle number. The largest NH3 difference, in one column of step 3, has not been looked into. For step 3, in a run without the corrections of #116, 12 columns were also run one at a time: all 205,440 values of their end states are the same as in the run of the whole grid.
