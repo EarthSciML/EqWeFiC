@@ -64,6 +64,7 @@ if [ $MODE = wrf-chem ]; then
   $PY "$R/add_mesa_lag_water.py" "$CASE" mx_w_r11.run.json mx_w_r13.run.json  # stored water at MESA's last evaluation
   $PY "$R/add_peroxy_hold.py" mx_w_r13.run.json mx_w_r14.run.json       # CBM-Z's RCONST once per chemistry step
   $PY "$R/set_gaschem_kpp.py" mx_w_r14.run.json mx_w_r15.run.json       # WRF-Chem's KPP settings per level (D222)
+  $PY "$R/add_number_fit.py" mx_w_r14.run.json mx_w_r15.run.json       # numbers fitted to their sections
   $PY "$R/set_astem_dtmax.py" --check mx_w_r15.run.json               # the sub-step limit is module_mosaic_therm.F's
   echo "WRF-Chem-rule run config: $C/mx_w_r15.run.json (run with MSRUN_CARRY_WATER=1 MSRUN_CARRY_HYSW=1;"
   echo "  mx_w_r14.run.json with an EarthSciIntegrator build without controller \"KPP\", #223)"
@@ -73,6 +74,7 @@ else
   $PY "$R/set_tolerance_mode.py" --drop NonVol.nh3_ok r6_tol.run.json
   $PY "$R/tolerance_schedule.py" r6_tol.run.json t_newton.run.json --mesa newton
   $PY "$R/set_gaschem_groups.py" t_newton.run.json t_newton.run.json     # the gas chemistry per level
+  $PY "$R/add_number_fit.py" t_newton.run.json                         # numbers fitted to their sections
   for n in 4 5 6; do
     $PY "$R/set_tolerance_locate.py" t_newton.run.json t_h75_$n.run.json --reltol 1e-$n
     $PY "$R/set_tolerance_locate.py" t_newton.run.json t_l75_$n.run.json --reltol 1e-$n --locate
