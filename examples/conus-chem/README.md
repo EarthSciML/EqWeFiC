@@ -36,7 +36,7 @@ The settings are variables of the Makefile: `DX_KM`, `RUN_MINUTES` (1440), `TIME
 - **Biogenic emission by the wrong land use (B52).** The Gunther scheme reads tables for USGS land-use numbers with this grid's MODIS numbers. Evergreen forest and grassland emit nothing, cropland emits as conifer forest (isoprene 7.0e-3 ppm m/min in step 1, against 1.1e-4 from deciduous forest), and deciduous forest emits soil NO as farmland does (8.8e-3, against 9.1e-5 from cropland).
 - **Isoprene and monoterpenes never reach the gas chemistry (B25).** WRF-Chem adds the biogenic emissions to the wrong species of this mechanism, so mainly the NO arrives.
 
-**What EqWeFiC's column still lacks**: rain scavenging of the aerosol. WRF-Chem's `wetdep_ls` acts on sulfuric acid vapour and on every aerosol species; the column applies its component to the vapour only. In the one column of the sample with rain that matters, WRF-Chem removes up to 0.9 % of a species in a 600 s step.
+**What EqWeFiC's column still lacks**: rain scavenging of the aerosol. WRF-Chem's `wetdep_ls` acts on sulfuric acid vapour and on every aerosol species; the column of this branch applies its component to the vapour only. In the one column of the sample with rain that matters, WRF-Chem removes up to 0.9 % of a species in a 600 s step. A separate change adds it (#115), and the figures below are from before it. The vapour's removal comes before the aerosol in EqWeFiC and after it in WRF-Chem, with or without that change.
 
 `namelist.chem` sets `mozart_ph_diag = 1` although this mechanism is not MOZART: without it MOSAIC writes outside arrays that WRF did not allocate, and this case stops after its first step (B51). With cloud chemistry off the switch only allocates the arrays and stores an aerosol pH.
 
@@ -44,13 +44,14 @@ The sample's columns come from a second WRF-Chem run cut into tiles of 3 × 3 co
 
 ## Build and run
 
-The packages are those of conus36, and WRF-Chem's KPP also needs the Flex library `libfl.a` (`libfl-dev` on Ubuntu 24.04). The first build downloads conus36's input data (31 GB).
+The packages are those of conus36, and WRF-Chem's KPP also needs the Flex library `libfl.a` (`libfl-dev` on Ubuntu 24.04). The first build downloads conus36's input data (31 GB, from servers that need no account; [conus36's README](../conus36) names them), and its geography unpacks to 29 GB.
 
 ```sh
 cd EqWeFiC/examples/conus-chem
 make reference                 # WPS, real.exe and wrf.exe with chemistry
 make met-reference             # the same grid without chemistry
 make sample HISTORY_S=600      # WRF-Chem again, recording the forcing and state of a sample of columns
+make columns HISTORY_S=600     # WRF-Chem again, recording those of every column at every step
 ```
 
 EqWeFiC's columns, from the case that `validation/wrfchem-column/build_case.sh` writes for the 59-layer column, with `plan_one` and `run_plan` of EarthSciIntegrator (the figures below are from `cbb400a6`; [`examples/chem-column`](../chem-column) says how to build `run_plan`, and `plan_one` is an example of its crate `earthsci-integrator-planner`) and `ESD_ROOT` set as there (`$RUN` and `$SAMPLE` are the `reference` run's directory in the build directory and its `-sample` twin, `$WRF` the WRF-Chem source):
@@ -65,7 +66,17 @@ python3 compare_columns.py requests.jsonl out
 python3 gas_solver.py $SAMPLE/sample.json $SAMPLE $WRF gas --profiles out
 ```
 
-`BUILD=<dir>` puts the build directory somewhere other than `.build`; `CONUS36_BUILD=<dir>` uses an existing conus36 build directory for WPS and the input data.
+`BUILD=<dir>` puts the build directory somewhere other than `.build`. If you have run conus36, `CONUS36_BUILD=<its build directory>` uses its WPS and input data and downloads nothing. Copying or linking only its `data` directory into a new build is not enough: make compares the files' dates with the checkout's checksum lists and may download the data again.
+
+**What the build needs**, measured from an empty directory in one go, with the ERA5 files already there (about 30 minutes more to download them), `JOBS=8`, on a Xeon Gold 6248:
+
+| Step | Time | Memory |
+| --- | ---: | ---: |
+| WPS, conus36's `real.exe` and the geography (`make conus36`) | 13 min | 2.3 GB |
+| WRF-Chem, two passes (`make build`) | 1 h 36 min | 6.0 GB |
+| `make reference HISTORY_S=600`, one thread, with its inputs | 44 min | 0.5 GB |
+
+Disk: 41 GB, and 28 GB for the ERA5 files. Of the 41 GB, 32 GB are the geography and its archive, and 6 GB the reference's history. A second build in another directory gave the same reference, bit for bit. WRF-Chem compiles for so long because one generated file, `kpp_mechanism_driver`, takes about half an hour by itself.
 
 | File | |
 | --- | --- |
@@ -75,6 +86,8 @@ python3 gas_solver.py $SAMPLE/sample.json $SAMPLE $WRF gas --profiles out
 | `process_times.py` | The table of time per process from those lines |
 | `sample_columns.py` | Chooses the sample: columns by land or sea, day or night, cloud, and clean or polluted air |
 | `column_case.py` | EqWeFiC's column case with this grid's layers and time step |
+| `wrf-columns.patch` | Writes every column's forcing, start state and end state at every step (`ESM_COLUMNS=<dir>`) |
+| `column_forcing.py` | Those records as NetCDF files under the case's variable names |
 | `column_requests.py` | The columns' forcing and start state as `run_plan --serve` requests |
 | `run_sample.py` | Runs the sample and measures each column |
 | `sample_table.py` | The cost by kind of column, and by process beside WRF-Chem's |
@@ -82,7 +95,7 @@ python3 gas_solver.py $SAMPLE/sample.json $SAMPLE $WRF gas --profiles out
 | `gas_solver.py`, `gas_solver.f90` | WRF-Chem's compiled gas solver by itself on the sample's levels: steps, time and results, without running WRF |
 | `wrf-double.patch` | What WRF-Chem needs to compile with `PRECISION=double` |
 
-WRF-Chem is WRF v4.8.0 with EqWeFiC's recording hooks (the pin of `examples/chem-column`), conus36's `wrf-consistency.patch`, and the timers.
+WRF-Chem is WRF v4.8.0 with EqWeFiC's recording hooks (the pin of `examples/chem-column`), conus36's `wrf-consistency.patch`, the timers, and the record of the columns.
 
 ## Cost
 
@@ -103,6 +116,8 @@ Single precision, one thread of an Intel Xeon Gold 6248 (2.50 GHz), 144 km grid 
 | Advection of the species | 0.41 | 10.2 | 1.5 % |
 | Horizontal diffusion of the species | 0.08 | 2.1 | 0.3 % |
 | Dynamics, physics and transport of water | 0.33 | 8.2 | 1.2 % |
+
+**Double precision costs WRF-Chem 2 % more**: 27.6 against 27.1 ms per column and step, over the first six hours, in one job on one core. The chemistry takes 26.4 against 26.3 ms, and the species' transport 0.84 against 0.50 ms. So the comparison with EqWeFiC below, which is in double precision, does not depend on WRF-Chem's precision. `PRECISION=double` builds WRF-Chem this way.
 
 The same grid without chemistry takes 0.22 ms per column and step on the same processor model. The 24 hours take 42 minutes with chemistry, and use 0.5 GB of memory. The cost hardly changes over the day: the gas-particle transfer's 4-hour means lie between 20.6 and 21.9 ms.
 

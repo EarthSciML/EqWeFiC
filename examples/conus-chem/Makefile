@@ -42,21 +42,23 @@ INPUT := $(BUILD)/real-$(TAG)
 MET := $(BUILD)/wrf-met-$(TAG)-$(RUN_MINUTES)min
 REF := $(BUILD)/wrf-$(TAG)-$(if $(filter-out 0,$(CHEM_MINUTES)),chem$(CHEM_MINUTES)min-)$(EMISSIONS)-$(RUN_MINUTES)min
 SAMPLE := $(REF)-sample
+COLUMNS := $(REF)-columns
 NAMELISTS := $(PY) namelists.py --dx-km $(DX_KM) --time-step $(TIME_STEP)
 
 export OMP_NUM_THREADS := 1
 
-# EqWeFiC's instrumented WRF-Chem (WRF v4.8.0), the commit examples/chem-column uses, and two patches: conus36's
-# two consistency changes of the dynamics and a timer around each process.
+# EqWeFiC's instrumented WRF-Chem (WRF v4.8.0), the commit examples/chem-column uses, and three patches: conus36's
+# two consistency changes of the dynamics, a timer around each process, and a record of every column's forcing and state.
 WRF_URL := https://github.com/ctessum-claude/WRF.git
 WRF_REV := aceda1d770e2b437b6f5bad9290a2fec96ccc8dd
-WRF_PATCHES ?= ../conus36/wrf-consistency.patch wrf-timers.patch $(if $(filter double,$(PRECISION)),wrf-double.patch)
+WRF_PATCHES ?= ../conus36/wrf-consistency.patch wrf-timers.patch wrf-columns.patch $(if $(filter double,$(PRECISION)),wrf-double.patch)
 FETCH := $(ROOT)/examples/thunderstorm/fetch.sh
 
-.PHONY: reference met-reference sample inputs build conus36 clean show
+.PHONY: reference met-reference sample columns inputs build conus36 clean show
 reference: $(REF)/wrf.done
 met-reference: $(MET)/wrf.done
 sample: $(SAMPLE)/wrf.done
+columns: $(COLUMNS)/wrf.done
 inputs: $(INPUT)/real.done
 build: $(WRF_DONE)
 conus36: $(CONUS36_BUILD)/inputs.done
@@ -179,6 +181,16 @@ $(SAMPLE)/wrf.done: $(REF)/wrf.done sample_columns.py
 	$(PY) sample_columns.py $(REF) $(@D)/tiles/wrf.log $(@D)/sample.json --steps $(SAMPLE_STEPS) > $(@D)/sample.txt
 	cd $(@D) && ESM_DUMP=$(DUMPS) ESM_DUMP_DIR=dumps ESM_DUMP_CALLS=$$(sed -n 's/.*ESM_DUMP_CALLS=//p' sample.txt) \
 	    $(WRF)/main/wrf.exe > wrf.log 2>&1 || true
+	grep -F "SUCCESS COMPLETE WRF" $(@D)/wrf.log
+	touch $@
+
+# The reference once more, writing the forcing, start state and end state of every column at every step to columns/
+# (column_forcing.py reads them). HISTORY_S must be the time step, since the meteorology comes from the history file.
+$(COLUMNS)/wrf.done: $(INPUT)/real.done
+	$(call RUNDIR,$(CHEM) $(RUN))
+	ln -s $(INPUT)/wrfinput_d01 $(INPUT)/wrfbdy_d01 $(INPUT)/wrfchemi_* $(@D)/
+	mkdir $(@D)/columns
+	cd $(@D) && ESM_COLUMNS=columns $(WRF)/main/wrf.exe > wrf.log 2>&1 || true
 	grep -F "SUCCESS COMPLETE WRF" $(@D)/wrf.log
 	touch $@
 
