@@ -176,7 +176,39 @@ So the difference is the cost of each piece. An attempted step of the gas chemis
 | Assembling the matrix | about 9 |
 | Step control and the rest | about 31 |
 
-The linear algebra's figures are estimates from sampling the processor time by function. In the aerosol, the equilibrium's residual document alone takes about 860 ms.
+The linear algebra's figures are estimates from sampling the processor time by function.
+
+EqWeFiC's 1399 ms of gas-particle transfer and movement between sections are below. There is no Jacobian and no linear solve in them: this mode relaxes the equilibrium as WRF-Chem does and steps the transfer explicitly. A call serves the sections still iterating, or one level's eight sections; "all" is the whole column.
+
+| | ms | Calls per column and step | Served by a call |
+| --- | ---: | ---: | --- |
+| Equilibrium: residual document | 861 | 4548 | 3.6 sections |
+| Equilibrium: the relaxation's steps, outside documents | 58 | | |
+| Tiny amounts absorbed before each sub-step | 93 | 240 | 1 level |
+| Activities and surface equilibria, computed once for the sub-step | 79 | 240 | 1 level |
+| Water after the equilibrium, and as stored | 61 | 240 + 240 | 1 level |
+| Transfer: right-hand side and its held inputs | 59 | 240 + 240 | 1 level |
+| Salts formed again after the transfer | 38 | 240 | 1 level |
+| Salts and sulfate ratio for the phase update, computed once | 28 | 240 | 1 level |
+| Length of the sub-step | 30 | 240 | 1 level |
+| Phase decisions, and restart of the equilibrium | 23 | 3 × 240 | 1 level |
+| Quantities for forming the salts, computed once | 18 | 240 | 1 level |
+| Water uptake with the Kelvin effect | 16 | 20 + 2 | all |
+| Movement between sections | 5 | 1 + 1 | all |
+| Nonvolatile gases, transfer coefficients and other single calls | 11 | 7 | all |
+| Step control, copies and the rest | 18 | | |
+
+The residual is evaluated 1.10 times per section iteration: once in every pass, and once more for the sections still iterating after a pass that dissolves a small salt. The two solves at the entry take 98 ms each, with 30 sections in a mean call; the solves in the sub-steps take 723 ms, with 2.6.
+
+WRF-Chem's 21.1 ms, split by sampling its call stacks over the first two hours of the run:
+
+| | WRF-Chem, ms | EqWeFiC, ms | ratio |
+| --- | ---: | ---: | ---: |
+| Equilibrium | 16.0 | 919 | 57 |
+| Everything else | 5.1 | 480 | 94 |
+| of it: movement between sections | 0.1 | 5 | |
+
+The rest of WRF-Chem's is the transfer coefficients and wet diameters (1.7 ms), the sub-steps' updates (1.0), checks and dry properties (0.7), surface equilibria and fluxes (0.6), the phase state with the Kelvin effect (0.4) and the mapping of the species and what the samples do not assign (0.6).
 
 ### Agreement
 
