@@ -63,6 +63,7 @@ python3 column_requests.py $SAMPLE/sample.json $SAMPLE rule-600 $WRF requests.js
 python3 run_sample.py rule-600 plan-600 requests.jsonl out --profile -- run_plan
 python3 sample_table.py $SAMPLE/sample.json out --wrf $RUN
 python3 compare_columns.py requests.jsonl out
+python3 split_profile.py out
 python3 gas_solver.py $SAMPLE/sample.json $SAMPLE $WRF gas --profiles out
 ```
 
@@ -92,6 +93,7 @@ Disk: 41 GB, and 28 GB for the ERA5 files. Of the 41 GB, 32 GB are the geography
 | `run_sample.py` | Runs the sample and measures each column |
 | `sample_table.py` | The cost by kind of column, and by process beside WRF-Chem's |
 | `compare_columns.py` | The end states against WRF-Chem's |
+| `split_profile.py` | The time by document: calls, what a call serves, ms; several runners' side by side |
 | `gas_solver.py`, `gas_solver.f90` | WRF-Chem's compiled gas solver by itself on the sample's levels: steps, time and results, without running WRF |
 | `wrf-double.patch` | What WRF-Chem needs to compile with `PRECISION=double` |
 
