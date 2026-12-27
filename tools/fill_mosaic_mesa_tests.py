@@ -183,6 +183,29 @@ def sp(v):
     return [float(v[i]) for i in SP]
 
 
+# (cation, anion) of each paired electrolyte, 1-based positions in the `ion` order (H NH4 Na Ca HSO4 SO4 NO3 Cl MSA)
+PAIR = {1: (2, 6), 3: (2, 5), 4: (2, 9), 5: (2, 7), 6: (2, 8), 7: (3, 6), 9: (3, 5), 10: (3, 9), 11: (3, 7),
+        12: (3, 8), 13: (4, 7), 14: (4, 8), 15: (4, 9), 16: (1, 5), 17: (1, 9), 18: (1, 7), 19: (1, 8)}
+
+
+def poor_electrolytes(a):
+    """mesa_salt_equilibrium.esm's input `elec_poor`: the electrolytes the liquid species a (`sp` order) form by
+    equivalent-fraction pairing, as ions_to_electrolytes.esm forms them.  H+ is the anion excess, not below zero."""
+    p = json.load(open(os.path.join(COMP, 'mosaic_thermo_parameters.esm')))['models']
+    v = next(iter(p.values()))['variables']
+    mw_el, mw, z = (v[k]['default'] for k in ('mw_el', 'mw_ion', 'z_ion'))
+    so4, no3, cl, nh4, msa, na, ca = a
+    h = max((2.0 * so4 + no3 + cl + msa) - (2.0 * ca + nh4 + na), 0.0)
+    n = [h, nh4, na, ca, 0.0, so4, no3, cl, msa]
+    cat, an = sum(n[i] * z[i] for i in range(4)), sum(n[i] * z[i] for i in range(4, 9))
+    out = [0.0] * NE
+    if cat != 0 and an != 0:
+        for e, (c, b) in PAIR.items():
+            c, b = c - 1, b - 1
+            out[e - 1] = (n[c] * z[c] / cat * (n[b] * mw[b]) + n[b] * z[b] / an * (n[c] * mw[c])) / mw_el[e - 1]
+    return out
+
+
 def rate_expected(c, r):
     """sat, phi, flux the equilibrium's rate gives at the pass's starting state.  Equal to the FLUX record
     except for a salt mesa_dissolve_small_salt snapped on that pass, whose taped flux_sl/phi_salt are 0 by
@@ -218,7 +241,8 @@ def step_test(tid, why, src, c, it, r):
     po = {'t_k': float(e['t_k']), 'aer_t': [float(x) for x in c['aert']['aer_t']],
           'elec_t': [float(x) for x in e['elec_t']], 'elec_s': [float(x) for x in t['elec_s']],
           'a_l': sp(th['ions_l']), 'caso4': float(th['elec_s'][20] - t['elec_s'][20]),
-          'elec_l': [float(x) for x in th['elec_l']], 'water': float(th['water']),
+          'elec_l': [float(x) for x in th['elec_l']], 'elec_poor': poor_electrolytes(sp(th['ions_l'])),
+          'water': float(th['water']),
           'activity': [float(x) for x in th['activity']]}
     A = []
     for s in range(NS):
@@ -252,7 +276,7 @@ def step_test(tid, why, src, c, it, r):
             "Fortran forms them after the snap).") if snap else ""
     desc = (f"{why} Source: {src}, pass {it}: the state mesa_ptc started this pass from.{note} Inputs: the pass's "
             "starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM "
-            "record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against "
+            "record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against "
             "the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and "
             "the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via "
             "kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an "
@@ -355,7 +379,8 @@ def converged_step_test(tid, src, c, it, r):
     po = {'t_k': float(e['t_k']), 'aer_t': [float(x) for x in c['aert']['aer_t']],
           'elec_t': [float(x) for x in e['elec_t']], 'elec_s': [float(x) for x in t['elec_s']],
           'a_l': sp(th['ions_l']), 'caso4': float(th['elec_s'][20] - t['elec_s'][20]),
-          'elec_l': [float(x) for x in th['elec_l']], 'water': float(th['water']),
+          'elec_l': [float(x) for x in th['elec_l']], 'elec_poor': poor_electrolytes(sp(th['ions_l'])),
+          'water': float(th['water']),
           'activity': [float(x) for x in th['activity']]}
     A = []
     converged_asserts(A, c, r, '')
