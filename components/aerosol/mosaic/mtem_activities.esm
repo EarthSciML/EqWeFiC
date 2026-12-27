@@ -2,7 +2,7 @@
   "esm": "1.2.0",
   "metadata": {
     "name": "MosaicMtemActivities",
-    "description": "MOSAIC's activity coefficients, ion molalities and electrolyte activities for ONE size bin: SUBROUTINE compute_activities of chem/module_mosaic_therm.F (WRF v4.8.0, :8925-9531), with calculate_xt (:9822). It is what every MOSAIC equilibrium and flux routine (MESA, ASTEM) calls to know how far the liquid phase is from equilibrium with the gas, so it sits at the bottom of the semi-volatile partitioning.\n\nINPUTS a consumer supplies: the bin's liquid water W (aerosol_water_zsr.esm, the first thing compute_activities computes), the liquid-phase ion amounts and electrolyte amounts (nmol per m3 of air), the binary MTEM log-activity matrix at the cell's relative humidity (mtem_binary_log_gamma.esm), and the two equilibrium constants Keq_ll(1) (HSO4- = H+ + SO4--) and Keq_ll(3) (water's ion product), which update_thermodynamic_constants sets per cell from temperature.\n\nTHE REGIME. MOSAIC splits on the ratio of the cations NH4+ + Na+ + 2Ca++ to the sulfate (calculate_xt, X_T = (NH4 + Na + 2Ca)/(SO4 + MSA/2), or -1 with no sulfate or MSA). X_T > 2, or X_T < 0, is SULFATE-POOR: every electrolyte is fully dissociated and bisulfate is absent; otherwise SULFATE-RICH: bisulfate forms and the free H+ comes from a quadratic.\n\nTHE MIXING RULE (MTEM). log10 gamma_A = sum_E x_E log10 gamma_{A(E)}, a weighted mean of A's binary values over the branch's electrolytes E, weighted by their ionic mole fractions x_E = nu_E E_E / sum_F nu_F E_F (nu = ions per formula unit). The sulfate-poor branch mixes over ten electrolytes, the sulfate-rich over nine (nu_poor, nu_rich); which coefficients each branch forms this way, and which it sets to 1, is in mix_rich and nu_poor. With no electrolyte at all the Fortran sets every coefficient to 1.\n\nH+, SULFATE-POOR. With a_c = (2 SO4 + NO3 + Cl + MSA) - (2 Ca + NH4 + Na) the anion excess (molalities), charge balance with water's ion product K_w gives H+ (H+ - a_c) = K_w, i.e. H+ = (a_c + sqrt(a_c^2 + 4 K_w))/2. THE FORTRAN WRITES `mc(jc_h,ibin) = 0.5*a_c + sqrt(a_c**2 + 4.*Keq_ll(3))` -- the square root is NOT halved -- and this component reproduces it as written (FORTRAN_BUGS B27): it doubles H+ at neutrality, gives 1.5 a_c instead of a_c with an anion excess, and |a_c|/2 instead of K_w/|a_c| with a cation excess. H+ enters only the HNO3, HCl (and MSA) activities, which drive their gas-particle exchange.\n\nH+, SULFATE-RICH. With K = Keq_ll(1) gamma_{H.HSO4}^2 / gamma_{H2SO4}^3 and the charge balance c = NH4 + Na + 2Ca - NO3 - Cl - SO4_total - MSA (Ca++ is set to zero here: 'aqueous ca never exists in sulfate rich cases'), H+ solves H^2 + (K + c) H + K(c - SO4_total) = 0, taken from its positive root; where |4ac/b^2| < 1e-6 the Fortran uses the series sqrt(1 - x) expansion instead, with its own sign fix, and H+ is floored at 1e-7. Then SO4-- = SO4_total K/(H + K) and HSO4- = SO4_total - SO4--. No iteration: the coefficients that set K are computed before H+, from the mixing rule alone.\n\nACTIVITIES. activity_E = gamma_E^nu_E times the product of E's ion molalities, each to its count in E's formula (stoich, e.g. NH4NO3: NH4 NO3 gamma^2; letovicite: NH4^3 HSO4 SO4 gamma^5). Each branch forms some of them and sets others to zero (act_poor, act_rich).\n\nWHAT THE FORTRAN LEAVES STALE, and so what the tests can pin. compute_activities only assigns some entries of gam and activity on each path; the rest keep whatever an earlier call left. Sulfate-poor: the eight salts' coefficients and activities are set only where that salt's mole fraction is positive, and with no electrolyte at all the activities of the mixed set are skipped entirely; H2SO4, MSA, HHSO4, CaSO4 and CaCO3 coefficients are never set; and gam_ratio = gamma_NH4NO3^2/gamma_HNO3^2 then reads a possibly stale gamma_NH4NO3. Sulfate-rich: the MSA coefficient is never set although activity(MSA) reads it. This component computes a value for every entry; the tests assert only the entries the Fortran sets on that call. A zero water makes the Fortran return before computing anything; the component is not defined there.\n\nPRECISION. Double-precision arithmetic, with the default-real literals at their binary32 roundings (mosaic_thermo_parameters.esm): the 1.e-9 of the molalities and the 1.e-6 of the series switch. The Fortran sums the mixing rule in its own listing order and raises gamma to integer powers by multiplication; this component sums in index order and uses ^, which differ by rounding only.\n\nTESTS AND COVERAGE. Eleven calls from the chem170 compute_activities capture (4 sulfate-poor, 7 sulfate-rich), against the in-model double-precision values at rel 1e-9; measured 5.8e-15 worst over all 11068 recorded calls, both branches. Mutation-checked: halving the square root (i.e. FIXING B27) fails 12 assertions, the H+, HNO3 and HCl activities of the four sulfate-poor cases; dropping gamma^nu fails 69; the printed decimal 1e-9 in place of its binary32 value fails 129. The column never reaches X_T between 1.144 and 4.149, dissolved calcium, the series root or the 1e-7 floor of the sulfate-rich quadratic, a bin with no electrolyte, a sulfate-free bin, or a sulfate-poor bin away from charge balance, so 23 hand-specified bins were added on 2026-11-12 (kernels/mosaic_therm_driver (WRF fork earthsciml-instrumented-chem170) runs WRF's own compiled thermodynamics (main/libwrflib.a, the model's flags) on hand-specified bins, cases in data/eqwefic/chem170_scm/therm64/make_cases.py). Mode 1 runs conform_electrolytes, do_full_deliquescence and compute_activities; mode 3 then adds an ion excess the electrolytes do not carry, as ASTEM's flux updates leave between conform calls, which is the only way to reach a_c /= 0 or the series root, since conform_electrolytes snaps a nearly neutral bin to X_T = 2 exactly. Now covered: X_T = 1.5, 1.9, 1.995-1.9995, 2 (H+ floor), 2.5, 3, 3.3 and 6; Ca(NO3)2 and CaCl2 in the liquid; X_T = -1; a kappa-only bin with every coefficient 1; an anion excess (a_c > 0, where B27 gives 1.5 a_c) and a cation excess (a_c < 0, where it gives |a_c|/2). Mutation-checked: moving the regime split to 1.5 fails 190 assertions, dropping the H+ floor fails 12, and FIXING B27 now fails 31. STILL not caught: (i) the series root -- three bins take it (|x| < 1e-6, X_T = 1.9999999 and 1.999999), but there the closed-form root's cancellation error is about 1e-10 relative, under the 1e-9 tolerance, so routing them through the closed form changes no assertion; (ii) Ca++ in the sulfate-rich branch, which conform_electrolytes cannot produce (it binds calcium to sulfate first), so keeping it changes nothing.\n\nCELL AXES (2026-11-12). Every quantity of the bin carries the cell axes [lev, bin] ahead of its own axes, and every quantity of the grid cell (log_gamz, keq_hso4, k_w) carries [lev] (metaparameters NLEV and NBIN, both 1 by default), so a coupling evaluates every size section of every grid cell at once by binding NLEV and NBIN at the mount. The equations are the single-bin ones: an elementwise relation is written on bare names, whose operands esm-spec 4.3.4 aligns by index-set name, and only the reductions and gathers name the cell subscripts k (level) and b (section). The axes are the component's own because pointwise lifting, which would let a single-bin component be mounted per bin, applies to 0-D systems only (esm-spec 10.5).",
+    "description": "MOSAIC's activity coefficients, ion molalities and electrolyte activities for ONE size bin: SUBROUTINE compute_activities of chem/module_mosaic_therm.F (WRF v4.8.0, :8925-9531), with calculate_xt (:9822). It is what every MOSAIC equilibrium and flux routine (MESA, ASTEM) calls to know how far the liquid phase is from equilibrium with the gas, so it sits at the bottom of the semi-volatile partitioning.\n\nINPUTS a consumer supplies: the bin's liquid water W (aerosol_water_zsr.esm, the first thing compute_activities computes), the liquid-phase ion amounts and electrolyte amounts (nmol per m3 of air), the binary MTEM log-activity matrix at the cell's relative humidity (mtem_binary_log_gamma.esm), and the two equilibrium constants Keq_ll(1) (HSO4- = H+ + SO4--) and Keq_ll(3) (water's ion product), which update_thermodynamic_constants sets per cell from temperature.\n\nTHE REGIME. MOSAIC splits on the ratio of the cations NH4+ + Na+ + 2Ca++ to the sulfate (calculate_xt, X_T = (NH4 + Na + 2Ca)/(SO4 + MSA/2), or -1 with no sulfate or MSA). X_T > 2, or X_T < 0, is SULFATE-POOR: every electrolyte is fully dissociated and bisulfate is absent; otherwise SULFATE-RICH: bisulfate forms and the free H+ comes from a quadratic.\n\nTHE MIXING RULE (MTEM). log10 gamma_A = sum_E x_E log10 gamma_{A(E)}, a weighted mean of A's binary values over the branch's electrolytes E, weighted by their ionic mole fractions x_E = nu_E E_E / sum_F nu_F E_F (nu = ions per formula unit). The rule is the same in both regimes; only the numbers nu differ. The sulfate-poor regime mixes over ten electrolytes, the sulfate-rich over nine (tp.nu_poor, tp.nu_rich), and `nu` holds the bin's own. Which coefficients a regime forms this way, and which it sets to 1, is in `mixed`. With no electrolyte at all the Fortran sets every coefficient to 1.\n\nH+, SULFATE-POOR. With a_c = (2 SO4 + NO3 + Cl + MSA) - (2 Ca + NH4 + Na) the anion excess (molalities), charge balance with water's ion product K_w gives H+ (H+ - a_c) = K_w, i.e. H+ = (a_c + sqrt(a_c^2 + 4 K_w))/2. THE FORTRAN WRITES `mc(jc_h,ibin) = 0.5*a_c + sqrt(a_c**2 + 4.*Keq_ll(3))` -- the square root is NOT halved -- and this component reproduces it as written (FORTRAN_BUGS B27): it doubles H+ at neutrality, gives 1.5 a_c instead of a_c with an anion excess, and |a_c|/2 instead of K_w/|a_c| with a cation excess. H+ enters only the HNO3, HCl (and MSA) activities, which drive their gas-particle exchange.\n\nH+, SULFATE-RICH. With K = Keq_ll(1) gamma_{H.HSO4}^2 / gamma_{H2SO4}^3 and the charge balance c = NH4 + Na + 2Ca - NO3 - Cl - SO4_total - MSA (Ca++ is set to zero here: 'aqueous ca never exists in sulfate rich cases'), H+ solves H^2 + (K + c) H + K(c - SO4_total) = 0, taken from its positive root; where |4ac/b^2| < 1e-6 the Fortran uses the series sqrt(1 - x) expansion instead, with its own sign fix, and H+ is floored at 1e-7. Then SO4-- = SO4_total K/(H + K) and HSO4- = SO4_total - SO4--. No iteration: the coefficients that set K are computed before H+, from the mixing rule alone.\n\nACTIVITIES. activity_E = gamma_E^nu_E times the product of E's ion molalities, each to its count in E's formula (stoich, e.g. NH4NO3: NH4 NO3 gamma^2; letovicite: NH4^3 HSO4 SO4 gamma^5). Each branch forms some of them and sets others to zero (act_poor, act_rich).\n\nWHAT THE FORTRAN LEAVES STALE, and so what the tests can pin. compute_activities only assigns some entries of gam and activity on each path; the rest keep whatever an earlier call left. Sulfate-poor: the eight salts' coefficients and activities are set only where that salt's mole fraction is positive, and with no electrolyte at all the activities of the mixed set are skipped entirely; H2SO4, MSA, HHSO4, CaSO4 and CaCO3 coefficients are never set; and gam_ratio = gamma_NH4NO3^2/gamma_HNO3^2 then reads a possibly stale gamma_NH4NO3. Sulfate-rich: the MSA coefficient is never set although activity(MSA) reads it. This component computes a value for every entry; the tests assert only the entries the Fortran sets on that call. A zero water makes the Fortran return before computing anything; the component is not defined there.\n\nPRECISION. Double-precision arithmetic, with the default-real literals at their binary32 roundings (mosaic_thermo_parameters.esm): the 1.e-9 of the molalities and the 1.e-6 of the series switch. The Fortran sums the mixing rule in its own listing order and raises gamma to integer powers by multiplication; this component sums in index order and uses ^, which differ by rounding only.\n\nTESTS AND COVERAGE. Eleven calls from the chem170 compute_activities capture (4 sulfate-poor, 7 sulfate-rich), against the in-model double-precision values at rel 1e-9; measured 5.8e-15 worst over all 11068 recorded calls, both branches. Mutation-checked: halving the square root (i.e. FIXING B27) fails 12 assertions, the H+, HNO3 and HCl activities of the four sulfate-poor cases; dropping gamma^nu fails 69; the printed decimal 1e-9 in place of its binary32 value fails 129. The column never reaches X_T between 1.144 and 4.149, dissolved calcium, the series root or the 1e-7 floor of the sulfate-rich quadratic, a bin with no electrolyte, a sulfate-free bin, or a sulfate-poor bin away from charge balance, so 23 hand-specified bins were added on 2026-11-12 (kernels/mosaic_therm_driver (WRF fork earthsciml-instrumented-chem170) runs WRF's own compiled thermodynamics (main/libwrflib.a, the model's flags) on hand-specified bins, cases in data/eqwefic/chem170_scm/therm64/make_cases.py). Mode 1 runs conform_electrolytes, do_full_deliquescence and compute_activities; mode 3 then adds an ion excess the electrolytes do not carry, as ASTEM's flux updates leave between conform calls, which is the only way to reach a_c /= 0 or the series root, since conform_electrolytes snaps a nearly neutral bin to X_T = 2 exactly. Now covered: X_T = 1.5, 1.9, 1.995-1.9995, 2 (H+ floor), 2.5, 3, 3.3 and 6; Ca(NO3)2 and CaCl2 in the liquid; X_T = -1; a kappa-only bin with every coefficient 1; an anion excess (a_c > 0, where B27 gives 1.5 a_c) and a cation excess (a_c < 0, where it gives |a_c|/2). Mutation-checked: moving the regime split to 1.5 fails 190 assertions, dropping the H+ floor fails 12, and FIXING B27 now fails 31. STILL not caught: (i) the series root -- three bins take it (|x| < 1e-6, X_T = 1.9999999 and 1.999999), but there the closed-form root's cancellation error is about 1e-10 relative, under the 1e-9 tolerance, so routing them through the closed form changes no assertion; (ii) Ca++ in the sulfate-rich branch, which conform_electrolytes cannot produce (it binds calcium to sulfate first), so keeping it changes nothing.\n\nCELL AXES (2026-11-12). Every quantity of the bin carries the cell axes [lev, bin] ahead of its own axes, and every quantity of the grid cell (log_gamz, keq_hso4, k_w) carries [lev] (metaparameters NLEV and NBIN, both 1 by default), so a coupling evaluates every size section of every grid cell at once by binding NLEV and NBIN at the mount. The equations are the single-bin ones: an elementwise relation is written on bare names, whose operands esm-spec 4.3.4 aligns by index-set name, and only the reductions and gathers name the cell subscripts k (level) and b (section). The axes are the component's own because pointwise lifting, which would let a single-bin component be mounted per bin, applies to 0-D systems only (esm-spec 10.5).",
     "authors": [
       "EqWeFiC"
     ],
@@ -401,25 +401,26 @@
             "bin"
           ]
         },
-        "sum_poor": {
+        "nu": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin",
+            "el"
+          ],
+          "description": "nu_E: ions per formula unit with which electrolyte E enters the mixing rule of the bin's regime, tp.nu_poor or tp.nu_rich; 0 for an electrolyte that regime does not mix over."
+        },
+        "sum_elec": {
           "type": "unknown",
           "units": "nmol/m^3",
-          "description": "Ion-weighted electrolyte total of the sulfate-poor mixing rule.",
           "shape": [
             "lev",
             "bin"
-          ]
+          ],
+          "description": "The mixing rule's ion-weighted electrolyte total, sum over F of nu_F E_F."
         },
-        "sum_rich": {
-          "type": "unknown",
-          "units": "nmol/m^3",
-          "description": "Ion-weighted electrolyte total of the sulfate-rich mixing rule.",
-          "shape": [
-            "lev",
-            "bin"
-          ]
-        },
-        "lg_poor": {
+        "x_el": {
           "type": "unknown",
           "units": "1",
           "shape": [
@@ -427,9 +428,9 @@
             "bin",
             "el"
           ],
-          "description": "Sulfate-poor MTEM log10 gamma of each electrolyte."
+          "description": "Ionic mole fraction of each electrolyte, x_E = nu_E E_E / sum over F of nu_F E_F; read only where sum_elec > 0."
         },
-        "lg_rich": {
+        "mixed": {
           "type": "unknown",
           "units": "1",
           "shape": [
@@ -437,9 +438,9 @@
             "bin",
             "el"
           ],
-          "description": "Sulfate-rich MTEM log10 gamma of each electrolyte."
+          "description": "1 for an electrolyte whose coefficient the bin's regime takes from the mixing rule (sulfate-poor: nu_poor > 0; sulfate-rich: mix_rich), 0 for one it sets to 1."
         },
-        "gam_poor": {
+        "log_gam": {
           "type": "unknown",
           "units": "1",
           "shape": [
@@ -447,17 +448,7 @@
             "bin",
             "el"
           ],
-          "description": "Sulfate-poor activity coefficients: mixed where nu_poor > 0, else 1; all 1 with no electrolyte."
-        },
-        "gam_rich": {
-          "type": "unknown",
-          "units": "1",
-          "shape": [
-            "lev",
-            "bin",
-            "el"
-          ],
-          "description": "Sulfate-rich activity coefficients: mixed where mix_rich, else 1; all 1 with no electrolyte."
+          "description": "MTEM log10 gamma of each electrolyte, the mean of its binary values weighted by x_el."
         },
         "gam": {
           "type": "unknown",
@@ -467,7 +458,7 @@
             "bin",
             "el"
           ],
-          "description": "Activity coefficient of each electrolyte in the bin's regime (gam)."
+          "description": "Activity coefficient of each electrolyte in the bin's regime (gam): 10^log_gam where it is mixed, else 1; all 1 with no electrolyte."
         },
         "a_c": {
           "type": "unknown",
@@ -929,7 +920,24 @@
           }
         },
         {
-          "lhs": "sum_poor",
+          "lhs": "nu",
+          "rhs": {
+            "op": "ifelse",
+            "args": [
+              {
+                "op": ">",
+                "args": [
+                  "poor",
+                  0.5
+                ]
+              },
+              "tp.nu_poor",
+              "tp.nu_rich"
+            ]
+          }
+        },
+        {
+          "lhs": "sum_elec",
           "rhs": {
             "op": "faq",
             "output_idx": [
@@ -960,78 +968,75 @@
                 "args": [
                   {
                     "op": "index",
+                    "args": [
+                      "nu",
+                      "k",
+                      "b",
+                      "e"
+                    ]
+                  },
+                  {
+                    "op": "index",
+                    "args": [
+                      "elec",
+                      "k",
+                      "b",
+                      "e"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "lhs": "x_el",
+          "rhs": {
+            "op": "/",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "nu",
+                  "elec"
+                ]
+              },
+              "sum_elec"
+            ]
+          }
+        },
+        {
+          "lhs": "mixed",
+          "rhs": {
+            "op": "ifelse",
+            "args": [
+              {
+                "op": ">",
+                "args": [
+                  "poor",
+                  0.5
+                ]
+              },
+              {
+                "op": "ifelse",
+                "args": [
+                  {
+                    "op": ">",
                     "args": [
                       "tp.nu_poor",
-                      "e"
+                      0.0
                     ]
                   },
-                  {
-                    "op": "index",
-                    "args": [
-                      "elec",
-                      "k",
-                      "b",
-                      "e"
-                    ]
-                  }
+                  1.0,
+                  0.0
                 ]
-              }
-            }
+              },
+              "tp.mix_rich"
+            ]
           }
         },
         {
-          "lhs": "sum_rich",
-          "rhs": {
-            "op": "faq",
-            "output_idx": [
-              "k",
-              "b"
-            ],
-            "args": [],
-            "ranges": {
-              "k": {
-                "from": "lev"
-              },
-              "b": {
-                "from": "bin"
-              }
-            },
-            "expr": {
-              "op": "faq",
-              "output_idx": [],
-              "reduce": "+",
-              "args": [],
-              "ranges": {
-                "e": {
-                  "from": "el"
-                }
-              },
-              "expr": {
-                "op": "*",
-                "args": [
-                  {
-                    "op": "index",
-                    "args": [
-                      "tp.nu_rich",
-                      "e"
-                    ]
-                  },
-                  {
-                    "op": "index",
-                    "args": [
-                      "elec",
-                      "k",
-                      "b",
-                      "e"
-                    ]
-                  }
-                ]
-              }
-            }
-          }
-        },
-        {
-          "lhs": "lg_poor",
+          "lhs": "log_gam",
           "rhs": {
             "op": "faq",
             "output_idx": [
@@ -1065,37 +1070,12 @@
                 "op": "*",
                 "args": [
                   {
-                    "op": "/",
+                    "op": "index",
                     "args": [
-                      {
-                        "op": "*",
-                        "args": [
-                          {
-                            "op": "index",
-                            "args": [
-                              "tp.nu_poor",
-                              "e"
-                            ]
-                          },
-                          {
-                            "op": "index",
-                            "args": [
-                              "elec",
-                              "k",
-                              "b",
-                              "e"
-                            ]
-                          }
-                        ]
-                      },
-                      {
-                        "op": "index",
-                        "args": [
-                          "sum_poor",
-                          "k",
-                          "b"
-                        ]
-                      }
+                      "x_el",
+                      "k",
+                      "b",
+                      "e"
                     ]
                   },
                   {
@@ -1109,301 +1089,42 @@
                   }
                 ]
               }
-            }
-          }
-        },
-        {
-          "lhs": "lg_rich",
-          "rhs": {
-            "op": "faq",
-            "output_idx": [
-              "k",
-              "b",
-              "a"
-            ],
-            "args": [],
-            "ranges": {
-              "k": {
-                "from": "lev"
-              },
-              "b": {
-                "from": "bin"
-              },
-              "a": {
-                "from": "el"
-              }
-            },
-            "expr": {
-              "op": "faq",
-              "output_idx": [],
-              "reduce": "+",
-              "args": [],
-              "ranges": {
-                "e": {
-                  "from": "el"
-                }
-              },
-              "expr": {
-                "op": "*",
-                "args": [
-                  {
-                    "op": "/",
-                    "args": [
-                      {
-                        "op": "*",
-                        "args": [
-                          {
-                            "op": "index",
-                            "args": [
-                              "tp.nu_rich",
-                              "e"
-                            ]
-                          },
-                          {
-                            "op": "index",
-                            "args": [
-                              "elec",
-                              "k",
-                              "b",
-                              "e"
-                            ]
-                          }
-                        ]
-                      },
-                      {
-                        "op": "index",
-                        "args": [
-                          "sum_rich",
-                          "k",
-                          "b"
-                        ]
-                      }
-                    ]
-                  },
-                  {
-                    "op": "index",
-                    "args": [
-                      "log_gamz",
-                      "k",
-                      "a",
-                      "e"
-                    ]
-                  }
-                ]
-              }
-            }
-          }
-        },
-        {
-          "lhs": "gam_poor",
-          "rhs": {
-            "op": "faq",
-            "output_idx": [
-              "k",
-              "b",
-              "a"
-            ],
-            "args": [],
-            "ranges": {
-              "k": {
-                "from": "lev"
-              },
-              "b": {
-                "from": "bin"
-              },
-              "a": {
-                "from": "el"
-              }
-            },
-            "expr": {
-              "op": "ifelse",
-              "args": [
-                {
-                  "op": "and",
-                  "args": [
-                    {
-                      "op": ">",
-                      "args": [
-                        {
-                          "op": "index",
-                          "args": [
-                            "sum_poor",
-                            "k",
-                            "b"
-                          ]
-                        },
-                        0.0
-                      ]
-                    },
-                    {
-                      "op": ">",
-                      "args": [
-                        {
-                          "op": "index",
-                          "args": [
-                            "tp.nu_poor",
-                            "a"
-                          ]
-                        },
-                        0.0
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "op": "^",
-                  "args": [
-                    10.0,
-                    {
-                      "op": "index",
-                      "args": [
-                        "lg_poor",
-                        "k",
-                        "b",
-                        "a"
-                      ]
-                    }
-                  ]
-                },
-                1.0
-              ]
-            }
-          }
-        },
-        {
-          "lhs": "gam_rich",
-          "rhs": {
-            "op": "faq",
-            "output_idx": [
-              "k",
-              "b",
-              "a"
-            ],
-            "args": [],
-            "ranges": {
-              "k": {
-                "from": "lev"
-              },
-              "b": {
-                "from": "bin"
-              },
-              "a": {
-                "from": "el"
-              }
-            },
-            "expr": {
-              "op": "ifelse",
-              "args": [
-                {
-                  "op": "and",
-                  "args": [
-                    {
-                      "op": ">",
-                      "args": [
-                        {
-                          "op": "index",
-                          "args": [
-                            "sum_rich",
-                            "k",
-                            "b"
-                          ]
-                        },
-                        0.0
-                      ]
-                    },
-                    {
-                      "op": ">",
-                      "args": [
-                        {
-                          "op": "index",
-                          "args": [
-                            "tp.mix_rich",
-                            "a"
-                          ]
-                        },
-                        0.5
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "op": "^",
-                  "args": [
-                    10.0,
-                    {
-                      "op": "index",
-                      "args": [
-                        "lg_rich",
-                        "k",
-                        "b",
-                        "a"
-                      ]
-                    }
-                  ]
-                },
-                1.0
-              ]
             }
           }
         },
         {
           "lhs": "gam",
           "rhs": {
-            "op": "faq",
-            "output_idx": [
-              "k",
-              "b",
-              "a"
-            ],
-            "args": [],
-            "ranges": {
-              "k": {
-                "from": "lev"
+            "op": "ifelse",
+            "args": [
+              {
+                "op": "and",
+                "args": [
+                  {
+                    "op": ">",
+                    "args": [
+                      "sum_elec",
+                      0.0
+                    ]
+                  },
+                  {
+                    "op": ">",
+                    "args": [
+                      "mixed",
+                      0.5
+                    ]
+                  }
+                ]
               },
-              "b": {
-                "from": "bin"
+              {
+                "op": "^",
+                "args": [
+                  10.0,
+                  "log_gam"
+                ]
               },
-              "a": {
-                "from": "el"
-              }
-            },
-            "expr": {
-              "op": "ifelse",
-              "args": [
-                {
-                  "op": ">",
-                  "args": [
-                    {
-                      "op": "index",
-                      "args": [
-                        "poor",
-                        "k",
-                        "b"
-                      ]
-                    },
-                    0.5
-                  ]
-                },
-                {
-                  "op": "index",
-                  "args": [
-                    "gam_poor",
-                    "k",
-                    "b",
-                    "a"
-                  ]
-                },
-                {
-                  "op": "index",
-                  "args": [
-                    "gam_rich",
-                    "k",
-                    "b",
-                    "a"
-                  ]
-                }
-              ]
-            }
+              1.0
+            ]
           }
         },
         {
@@ -1555,7 +1276,7 @@
                         {
                           "op": "index",
                           "args": [
-                            "gam_rich",
+                            "gam",
                             "k",
                             "b",
                             20
@@ -1572,7 +1293,7 @@
                     {
                       "op": "index",
                       "args": [
-                        "gam_rich",
+                        "gam",
                         "k",
                         "b",
                         16
