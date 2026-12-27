@@ -20,6 +20,9 @@ started from, before that pass's snaps: water_a's salts. The post-sub-step MESA 
 "last_pass": {"Aerosol.water_out": "Aerosol.water_out_update"} in place of the map water_phase that followed it, and
 the map water_solid (Aerosol.water_out <- Aerosol.water_out_phase) then zeroes the stored water where the section
 ends all solid at the returned salts. One MESA solve, as WRF-Chem takes.
+
+water_solid runs once, right after the sub-steps (astem_substeps), not at the end of each: within them only it and
+MESA's last pass read the stored water, and each sub-step's water_out writes it anew at its start.
 """
 import json
 import sys
@@ -44,11 +47,14 @@ def edit(seq):
             return True
         assert ids[i + 1] == "water_phase", ids
         mp["method"]["relax"]["last_pass"] = dict(LAST)
-        seq[i + 1] = {"id": "water_solid", "map": "water_solid"}
+        del seq[i + 1]
         return True
     for n in seq:
         for sub in ([n["sequence"]] if "sequence" in n else []) + ([n["subcycle"]["sequence"]] if "subcycle" in n else []):
             if edit(sub):
+                if n.get("id") == "astem_substeps":
+                    seq[:] = [m for m in seq if m.get("id") != "water_solid"]
+                    seq.insert(seq.index(n) + 1, {"id": "water_solid", "map": "water_solid"})
                 return True
     return False
 
@@ -62,8 +68,8 @@ if tag not in rc.get("description", ""):
         f" 2026-12-10 (run_configs/{tag}): the stored water after the post-sub-step MESA update is formed at the "
         "salts of MESA's last evaluation, as mesa_ptc leaves water_a when it reaches nmax_mesa (one update behind): "
         "mesa_phase's relax last_pass sets Aerosol.water_out from Aerosol.water_out_update at the iterate each "
-        "section's last pass started from (EarthSciIntegrator D221), in place of the map water_phase; then "
-        "water_solid.")
+        "section's last pass started from (EarthSciIntegrator D221), in place of the map water_phase; "
+        "water_solid runs once after the sub-steps.")
 json.dump(rc, open(case / "couplings" / rc_out, "w"), indent=1)
 open(case / "couplings" / rc_out, "a").write("\n")
 print("wrote", case / "couplings" / rc_out)

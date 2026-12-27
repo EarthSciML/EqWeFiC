@@ -24,6 +24,7 @@ import numpy as np
 HOSTLIB = os.path.join('couplings', 'lib', 'eqweather_real_host_coupling.esm')
 STATE = os.path.join('couplings', 'lib', 'eqweather_dry_ideal_split_state.esm')
 INPUT = os.path.join('couplings', 'lib', 'wrf_real_input.esm')
+RAYLEIGH = os.path.join('components', 'atmospheric_dynamics', 'wrf_arw_3d', 'rayleigh_damping.esm')
 H = 'EqWeatherDryIdealSplit'
 PADDED = {'Init.rdn_n': 'RDN', 'Init.fnm_n': 'FNM', 'Init.fnp_n': 'FNP'}
 
@@ -92,6 +93,15 @@ def main():
             sys.exit(f'{src} -> {dst}: rank {v.ndim}, the host declares {want}')
         hv[p]['default'] = float(v) if v.ndim == 0 else v.tolist()
         done.append(f'{src} -> {dst} {list(v.shape)}')
+    # The Rayleigh layer's sounding heights have a default for its own 8 levels, which another number of levels refuses.
+    # A real-data run has that layer off (damp_opt 3 is Damp3's); it still needs heights of its own levels: those of
+    # the first column's initial layer means, as module_initialize_ideal.F takes them.
+    z_w = (field('PHB') + field('PH'))[0, 0] / 9.81
+    hv['z_base']['default'] = heights = (0.5 * (z_w[1:] + z_w[:-1])).tolist()
+    ray = os.path.join(a.case, RAYLEIGH)
+    damping = json.load(open(ray))
+    damping['models']['WRFRayleighDamping']['variables']['z_base']['default'] = heights
+    json.dump(damping, open(ray, 'w'))
     lib['coupling'] = keep
     json.dump(lib, open(os.path.join(a.case, HOSTLIB), 'w'), indent=1)
     json.dump(st, open(os.path.join(a.case, STATE), 'w'))
