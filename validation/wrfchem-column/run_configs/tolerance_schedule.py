@@ -9,13 +9,17 @@ has Aerosol.substep_phase_held = 0 (set_case_mode.py tolerance):
     phase), mesa_restart (the phase update's MESA restart from them), phase_update (the post-sub-step phase
     branch held for the next sub-step) and, at the ASTEM entry, phase_release and jhyst_store, which only serve
     phase_update. The phase is then the state's at every evaluation (Ps.path = aerosol_phase_state's decision).
+  - writes the stored aerosol water (the map water_diag into Aerosol.water_out) once, after the last sub-step, instead
+    of in every sub-step, and drops the map water_phase that corrected it there. The end states keep the same bytes.
   - --mesa newton: every MESA solve node is the bounded semismooth Newton of the complementarity problem
     (0 <= e_salt <= e_salt_max, S - 1 <= 0 off the bound, one of them active), per section (block_lu, step_scope
-    block), scaled by Mesa.salt_scale, converged to --mesa-residual (default 1e-10), warm start previous,
-    with `newton.chord` (EarthSciIntegrator PR #221, decision D220): the Newton iteration keeps its last
-    formed Jacobian while each full step at least halves the residual, so every attempt still converges to the
-    same residual. On this column the results move by at most 1.7e-6 of WRF-Chem's one-step change and runs are
-    3-7% faster; a planner without #221 refuses the key, and the Julia runtime refuses it.
+    block), scaled by Mesa.salt_scale, converged to --mesa-residual (default 1e-10), warm start previous.
+    The solve after each sub-step (mesa_phase) has `newton.chord: "subcycle"`: the iteration keeps its last formed
+    Jacobian, also from one sub-step to the next, while each full step at least halves the residual, so every solve
+    still converges to the same residual. If it does not converge, its `recover` rung is the pseudo-time iteration
+    of the other two solves.
+  - the solves before the sub-steps (mesa_entry, mesa_solve) use pseudo-time continuation (`method.ptc`, step_limit
+    1/16) to the same residual instead of Newton, whose mesa_entry stopped at step 23 of the free run.
     With MESA's shared-ion limits (a case whose model mounts MesaIon, set_case_mode.py tolerance) the solve also
     finds the multipliers MesaIon.ion_mult, its residual is ln S at the floored liquid less the multipliers
     (model_edits/add_mesa_shared_ion.py), and the method differs in two ways:
@@ -33,13 +37,13 @@ has Aerosol.substep_phase_held = 0 (set_case_mode.py tolerance):
         the iteration cycles between bounds or crawls (reset steps 1, 7, 35 and free step 18 fail). With the shift
         every constant from 1e-4 to 1e-1 converges at those four steps (1e-3 and 1e-4 in the fewest iterations); 1,
         1e-6, the salt totals and the box widths times a constant do not.
-    No `recover` ladder: plain Newton converges everywhere this was checked (EqWeFiC PR description).
 """
 import json
 import sys
 from pathlib import Path
 
-DROP_SUB = {"phase_jsolid", "mesa_restart", "phase_update"}
+DROP_SUB = {"phase_jsolid", "mesa_restart", "phase_update", "water_phase"}
+PTC = {"step_limit": 0.0625}   # pseudo-time continuation of the MESA solves
 SHARED_ION_SCALE = 1e-3  # nmol/m^3 per unit ln S: Mesa.e_salt's solve scale with the shared-ion residual
 DROP_TOP = {"phase_release", "jhyst_store"}
 
@@ -101,6 +105,13 @@ if sub is None or "tolerance" not in sub:
 walk_seqs(d["schedule"], lambda s: [x for x in s if x.get("id") not in DROP_SUB | DROP_TOP])
 for k in DROP_SUB | DROP_TOP:
     d["operators"].pop(k, None)
+# the stored water once, after the last sub-step
+nodes = sub["subcycle"]["sequence"]
+water = [x for x in nodes if x.get("id") == "water_out"]
+if water:
+    sub["subcycle"]["sequence"] = [x for x in nodes if x.get("id") != "water_out"]
+    top = d["schedule"]["sequence"]
+    top.insert(top.index(sub) + 1, water[0])
 # MESA's solve no longer starts from a map's restart (mesa_restart dropped): its unknown is not seeded
 d["operators"].get("mesa", {}).pop("seeded", None)
 if sub.get("after") in DROP_SUB:
@@ -123,10 +134,17 @@ if mesa == "newton":
             # newton.shift, decision D235) and a constant scale; see the module docstring.
             n["method"]["newton"]["shift"] = 1.0
             n["method"]["scale"] = {"Mesa.e_salt": SHARED_ION_SCALE}
+        if n["id"] == "mesa_phase":
+            n["method"]["newton"]["chord"] = "subcycle"
+            n["method"]["recover"] = [{"method": {"ptc": dict(PTC), "maxiter": 200}}]
+        else:
+            for k in ("newton", "linesearch"):
+                del n["method"][k]
+            n["method"]["ptc"] = dict(PTC)
         n["warm_start"] = "previous"
 note = (" 2026-12-09 tolerance schedule (tolerance_schedule.py): no per-sub-step phase bookkeeping (phase_jsolid, "
-        "mesa_restart, phase_update, phase_release, jhyst_store dropped; the model's Aerosol.substep_phase_held = 0)"
-        + (f"; MESA solves by semismooth Newton to residual {resid}, newton.chord (EarthSciIntegrator D220)" if mesa == "newton" else "") + ".")
+        "mesa_restart, phase_update, water_phase, phase_release, jhyst_store dropped; the model's Aerosol.substep_phase_held = 0)"
+        + (f"; MESA solves to residual {resid}, by pseudo-time continuation before the sub-steps and semismooth Newton in them" if mesa == "newton" else "") + ".")
 if note not in d.get("description", ""):
     d["description"] = d.get("description", "") + note
 json.dump(d, open(dst, "w"), indent=1, ensure_ascii=False)

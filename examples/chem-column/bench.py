@@ -475,7 +475,8 @@ def compare(args):
 # A value's difference from the reference is |x - x_ref| / max(|x_ref|, floor), where the floor is the larger of
 # CURVE_FLOOR times the largest |x_ref| of its variable (as compare.py's relative error against WRF-Chem) and the
 # absolute tolerance of the tolerance mode's time integration for that kind of value (set_astem_abstol.py, and the
-# gas chemistry's atol): values near zero, and variables that are near zero everywhere, do not dominate.
+# gas chemistry's atol): values near zero, and variables that are near zero everywhere, do not dominate. For the
+# aerosol components the floor stays at 1e-20, the tolerance until 2026-12-27 (now 1e-17), so that the curves compare.
 CURVE_FLOOR = 1e-3
 CURVE_ABS_FLOOR = {"gas": 1.0,        # molecules cm-3
                    "r": 1e-20,        # mol/mol, each aerosol component and the aerosol water
