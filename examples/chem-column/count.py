@@ -189,7 +189,7 @@ PROCESSES = [
      "ours": lambda p: sum(v["blocks_iterated"] for v in p["solves"].values())},
     {"name": "mass transfer (ASTEM)", "perf": ASTEM,
      "nodes": ["mtc_hold", "nonvol", "conform_nonvol", "conform_entry", "hysw_store", "astem_substeps"],
-     "minus": ["mesa_phase", "mesa_restart", "phase_update", "phase_jsolid", "water_solid", "water_out"],
+     "minus": ["mesa_phase", "mesa_restart", "phase_update", "phase_jsolid", "water_out"],
      "unit": "ASTEM sub-step of one level", "wrf_count": ["astem_substeps"],
      "ours": lambda p: p["subcycles"]["root/astem_call/astem_substeps"]["substeps"]},
     {"name": "coagulation, nucleation, section moving", "perf": OTHER_AER, "nodes": ["section_moving", "root.11"],
