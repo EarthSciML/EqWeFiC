@@ -2,7 +2,7 @@
   "esm": "1.2.0",
   "metadata": {
     "name": "MosaicMesaSaltEquilibrium",
-    "description": "MOSAIC's MESA solid-liquid equilibrium (Zaveri, Easter and Wexler, 2005; WRF v4.8.0 chem/module_mosaic_therm.F, SUBROUTINE mesa_ptc with mesa_flux_salt and mesa_convergence_criterion), for ONE size bin, written as WHAT IS SOLVED rather than how mesa_ptc solves it.\n\nTHE PROBLEM. The unknown is the solid electrolyte vector E_s (the fifteen soluble salts; CaSO4 and CaCO3 are always solid and come with the state). Mass balance gives the liquid species as the totals less the ions of the solid (electrolytes_to_ions(jsolid)): a_l = a_t - sum_e E_s,e nu_e (`a_l_state`). From that liquid, ions_to_electrolytes.esm forms the liquid electrolytes (any CaSO4 it finds is insoluble and joins the solid, `caso4`), aerosol_water_zsr.esm gives the water and mtem_activities.esm the activities a_s; this component then gives each salt's saturation ratio S_s = a_s/K_s(T) (`sat`, K_s = keq_sl by template fn_keq) and the pseudo-time rate\n\n    dE_s/dtau = S_s - 1   (`flux`),\n\nswitched off (rate 0) for a salt that is undersaturated with no solid to dissolve (the complementarity of E_s >= 0), for Ca(NO3)2 and CaCl2 always (MOSAIC never lets them precipitate), and, when calcium is dissolved, for a salt under 1% of the liquid electrolytes or not present in the totals. The equilibrium MESA seeks is the steady state of that relaxation: every salt either has solid and S_s = 1, or has none and S_s <= 1, i.e. flux_s = 0 for every s with E_s >= 0. `phi` = (S_s - 1)/max(S_s, 1) is the same residual scaled to [-1, 1) -- the quantity MOSAIC's 1% tolerance is stated in. pseudo-time tau carries amount units (nmol/m3), as in the Fortran, where a step h_s times the dimensionless flux is an amount.\n\nTHE RESIDUAL A SOLVER IS GIVEN (`g`). `flux` has the complementarity written into it (zero for an undersaturated salt with no solid), which is how mesa_flux_salt forms it; a bounded EarthSciIntegrator `solve` (D95) supplies that complementarity itself from the bound E_s >= 0, so it is handed `g` = S_s - 1 with only MOSAIC's own switch-offs (`model_off`: Ca(NO3)2, CaCl2, and the two calcium conditions; and no water). The equilibrium is E_s >= 0, g_s <= 0, E_s g_s = 0, equivalently flux_s = 0 for every salt. couplings/mosaic_mesa_equilibrium.esm states it as that problem (E_s algebraic unknowns, `0 ~ g`) with its run configuration beside it.\n\nWHICH SWITCH-OFFS ARE PHYSICS. The three Heaviside conditions change WHICH state is the equilibrium (a supersaturated salt that MOSAIC holds liquid because calcium is dissolved is part of MOSAIC's model, not of its solver), so they stay. mesa_dissolve_small_salt -- an undersaturated salt under 1% of the solid is returned to the liquid outright -- does not: at an equilibrium an undersaturated salt has no solid anyway, so the snap only shortens the path and is not written here (the rate there is S_s - 1 < 0, which drives the same salt to zero). The 98% rule (`all_solid`) and the all-liquid test (`all_liquid`) are MOSAIC's PHASE CLASSIFICATION of a state -- downstream, an all-solid bin loses its water (adjust_solid_aerosol) -- so they are kept as functions of the state; in mesa_ptc they are also exits of the iteration.\n\nWHAT IS NOT HERE, AND WHY (CLAUDE.md: .esm files never implement a numerical solver). mesa_ptc integrates the relaxation by explicit Euler with a separate adaptive step per salt -- h_s = alpha_s min(tau_p, tau_d), with alpha_s from the history of |phi| (phi_bar, caps 0.9/0.5, floor -10) and tau_p from mesa_estimate_eleliquid's estimate of how much of the salt the liquid holds -- and stops when every |phi_s| <= rtol_mesa = 0.01 or after nmax_mesa = 80 passes. None of that (the step fraction, the estimate, the time scales, the update E_s <- E_s + h_s flux_s, the iteration counter, the 1% test, the 80-pass cap, the clipping of negative solids on exit) is physics; it belongs to EarthSciIntegrator, which solves the problem above (a `solve` node, see INVENTORY.md and data/eqwefic/notes/mosaic_mesa_kelvin_solvers.md). FORTRAN_BUGS B30 (mesa_estimate_eleliquid reads an uninitialised H+) therefore lives only in the step size: it changes mesa_ptc's path and stopping point, never the equilibrium.\n\nFORTRAN NOTES. With no liquid water mesa_flux_salt zeroes every flux and returns (`wet`); phi is then left at the previous pass's value, a solver artefact written here as 0. Na3H(SO4)2's activity is set to zero before S is formed, so it never precipitates (sat 0).\n\nPRECISION. Double precision with MOSAIC's default-REAL literals at their binary32 values (mosaic_mesa_parameters.esm). electrolytes_to_ions is written as the stoichiometric sum over electrolytes, not in the Fortran's own order of terms; the two agree within the tests' tolerance, including the liquid, total minus solid, which can be a small difference (an absolute floor of 1e-12 of the bin's largest total amount).\n\nTESTS (option 1 of the 2026-11-12 decision): the rate and residual evaluated INSTANTANEOUSLY at states mesa_ptc actually visited, from the MESA tape (WRF fork earthsciml-instrumented-chem170 module_esm_mesa_tape at every pass, kernels/mosaic_therm_driver; data/eqwefic/chem170_scm/mesa64): the column hand-offs of the chem170 aerosol_phase_state capture replayed bit for bit, plus hand-specified bins for the branches the column never reaches. Inputs: the pass's starting solid (TOP record) and its ions_to_electrolytes / water / activity results (THERM); expected: S, phi, flux and the liquid fractions (FLUX), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY), and the phase flags. Where mesa_ptc snapped a small undersaturated salt on that pass its flux_sl is 0 by the snap; the rate asserted there is S - 1 (the taped S), and the solid-mass flags of that pass are not asserted (the Fortran forms them after the snap). Real64 at rel 1e-9, flags exactly. The Fortran's STOPPING POINT is not asserted: how far it is from the equilibrium is measured in data/eqwefic/notes/mosaic_mesa_kelvin_solvers.md. Tests are chosen by a census of physics branches (tools/fill_mosaic_mesa_tests.py): 29 visited states; plus 12 CONVERGED states (mesa_ptc rerun to rtol 1e-10 on column hand-offs, 6 of which its own 80-pass cap had left unconverged), where the rate must be zero and g in complementarity with E_s, at an absolute 2e-10 (twice that stopping test); couplings/mosaic_mesa_salt_rates.esm evaluates the same 29 states from the solid alone (1969). Mutation-checked 2026-11-12 after the split into model_off / g (failing assertions over this file and couplings/mosaic_mesa_salt_rates.esm): g with the complementarity written in (832), g without model_off (294), flux without the complementarity (835), model_off without the calcium-presence condition (20), model_off without Ca(NO3)2/CaCl2 (152) -- the last two newly caught: the five-way `or` they used to sit in evaluated only its first two arguments on the be1fafe6d binary, so both were dead; it is now nested. Earlier mutation checks: the rate S rather than S - 1 (35), no complementarity switch-off (557), no calcium small-fraction switch-off (2), no calcium presence switch-off (2), phi unscaled (19), the mass balance's sign (40), the 98% all-solid fraction at 0.97 (1). Not caught, because no visited state reaches them: Na3H(SO4)2's zeroed activity kept (no visited bin has a nonzero MTEM activity for it), this state's CaSO4 left out of the solid (ions_to_electrolytes never finds new CaSO4 inside mesa_ptc), and the 30% crustal threshold at 20% (no state lies between). Of the asserted rates, those that differ from the Fortran's flux_sl are exactly the salts mesa_dissolve_small_salt snapped on that pass -- the only place the removed solver heuristics touch a rate.\n\nCELL AXES (2026-11-12). Every quantity of the bin carries the cell axes [lev, bin] ahead of its own axes, and every quantity of the grid cell (t_k, keq_sl) carries [lev] (metaparameters NLEV and NBIN, both 1 by default), so a coupling evaluates every size section of every grid cell at once by binding NLEV and NBIN at the mount. The equations are the single-bin ones: an elementwise relation is written on bare names, whose operands esm-spec 4.3.4 aligns by index-set name, and only the reductions and gathers name the cell subscripts k (level) and b (section). The axes are the component's own because pointwise lifting, which would let a single-bin component be mounted per bin, applies to 0-D systems only (esm-spec 10.5).",
+    "description": "MOSAIC's MESA solid-liquid equilibrium (Zaveri, Easter and Wexler, 2005; WRF v4.8.0 chem/module_mosaic_therm.F, SUBROUTINE mesa_ptc with mesa_flux_salt and mesa_convergence_criterion), for ONE size bin, written as WHAT IS SOLVED rather than how mesa_ptc solves it.\n\nTHE PROBLEM. The unknown is the solid electrolyte vector E_s (the fifteen soluble salts; CaSO4 and CaCO3 are always solid and come with the state). Mass balance gives the liquid species as the totals less the ions of the solid (electrolytes_to_ions(jsolid)): a_l = a_t - sum_e E_s,e nu_e (`a_l_state`). From that liquid, ions_to_electrolytes.esm forms the liquid electrolytes (any CaSO4 it finds is insoluble and joins the solid, `caso4`; the electrolytes the liquid would form if it were sulfate-poor, `elec_poor`, are also its result, which the estimate `eleliquid` reads rather than pairing the same ions again), aerosol_water_zsr.esm gives the water and mtem_activities.esm the activities a_s; this component then gives each salt's saturation ratio S_s = a_s/K_s(T) (`sat`, K_s = keq_sl by template fn_keq) and the pseudo-time rate\n\n    dE_s/dtau = S_s - 1   (`flux`),\n\nswitched off (rate 0) for a salt that is undersaturated with no solid to dissolve (the complementarity of E_s >= 0), for Ca(NO3)2 and CaCl2 always (MOSAIC never lets them precipitate), and, when calcium is dissolved, for a salt under 1% of the liquid electrolytes or not present in the totals. The equilibrium MESA seeks is the steady state of that relaxation: every salt either has solid and S_s = 1, or has none and S_s <= 1, i.e. flux_s = 0 for every s with E_s >= 0. `phi` = (S_s - 1)/max(S_s, 1) is the same residual scaled to [-1, 1) -- the quantity MOSAIC's 1% tolerance is stated in. pseudo-time tau carries amount units (nmol/m3), as in the Fortran, where a step h_s times the dimensionless flux is an amount.\n\nTHE RESIDUAL A SOLVER IS GIVEN (`g`). `flux` has the complementarity written into it (zero for an undersaturated salt with no solid), which is how mesa_flux_salt forms it; a bounded EarthSciIntegrator `solve` (D95) supplies that complementarity itself from the bound E_s >= 0, so it is handed `g` = S_s - 1 with only MOSAIC's own switch-offs (`model_off`: Ca(NO3)2, CaCl2, and the two calcium conditions; and no water). The equilibrium is E_s >= 0, g_s <= 0, E_s g_s = 0, equivalently flux_s = 0 for every salt. couplings/mosaic_mesa_equilibrium.esm states it as that problem (E_s algebraic unknowns, `0 ~ g`) with its run configuration beside it.\n\nWHICH SWITCH-OFFS ARE PHYSICS. The three Heaviside conditions change WHICH state is the equilibrium (a supersaturated salt that MOSAIC holds liquid because calcium is dissolved is part of MOSAIC's model, not of its solver), so they stay. mesa_dissolve_small_salt -- an undersaturated salt under 1% of the solid is returned to the liquid outright -- does not: at an equilibrium an undersaturated salt has no solid anyway, so the snap only shortens the path and is not written here (the rate there is S_s - 1 < 0, which drives the same salt to zero). The 98% rule (`all_solid`) and the all-liquid test (`all_liquid`) are MOSAIC's PHASE CLASSIFICATION of a state -- downstream, an all-solid bin loses its water (adjust_solid_aerosol) -- so they are kept as functions of the state; in mesa_ptc they are also exits of the iteration.\n\nWHAT IS NOT HERE, AND WHY (CLAUDE.md: .esm files never implement a numerical solver). mesa_ptc integrates the relaxation by explicit Euler with a separate adaptive step per salt -- h_s = alpha_s min(tau_p, tau_d), with alpha_s from the history of |phi| (phi_bar, caps 0.9/0.5, floor -10) and tau_p from mesa_estimate_eleliquid's estimate of how much of the salt the liquid holds -- and stops when every |phi_s| <= rtol_mesa = 0.01 or after nmax_mesa = 80 passes. None of that (the step fraction, the estimate, the time scales, the update E_s <- E_s + h_s flux_s, the iteration counter, the 1% test, the 80-pass cap, the clipping of negative solids on exit) is physics; it belongs to EarthSciIntegrator, which solves the problem above (a `solve` node, see INVENTORY.md and data/eqwefic/notes/mosaic_mesa_kelvin_solvers.md). FORTRAN_BUGS B30 (mesa_estimate_eleliquid reads an uninitialised H+ in the anion excess; `elec_poor` is formed with zero there, its value in the fixed build) therefore lives only in the step size: it changes mesa_ptc's path and stopping point, never the equilibrium.\n\nFORTRAN NOTES. With no liquid water mesa_flux_salt zeroes every flux and returns (`wet`); phi is then left at the previous pass's value, a solver artefact written here as 0. Na3H(SO4)2's activity is set to zero before S is formed, so it never precipitates (sat 0).\n\nPRECISION. Double precision with MOSAIC's default-REAL literals at their binary32 values (mosaic_mesa_parameters.esm). electrolytes_to_ions is written as the stoichiometric sum over electrolytes, not in the Fortran's own order of terms; the two agree within the tests' tolerance, including the liquid, total minus solid, which can be a small difference (an absolute floor of 1e-12 of the bin's largest total amount).\n\nTESTS (option 1 of the 2026-11-12 decision): the rate and residual evaluated INSTANTANEOUSLY at states mesa_ptc actually visited, from the MESA tape (WRF fork earthsciml-instrumented-chem170 module_esm_mesa_tape at every pass, kernels/mosaic_therm_driver; data/eqwefic/chem170_scm/mesa64): the column hand-offs of the chem170 aerosol_phase_state capture replayed bit for bit, plus hand-specified bins for the branches the column never reaches. Inputs: the pass's starting solid (TOP record) and its ions_to_electrolytes / water / activity results (THERM); expected: S, phi, flux and the liquid fractions (FLUX), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY), and the phase flags. Where mesa_ptc snapped a small undersaturated salt on that pass its flux_sl is 0 by the snap; the rate asserted there is S - 1 (the taped S), and the solid-mass flags of that pass are not asserted (the Fortran forms them after the snap). The inputs `elec_poor` are the pairing of the THERM record's liquid ions, formed by the test tool; the pairing itself is tested in ions_to_electrolytes.esm. Real64 at rel 1e-9, flags exactly. The Fortran's STOPPING POINT is not asserted: how far it is from the equilibrium is measured in data/eqwefic/notes/mosaic_mesa_kelvin_solvers.md. Tests are chosen by a census of physics branches (tools/fill_mosaic_mesa_tests.py): 29 visited states; plus 12 CONVERGED states (mesa_ptc rerun to rtol 1e-10 on column hand-offs, 6 of which its own 80-pass cap had left unconverged), where the rate must be zero and g in complementarity with E_s, at an absolute 2e-10 (twice that stopping test); couplings/mosaic_mesa_salt_rates.esm evaluates the same 29 states from the solid alone (1969). Mutation-checked 2026-11-12 after the split into model_off / g (failing assertions over this file and couplings/mosaic_mesa_salt_rates.esm): g with the complementarity written in (832), g without model_off (294), flux without the complementarity (835), model_off without the calcium-presence condition (20), model_off without Ca(NO3)2/CaCl2 (152) -- the last two newly caught: the five-way `or` they used to sit in evaluated only its first two arguments on the be1fafe6d binary, so both were dead; it is now nested. Earlier mutation checks: the rate S rather than S - 1 (35), no complementarity switch-off (557), no calcium small-fraction switch-off (2), no calcium presence switch-off (2), phi unscaled (19), the mass balance's sign (40), the 98% all-solid fraction at 0.97 (1). Not caught, because no visited state reaches them: Na3H(SO4)2's zeroed activity kept (no visited bin has a nonzero MTEM activity for it), this state's CaSO4 left out of the solid (ions_to_electrolytes never finds new CaSO4 inside mesa_ptc), and the 30% crustal threshold at 20% (no state lies between). Of the asserted rates, those that differ from the Fortran's flux_sl are exactly the salts mesa_dissolve_small_salt snapped on that pass -- the only place the removed solver heuristics touch a rate.\n\nCELL AXES (2026-11-12). Every quantity of the bin carries the cell axes [lev, bin] ahead of its own axes, and every quantity of the grid cell (t_k, keq_sl) carries [lev] (metaparameters NLEV and NBIN, both 1 by default), so a coupling evaluates every size section of every grid cell at once by binding NLEV and NBIN at the mount. The equations are the single-bin ones: an elementwise relation is written on bare names, whose operands esm-spec 4.3.4 aligns by index-set name, and only the reductions and gathers name the cell subscripts k (level) and b (section). The axes are the component's own because pointwise lifting, which would let a single-bin component be mounted per bin, applies to 0-D systems only (esm-spec 10.5).",
     "authors": [
       "EqWeFiC"
     ],
@@ -149,6 +149,17 @@
           ],
           "default": 0.0,
           "description": "The liquid electrolytes ions_to_electrolytes forms for this state (ions_to_electrolytes.esm `elec`)."
+        },
+        "elec_poor": {
+          "type": "parameter",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin",
+            "el"
+          ],
+          "default": 0.0,
+          "description": "The electrolytes this state's liquid would form if it were sulfate-poor: every cation shared among the anions in proportion to their charge equivalents, whatever the liquid's X_T is (ions_to_electrolytes.esm `elec_poor`, formed from the same liquid `a_l`)."
         },
         "water": {
           "type": "parameter",
@@ -587,45 +598,7 @@
             "lev",
             "bin"
           ],
-          "description": "1 when X_T >= xt_poor (MOSAIC: 2.0, not ions_to_electrolytes' 1.9999) or < 0: the estimate pairs ions by equivalent fractions (mesa_estimate_eleliquid's sulfate-poor branch)."
-        },
-        "n_ion": {
-          "type": "unknown",
-          "units": "nmol/m^3",
-          "shape": [
-            "lev",
-            "bin",
-            "ion"
-          ],
-          "description": "Ion amounts for the sulfate-poor pairing of the estimate (`ion` order); its H+ is the anion excess, clipped at zero (FORTRAN_BUGS B30: the Fortran reads an uninitialised H+ in that sum; zero, its value in the fixed build, is written)."
-        },
-        "cation_eq": {
-          "type": "unknown",
-          "units": "nmol/m^3",
-          "shape": [
-            "lev",
-            "bin"
-          ],
-          "description": "Cation charge equivalents of n_ion."
-        },
-        "anion_eq": {
-          "type": "unknown",
-          "units": "nmol/m^3",
-          "shape": [
-            "lev",
-            "bin"
-          ],
-          "description": "Anion charge equivalents of n_ion."
-        },
-        "l_poor": {
-          "type": "unknown",
-          "units": "nmol/m^3",
-          "shape": [
-            "lev",
-            "bin",
-            "el"
-          ],
-          "description": "Sulfate-poor estimate: every pair by equivalent fractions (template ion_pair_electrolyte)."
+          "description": "1 when X_T >= xt_poor or < 0: the liquid is sulfate-poor for the estimate, which then takes the electrolytes of equivalent-fraction pairing, `elec_poor` (mesa_estimate_eleliquid's sulfate-poor branch). MOSAIC's limit is 2.0 here and 1.9999 in ions_to_electrolytes: the two routines carry different literals, so for 1.9999 <= X_T < 2 the liquid's electrolytes are the sulfate-poor ones and this estimate is the sulfate-rich one. Each component therefore keeps its own limit and only the amounts are shared."
         },
         "camsa_e": {
           "type": "unknown",
@@ -788,7 +761,7 @@
             "bin",
             "salt"
           ],
-          "description": "mesa_estimate_eleliquid: the amount of each salt the state's liquid holds as that electrolyte, by MOSAIC's partition of the liquid ions (sulfate-poor: equivalent-fraction pairing; sulfate-rich: the MSA salts, then the sodium and ammonium sulfates by X_T). The amount a salt precipitates from or dissolves into, which sets the size of MOSAIC's per-salt step: the EarthSciIntegrator relax method's `capacity` (D173)."
+          "description": "mesa_estimate_eleliquid: the amount of each salt the state's liquid holds as that electrolyte, by MOSAIC's partition of the liquid ions (sulfate-poor: equivalent-fraction pairing, `elec_poor`; sulfate-rich: the MSA salts, then the sodium and ammonium sulfates by X_T). The amount a salt precipitates from or dissolves into, which sets the size of MOSAIC's per-salt step: the EarthSciIntegrator relax method's `capacity` (D173)."
         },
         "all_solid_salt": {
           "type": "unknown",
@@ -3573,437 +3546,6 @@
           }
         },
         {
-          "lhs": "n_ion",
-          "rhs": {
-            "op": "faq",
-            "output_idx": [
-              "k",
-              "b",
-              "i"
-            ],
-            "args": [],
-            "ranges": {
-              "k": {
-                "from": "lev"
-              },
-              "b": {
-                "from": "bin"
-              },
-              "i": {
-                "from": "ion"
-              }
-            },
-            "expr": {
-              "op": "ifelse",
-              "args": [
-                {
-                  "op": "==",
-                  "args": [
-                    "i",
-                    1
-                  ]
-                },
-                {
-                  "op": "max",
-                  "args": [
-                    {
-                      "op": "-",
-                      "args": [
-                        {
-                          "op": "+",
-                          "args": [
-                            {
-                              "op": "+",
-                              "args": [
-                                {
-                                  "op": "+",
-                                  "args": [
-                                    {
-                                      "op": "*",
-                                      "args": [
-                                        2.0,
-                                        {
-                                          "op": "index",
-                                          "args": [
-                                            "a_l",
-                                            "k",
-                                            "b",
-                                            1
-                                          ]
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "op": "index",
-                                      "args": [
-                                        "a_l",
-                                        "k",
-                                        "b",
-                                        2
-                                      ]
-                                    }
-                                  ]
-                                },
-                                {
-                                  "op": "index",
-                                  "args": [
-                                    "a_l",
-                                    "k",
-                                    "b",
-                                    3
-                                  ]
-                                }
-                              ]
-                            },
-                            {
-                              "op": "index",
-                              "args": [
-                                "a_l",
-                                "k",
-                                "b",
-                                5
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "op": "+",
-                          "args": [
-                            {
-                              "op": "+",
-                              "args": [
-                                {
-                                  "op": "*",
-                                  "args": [
-                                    2.0,
-                                    {
-                                      "op": "index",
-                                      "args": [
-                                        "a_l",
-                                        "k",
-                                        "b",
-                                        7
-                                      ]
-                                    }
-                                  ]
-                                },
-                                {
-                                  "op": "index",
-                                  "args": [
-                                    "a_l",
-                                    "k",
-                                    "b",
-                                    4
-                                  ]
-                                }
-                              ]
-                            },
-                            {
-                              "op": "index",
-                              "args": [
-                                "a_l",
-                                "k",
-                                "b",
-                                6
-                              ]
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    0.0
-                  ]
-                },
-                {
-                  "op": "ifelse",
-                  "args": [
-                    {
-                      "op": "==",
-                      "args": [
-                        "i",
-                        2
-                      ]
-                    },
-                    {
-                      "op": "index",
-                      "args": [
-                        "a_l",
-                        "k",
-                        "b",
-                        4
-                      ]
-                    },
-                    {
-                      "op": "ifelse",
-                      "args": [
-                        {
-                          "op": "==",
-                          "args": [
-                            "i",
-                            3
-                          ]
-                        },
-                        {
-                          "op": "index",
-                          "args": [
-                            "a_l",
-                            "k",
-                            "b",
-                            6
-                          ]
-                        },
-                        {
-                          "op": "ifelse",
-                          "args": [
-                            {
-                              "op": "==",
-                              "args": [
-                                "i",
-                                4
-                              ]
-                            },
-                            {
-                              "op": "index",
-                              "args": [
-                                "a_l",
-                                "k",
-                                "b",
-                                7
-                              ]
-                            },
-                            {
-                              "op": "ifelse",
-                              "args": [
-                                {
-                                  "op": "==",
-                                  "args": [
-                                    "i",
-                                    6
-                                  ]
-                                },
-                                {
-                                  "op": "index",
-                                  "args": [
-                                    "a_l",
-                                    "k",
-                                    "b",
-                                    1
-                                  ]
-                                },
-                                {
-                                  "op": "ifelse",
-                                  "args": [
-                                    {
-                                      "op": "==",
-                                      "args": [
-                                        "i",
-                                        7
-                                      ]
-                                    },
-                                    {
-                                      "op": "index",
-                                      "args": [
-                                        "a_l",
-                                        "k",
-                                        "b",
-                                        2
-                                      ]
-                                    },
-                                    {
-                                      "op": "ifelse",
-                                      "args": [
-                                        {
-                                          "op": "==",
-                                          "args": [
-                                            "i",
-                                            8
-                                          ]
-                                        },
-                                        {
-                                          "op": "index",
-                                          "args": [
-                                            "a_l",
-                                            "k",
-                                            "b",
-                                            3
-                                          ]
-                                        },
-                                        {
-                                          "op": "ifelse",
-                                          "args": [
-                                            {
-                                              "op": "==",
-                                              "args": [
-                                                "i",
-                                                9
-                                              ]
-                                            },
-                                            {
-                                              "op": "index",
-                                              "args": [
-                                                "a_l",
-                                                "k",
-                                                "b",
-                                                5
-                                              ]
-                                            },
-                                            0.0
-                                          ]
-                                        }
-                                      ]
-                                    }
-                                  ]
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      ]
-                    }
-                  ]
-                }
-              ]
-            }
-          }
-        },
-        {
-          "lhs": "cation_eq",
-          "rhs": {
-            "op": "faq",
-            "output_idx": [
-              "k",
-              "b"
-            ],
-            "args": [],
-            "ranges": {
-              "k": {
-                "from": "lev"
-              },
-              "b": {
-                "from": "bin"
-              }
-            },
-            "expr": {
-              "op": "faq",
-              "output_idx": [],
-              "reduce": "+",
-              "args": [],
-              "ranges": {
-                "i": [
-                  1,
-                  4
-                ]
-              },
-              "expr": {
-                "op": "*",
-                "args": [
-                  {
-                    "op": "index",
-                    "args": [
-                      "n_ion",
-                      "k",
-                      "b",
-                      "i"
-                    ]
-                  },
-                  {
-                    "op": "index",
-                    "args": [
-                      "tp.z_ion",
-                      "i"
-                    ]
-                  }
-                ]
-              }
-            }
-          }
-        },
-        {
-          "lhs": "anion_eq",
-          "rhs": {
-            "op": "faq",
-            "output_idx": [
-              "k",
-              "b"
-            ],
-            "args": [],
-            "ranges": {
-              "k": {
-                "from": "lev"
-              },
-              "b": {
-                "from": "bin"
-              }
-            },
-            "expr": {
-              "op": "faq",
-              "output_idx": [],
-              "reduce": "+",
-              "args": [],
-              "ranges": {
-                "i": [
-                  5,
-                  9
-                ]
-              },
-              "expr": {
-                "op": "*",
-                "args": [
-                  {
-                    "op": "index",
-                    "args": [
-                      "n_ion",
-                      "k",
-                      "b",
-                      "i"
-                    ]
-                  },
-                  {
-                    "op": "index",
-                    "args": [
-                      "tp.z_ion",
-                      "i"
-                    ]
-                  }
-                ]
-              }
-            }
-          }
-        },
-        {
-          "lhs": "l_poor",
-          "rhs": {
-            "op": "faq",
-            "output_idx": [
-              "k",
-              "b",
-              "e"
-            ],
-            "args": [],
-            "ranges": {
-              "k": {
-                "from": "lev"
-              },
-              "b": {
-                "from": "bin"
-              },
-              "e": {
-                "from": "el"
-              }
-            },
-            "expr": {
-              "op": "apply_expression_template",
-              "args": [],
-              "name": "ion_pair_electrolyte",
-              "bindings": {
-                "e": "e",
-                "k": "k",
-                "b": "b"
-              }
-            }
-          }
-        },
-        {
           "lhs": "camsa_e",
           "rhs": {
             "op": "faq",
@@ -5759,7 +5301,7 @@
                 {
                   "op": "index",
                   "args": [
-                    "l_poor",
+                    "elec_poor",
                     "k",
                     "b",
                     "e"
@@ -5986,7 +5528,7 @@
       "tests": [
         {
           "id": "hand_nh4no3_nacl70_c1_it1",
-          "description": "Covers: all_liquid_1, all_solid_0, undersat_no_solid. Source: hand-specified bin 'nh4no3_nacl70' (sulfate-free NH4NO3 + NaCl (X_T = -1): the sodium/nitrate/chloride salts; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: all_liquid_1, all_solid_0, undersat_no_solid. Source: hand-specified bin 'nh4no3_nacl70' (sulfate-free NH4NO3 + NaCl (X_T = -1): the sodium/nitrate/chloride salts; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -6178,6 +5720,34 @@
             ],
             "caso4": 0.0,
             "elec_l": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.3333333333333333,
+                  0.6666666666666666,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.6666666666666665,
+                  0.3333333333333333,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
               [
                 [
                   0.0,
@@ -8787,7 +8357,7 @@
         },
         {
           "id": "hand_nh4no3_nacl55_c1_it1",
-          "description": "Covers: flux_pos_nh4cl. Source: hand-specified bin 'nh4no3_nacl55' (the same at rh 0.55: a mixed particle with solid NaCl; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: flux_pos_nh4cl. Source: hand-specified bin 'nh4no3_nacl55' (the same at rh 0.55: a mixed particle with solid NaCl; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -8979,6 +8549,34 @@
             ],
             "caso4": 0.0,
             "elec_l": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.3333333333333333,
+                  0.6666666666666666,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.6666666666666665,
+                  0.3333333333333333,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
               [
                 [
                   0.0,
@@ -11588,7 +11186,7 @@
         },
         {
           "id": "hand_nh4no3_nacl55_c1_it3",
-          "description": "Covers: flux_neg_nh4cl. Source: hand-specified bin 'nh4no3_nacl55' (the same at rh 0.55: a mixed particle with solid NaCl; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 3: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: flux_neg_nh4cl. Source: hand-specified bin 'nh4no3_nacl55' (the same at rh 0.55: a mixed particle with solid NaCl; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 3: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -11780,6 +11378,34 @@
             ],
             "caso4": 0.0,
             "elec_l": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.2613088665663148,
+                  0.4461826809541305,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.7386911334336852,
+                  0.26130886656631486,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
               [
                 [
                   0.0,
@@ -14179,7 +13805,7 @@
         },
         {
           "id": "hand_nh4no3_nacl55_c1_it4",
-          "description": "Covers: all_liquid_0. Source: hand-specified bin 'nh4no3_nacl55' (the same at rh 0.55: a mixed particle with solid NaCl; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 4: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: all_liquid_0. Source: hand-specified bin 'nh4no3_nacl55' (the same at rh 0.55: a mixed particle with solid NaCl; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 4: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -14371,6 +13997,34 @@
             ],
             "caso4": 0.0,
             "elec_l": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.261581829630753,
+                  0.446910567028307,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.7384181703692471,
+                  0.26158182963075294,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
               [
                 [
                   0.0,
@@ -16770,7 +16424,7 @@
         },
         {
           "id": "hand_na2so4_rich_c1_it1",
-          "description": "Covers: flux_pos_na2so4. Source: hand-specified bin 'na2so4_rich' (sulfate-rich with sodium only, X_T = 1.5 (estimate: no NH4, X_T > 1); chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: flux_pos_na2so4. Source: hand-specified bin 'na2so4_rich' (sulfate-rich with sodium only, X_T = 1.5 (estimate: no NH4, X_T > 1); chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -16972,6 +16626,34 @@
                   0.0,
                   0.0,
                   1.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.5,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -19361,7 +19043,7 @@
         },
         {
           "id": "hand_na2so4_rich_c1_it3",
-          "description": "Covers: flux_neg_na2so4. Source: hand-specified bin 'na2so4_rich' (sulfate-rich with sodium only, X_T = 1.5 (estimate: no NH4, X_T > 1); chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 3: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: flux_neg_na2so4. Source: hand-specified bin 'na2so4_rich' (sulfate-rich with sodium only, X_T = 1.5 (estimate: no NH4, X_T > 1); chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 3: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -19564,6 +19246,34 @@
                   0.0,
                   0.0681651552270094,
                   0.9318348447729907,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.5681651552270094,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -21952,7 +21662,7 @@
         },
         {
           "id": "hand_lvc_na_195_c1_it1",
-          "description": "Covers: flux_pos_nh4so4. Source: hand-specified bin 'lvc_na_195' (sulfate-rich X_T = 1.95: letovicite + sulfate in ions_to_electrolytes; estimate X_NH4 >= 5/3; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: flux_pos_nh4so4. Source: hand-specified bin 'lvc_na_195' (sulfate-rich X_T = 1.95: letovicite + sulfate in ions_to_electrolytes; estimate X_NH4 >= 5/3; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -22154,6 +21864,34 @@
                   0.0,
                   0.04615384615384617,
                   0.002564102564102555,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  1.9000000000000001,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.05000000000000001,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -24543,7 +24281,7 @@
         },
         {
           "id": "hand_caso4_h2so4_c1_it1",
-          "description": "Covers: all_solid_1, no_salt. Source: hand-specified bin 'caso4_h2so4' (sulfate with calcium only: CaSO4 is no salt, so mass_dry_salt = 0; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: all_solid_1, no_salt. Source: hand-specified bin 'caso4_h2so4' (sulfate with calcium only: CaSO4 is no salt, so mass_dry_salt = 0; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -24753,6 +24491,34 @@
                   0.0,
                   0.0,
                   1.5,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -27121,7 +26887,7 @@
         },
         {
           "id": "hand_ca_liquid70_c1_it1",
-          "description": "Covers: calcium. Source: hand-specified bin 'ca_liquid70' (sulfate-free with calcium: Ca(NO3)2 / CaCl2 dissolved, the calcium heaviside conditions; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: calcium. Source: hand-specified bin 'ca_liquid70' (sulfate-free with calcium: Ca(NO3)2 / CaCl2 dissolved, the calcium heaviside conditions; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -27313,6 +27079,34 @@
             ],
             "caso4": 0.0,
             "elec_l": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.8,
+                  0.2,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.4,
+                  0.1,
+                  0.39999999999999997,
+                  0.10000000000000002,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
               [
                 [
                   0.0,
@@ -29712,7 +29506,7 @@
         },
         {
           "id": "hand_ca_liquid45_c1_it1",
-          "description": "Covers: flux_pos_nano3. Source: hand-specified bin 'ca_liquid45' (the same with a little sulfate at rh 0.45; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: flux_pos_nano3. Source: hand-specified bin 'ca_liquid45' (the same with a little sulfate at rh 0.45; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -29904,6 +29698,34 @@
             ],
             "caso4": 0.0,
             "elec_l": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.9523809523809523,
+                  0.047619047619047665,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.47619047619047616,
+                  0.023809523809523832,
+                  0.28571428571428564,
+                  0.014285714285714297,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
               [
                 [
                   0.0,
@@ -32303,7 +32125,7 @@
         },
         {
           "id": "hand_ca_liquid45_c1_it3",
-          "description": "Covers: flux_neg_nano3. Source: hand-specified bin 'ca_liquid45' (the same with a little sulfate at rh 0.45; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 3: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: flux_neg_nano3. Source: hand-specified bin 'ca_liquid45' (the same with a little sulfate at rh 0.45; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 3: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -32495,6 +32317,34 @@
             ],
             "caso4": 0.0,
             "elec_l": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.9514011666481202,
+                  0.048598833351879756,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.4354206964939019,
+                  0.022241866636992486,
+                  0.28542034999443605,
+                  0.014579650005563926,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
               [
                 [
                   0.0,
@@ -34894,7 +34744,7 @@
         },
         {
           "id": "hand_nacl_nh4no3_80_c1_it1",
-          "description": "Covers: crustal_solids_liquid. Source: hand-specified bin 'nacl_nh4no3_80' (NaCl + NH4NO3 with crustal dust (OIN) at rh 0.80; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: crustal_solids_liquid. Source: hand-specified bin 'nacl_nh4no3_80' (NaCl + NH4NO3 with crustal dust (OIN) at rh 0.80; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -35086,6 +34936,34 @@
             ],
             "caso4": 0.0,
             "elec_l": [
+              [
+                [
+                  0.04000000000000001,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.4,
+                  0.52,
+                  0.06000000000000001,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.6,
+                  0.7799999999999999,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
               [
                 [
                   0.04000000000000001,
@@ -37485,7 +37363,7 @@
         },
         {
           "id": "hand_ca_nacl_45_c1_it1",
-          "description": "Covers: ca_blocks_absent, flux_pos_nacl. Source: hand-specified bin 'ca_nacl_45' (Ca(NO3)2-dominated liquid with NaCl: with calcium dissolved, salts absent from the totals are not allowed to exchange; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: ca_blocks_absent, flux_pos_nacl. Source: hand-specified bin 'ca_nacl_45' (Ca(NO3)2-dominated liquid with NaCl: with calcium dissolved, salts absent from the totals are not allowed to exchange; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -37677,6 +37555,34 @@
             ],
             "caso4": 0.0,
             "elec_l": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.8,
+                  0.2,
+                  1.5999999999999999,
+                  0.4000000000000001,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
               [
                 [
                   0.0,
@@ -40076,7 +39982,7 @@
         },
         {
           "id": "hand_ca_mix_35_c1_it12",
-          "description": "Covers: flux_neg_nacl. Source: hand-specified bin 'ca_mix_35' (Ca(NO3)2 / CaCl2 with NaCl and NH4Cl at rh 0.35: a salt under 1% of the liquid is not allowed to exchange; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 12: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: flux_neg_nacl. Source: hand-specified bin 'ca_mix_35' (Ca(NO3)2 / CaCl2 with NaCl and NH4Cl at rh 0.35: a salt under 1% of the liquid is not allowed to exchange; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 12: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -40268,6 +40174,34 @@
             ],
             "caso4": 0.0,
             "elec_l": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.21527592083334937,
+                  0.02864339069319366,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.2544431926543373,
+                  0.03385476530867401,
+                  1.7651404432561566,
+                  0.23485955674384335,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
               [
                 [
                   0.0,
@@ -42667,7 +42601,7 @@
         },
         {
           "id": "hand_ca_mix_35_c1_it15",
-          "description": "Covers: ca_blocks_small_liquid. Source: hand-specified bin 'ca_mix_35' (Ca(NO3)2 / CaCl2 with NaCl and NH4Cl at rh 0.35: a salt under 1% of the liquid is not allowed to exchange; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 15: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: ca_blocks_small_liquid. Source: hand-specified bin 'ca_mix_35' (Ca(NO3)2 / CaCl2 with NaCl and NH4Cl at rh 0.35: a salt under 1% of the liquid is not allowed to exchange; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 15: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -42859,6 +42793,34 @@
             ],
             "caso4": 0.0,
             "elec_l": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.19341518444959277,
+                  0.024490279886953372,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.2561426999571816,
+                  0.03243285386720062,
+                  1.7752210577966132,
+                  0.22477894220338715,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
               [
                 [
                   0.0,
@@ -45258,7 +45220,7 @@
         },
         {
           "id": "hand_na_excess_m5_c1_it1",
-          "description": "Covers: charge_h_negative. Source: hand-specified bin 'na_excess_m5' (the same sodium excess with the electrolytes given (mode 5): conform_electrolytes rebalances the totals, so only a given set reaches mesa_ptc with a negative charge-balance H+, which mesa_ptc clips; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: charge_h_negative. Source: hand-specified bin 'na_excess_m5' (the same sodium excess with the electrolytes given (mode 5): conform_electrolytes rebalances the totals, so only a given set reaches mesa_ptc with a negative charge-balance H+, which mesa_ptc clips; chem170_scm/mesa64/make_mesa_hand.py), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 290.0,
             "aer_t": [
@@ -45450,6 +45412,34 @@
             ],
             "caso4": 0.0,
             "elec_l": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.3149512459371614,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.041628959276018,
+                  1.0604865220249835,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
               [
                 [
                   0.0,
@@ -47849,7 +47839,7 @@
         },
         {
           "id": "col_s1_lev1_bin6_c1_m1_it1",
-          "description": "Covers: crustal_solids_mixed. Source: chem170 column hand-off, step 1 level 1 bin 6 slot 1 (aerosol_phase_state path 126), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: crustal_solids_mixed. Source: chem170 column hand-off, step 1 level 1 bin 6 slot 1 (aerosol_phase_state path 126), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 306.1650695800781,
             "aer_t": [
@@ -48052,6 +48042,34 @@
                   0.0,
                   0.012774027078313514,
                   0.06472101031113613,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.36408265837803244,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.05152154577303833,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -50440,7 +50458,7 @@
         },
         {
           "id": "col_s1_lev40_bin1_c1_m1_it1",
-          "description": "Covers: flux_pos_lvcite. Source: chem170 column hand-off, step 1 level 40 bin 1 slot 1 (aerosol_phase_state path 526), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: flux_pos_lvcite. Source: chem170 column hand-off, step 1 level 40 bin 1 slot 1 (aerosol_phase_state path 526), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 263.89263916015625,
             "aer_t": [
@@ -50643,6 +50661,34 @@
                   0.0,
                   3.833646754028784e-18,
                   1.978137295365333e-11,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.013493237558391219,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  9.8906922272968e-12,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -53031,7 +53077,7 @@
         },
         {
           "id": "col_s1_lev40_bin1_c1_m1_it3",
-          "description": "Covers: flux_neg_lvcite. Source: chem170 column hand-off, step 1 level 40 bin 1 slot 1 (aerosol_phase_state path 526), mesa_ptc call 1, pass 3: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: flux_neg_lvcite. Source: chem170 column hand-off, step 1 level 40 bin 1 slot 1 (aerosol_phase_state path 526), mesa_ptc call 1, pass 3: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 263.89263916015625,
             "aer_t": [
@@ -53241,6 +53287,34 @@
                   0.0,
                   0.0,
                   0.0009298436211659865,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.012098464281644355,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  9.8906922272968e-12,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -55622,7 +55696,7 @@
         },
         {
           "id": "col_s1_lev46_bin6_c1_m1_it2",
-          "description": "Covers: flux_neg_nh4so4. Source: chem170 column hand-off, step 1 level 46 bin 6 slot 1 (aerosol_phase_state path 626), mesa_ptc call 1, pass 2: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: flux_neg_nh4so4. Source: chem170 column hand-off, step 1 level 46 bin 6 slot 1 (aerosol_phase_state path 626), mesa_ptc call 1, pass 2: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 250.17967224121094,
             "aer_t": [
@@ -55825,6 +55899,34 @@
                   0.0,
                   0.009746377371634274,
                   0.07368852094010869,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.3136975828398273,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.051463826527505765,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -58213,7 +58315,7 @@
         },
         {
           "id": "col_s1_lev46_bin6_c1_m1_it3",
-          "description": "Covers: snap_nh4so4. Source: chem170 column hand-off, step 1 level 46 bin 6 slot 1 (aerosol_phase_state path 626), mesa_ptc call 1, pass 3: the state mesa_ptc started this pass from. mesa_dissolve_small_salt snapped nh4so4 on this pass: its rate is asserted as the taped S - 1 (the snap is solver), and the solid-mass flags are not asserted (the Fortran forms them after the snap). Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: snap_nh4so4. Source: chem170 column hand-off, step 1 level 46 bin 6 slot 1 (aerosol_phase_state path 626), mesa_ptc call 1, pass 3: the state mesa_ptc started this pass from. mesa_dissolve_small_salt snapped nh4so4 on this pass: its rate is asserted as the taped S - 1 (the snap is solver), and the solid-mass flags are not asserted (the Fortran forms them after the snap). Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 250.17967224121094,
             "aer_t": [
@@ -58423,6 +58525,34 @@
                   0.0,
                   0.0,
                   0.02483865415998517,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.1726489031416047,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.051463826527505765,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -60568,7 +60698,7 @@
         },
         {
           "id": "col_s1_lev48_bin5_c1_m1_it1",
-          "description": "Covers: flux_pos_nh4hso4. Source: chem170 column hand-off, step 1 level 48 bin 5 slot 1 (aerosol_phase_state path 1626), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: flux_pos_nh4hso4. Source: chem170 column hand-off, step 1 level 48 bin 5 slot 1 (aerosol_phase_state path 1626), mesa_ptc call 1, pass 1: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 244.42428588867188,
             "aer_t": [
@@ -60771,6 +60901,34 @@
                   0.0,
                   3.525384590643542e-05,
                   0.007863327719769879,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.8966890487089156,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0039845446287445924,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -63159,7 +63317,7 @@
         },
         {
           "id": "col_s1_lev48_bin5_c1_m1_it3",
-          "description": "Covers: flux_neg_nh4hso4. Source: chem170 column hand-off, step 1 level 48 bin 5 slot 1 (aerosol_phase_state path 1626), mesa_ptc call 1, pass 3: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: flux_neg_nh4hso4. Source: chem170 column hand-off, step 1 level 48 bin 5 slot 1 (aerosol_phase_state path 1626), mesa_ptc call 1, pass 3: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 244.42428588867188,
             "aer_t": [
@@ -63369,6 +63527,34 @@
                   0.0,
                   0.0,
                   0.30713369519731626,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.303150946386058,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0039845446287445924,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -65750,7 +65936,7 @@
         },
         {
           "id": "col_s1_lev48_bin5_c1_m1_it16",
-          "description": "Covers: snap_nh4hso4. Source: chem170 column hand-off, step 1 level 48 bin 5 slot 1 (aerosol_phase_state path 1626), mesa_ptc call 1, pass 16: the state mesa_ptc started this pass from. mesa_dissolve_small_salt snapped nh4hso4 on this pass: its rate is asserted as the taped S - 1 (the snap is solver), and the solid-mass flags are not asserted (the Fortran forms them after the snap). Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: snap_nh4hso4. Source: chem170 column hand-off, step 1 level 48 bin 5 slot 1 (aerosol_phase_state path 1626), mesa_ptc call 1, pass 16: the state mesa_ptc started this pass from. mesa_dissolve_small_salt snapped nh4hso4 on this pass: its rate is asserted as the taped S - 1 (the snap is solver), and the solid-mass flags are not asserted (the Fortran forms them after the snap). Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 244.42428588867188,
             "aer_t": [
@@ -65960,6 +66146,34 @@
                   0.0,
                   0.0,
                   0.417783016959051,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.2560894860172798,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0039845446287445924,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -68105,7 +68319,7 @@
         },
         {
           "id": "col_s1_lev49_bin1_c2_m2_it80",
-          "description": "The state of the 80th and last pass of a call mesa_ptc does not converge (it then calls the bin mixed): the residual there is what its 80-pass cap leaves. Source: chem170 column hand-off, step 1 level 49 bin 1 slot 2 (aerosol_phase_state path 8136), mesa_ptc call 2, pass 80: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "The state of the 80th and last pass of a call mesa_ptc does not converge (it then calls the bin mixed): the residual there is what its 80-pass cap leaves. Source: chem170 column hand-off, step 1 level 49 bin 1 slot 2 (aerosol_phase_state path 8136), mesa_ptc call 2, pass 80: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 241.22348022460938,
             "aer_t": [
@@ -68315,6 +68529,34 @@
                   0.0,
                   0.0,
                   0.0030220866982782605,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.0012850601746289617,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  9.88898103708983e-12,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -70696,7 +70938,7 @@
         },
         {
           "id": "col_s1_lev50_bin1_c2_m1_it80",
-          "description": "The state of the 80th and last pass of a call mesa_ptc does not converge (it then calls the bin mixed): the residual there is what its 80-pass cap leaves. Source: chem170 column hand-off, step 1 level 50 bin 1 slot 2 (aerosol_phase_state path 8136), mesa_ptc call 1, pass 80: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "The state of the 80th and last pass of a call mesa_ptc does not converge (it then calls the bin mixed): the residual there is what its 80-pass cap leaves. Source: chem170 column hand-off, step 1 level 50 bin 1 slot 2 (aerosol_phase_state path 8136), mesa_ptc call 1, pass 80: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 237.75926208496094,
             "aer_t": [
@@ -70906,6 +71148,34 @@
                   0.0,
                   0.0,
                   0.0009894150117616823,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.0003268700376508251,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  9.888766913046213e-12,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -73287,7 +73557,7 @@
         },
         {
           "id": "col_s1_lev51_bin1_c2_m1_it76",
-          "description": "Covers: mass_frac_just_below. Source: chem170 column hand-off, step 1 level 51 bin 1 slot 2 (aerosol_phase_state path 8136), mesa_ptc call 1, pass 76: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: mass_frac_just_below. Source: chem170 column hand-off, step 1 level 51 bin 1 slot 2 (aerosol_phase_state path 8136), mesa_ptc call 1, pass 76: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 233.9814910888672,
             "aer_t": [
@@ -73497,6 +73767,34 @@
                   0.0,
                   0.0,
                   0.0007044591326192312,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.00013259171186999832,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  9.888585473891506e-12,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -75878,7 +76176,7 @@
         },
         {
           "id": "col_s60_lev57_bin2_c1_m1_it74",
-          "description": "Covers: mass_frac_just_above. Source: chem170 column hand-off, step 60 level 57 bin 2 slot 1 (aerosol_phase_state path 7416), mesa_ptc call 1, pass 74: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: mass_frac_just_above. Source: chem170 column hand-off, step 60 level 57 bin 2 slot 1 (aerosol_phase_state path 7416), mesa_ptc call 1, pass 74: the state mesa_ptc started this pass from. Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 233.0,
             "aer_t": [
@@ -76088,6 +76386,34 @@
                   0.0,
                   0.0,
                   0.004219501994975408,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.0002697430682196966,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  6.003982443238817e-09,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -78456,7 +78782,7 @@
         },
         {
           "id": "col_s230_lev57_bin2_c1_m1_it63",
-          "description": "Covers: snap_lvcite. Source: chem170 column hand-off, step 230 level 57 bin 2 slot 1 (aerosol_phase_state path 6616), mesa_ptc call 1, pass 63: the state mesa_ptc started this pass from. mesa_dissolve_small_salt snapped lvcite on this pass: its rate is asserted as the taped S - 1 (the snap is solver), and the solid-mass flags are not asserted (the Fortran forms them after the snap). Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record); expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
+          "description": "Covers: snap_lvcite. Source: chem170 column hand-off, step 230 level 57 bin 2 slot 1 (aerosol_phase_state path 6616), mesa_ptc call 1, pass 63: the state mesa_ptc started this pass from. mesa_dissolve_small_salt snapped lvcite on this pass: its rate is asserted as the taped S - 1 (the snap is solver), and the solid-mass flags are not asserted (the Fortran forms them after the snap). Inputs: the pass's starting solid (TOP record) and the ions_to_electrolytes / water / activity results at it (THERM record), with the sulfate-poor pairing of its liquid ions; expected: S, phi, the rate and the liquid fractions (FLUX record), the mass balance against the TOP record's own solid and liquid ions, keq_sl / jsalt_present / dry masses (ENTRY record) and the phase flags (mesa_convergence_criterion). Real64 MESA tape (WRF's own compiled mesa_ptc via kernels/mosaic_therm_driver, WRF fork earthsciml-instrumented-chem170); rel 1e-9, amounts with an absolute floor of 1e-12 of the bin's largest total species amount (the round-off of a total-minus-solid difference), flags exactly.",
           "parameter_overrides": {
             "t_k": 233.0,
             "aer_t": [
@@ -78666,6 +78992,34 @@
                   0.0,
                   0.0,
                   0.006925698486677511,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.0015240547990246905,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  5.985578741195654e-09,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -81030,6 +81384,34 @@
                 ]
               ]
             ],
+            "elec_poor": [
+              [
+                [
+                  0.012211740704718869,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  9.890692227296798e-12,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
             "water": 2.2986183678482e-12,
             "activity": [
               [
@@ -81712,6 +82094,34 @@
                   0.0,
                   0.0,
                   0.08553488181852466,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.0851823079439592,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.05228662751844629,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -82412,6 +82822,34 @@
                 ]
               ]
             ],
+            "elec_poor": [
+              [
+                [
+                  0.02239910749301227,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  6.045543620382938e-09,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
             "water": 1.1344326115245394e-11,
             "activity": [
               [
@@ -83087,6 +83525,34 @@
                   0.0,
                   0.0109427294508109,
                   0.07165469455625369,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.34341920790929853,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.05224144145434319,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -83794,6 +84260,34 @@
                 ]
               ]
             ],
+            "elec_poor": [
+              [
+                [
+                  0.17447773201881467,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0038707878739363028,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
             "water": 2.5232591085874953e-11,
             "activity": [
               [
@@ -84476,6 +84970,34 @@
                   0.0,
                   0.0,
                   0.08918631693945388,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.17447773201881614,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0038707878739363028,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -85176,6 +85698,34 @@
                 ]
               ]
             ],
+            "elec_poor": [
+              [
+                [
+                  0.023603238451796217,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  5.959051510259832e-09,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
             "water": 7.015875771502962e-12,
             "activity": [
               [
@@ -85858,6 +86408,34 @@
                   0.0,
                   0.0,
                   0.010196256253178748,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.011104153740999545,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.3456079530725683e-06,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -86558,6 +87136,34 @@
                 ]
               ]
             ],
+            "elec_poor": [
+              [
+                [
+                  0.06638567948626273,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.393301991231659e-06,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
             "water": 3.290541406298951e-11,
             "activity": [
               [
@@ -87240,6 +87846,34 @@
                   0.0,
                   0.0,
                   0.02004290488779188,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.04730327120773404,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.003870082309745966,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
@@ -87940,6 +88574,34 @@
                 ]
               ]
             ],
+            "elec_poor": [
+              [
+                [
+                  0.11538120931488494,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0038627878849418723,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
             "water": 2.0592496839031296e-11,
             "activity": [
               [
@@ -88622,6 +89284,34 @@
                   0.0,
                   0.0,
                   0.024312314850700036,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_poor": [
+              [
+                [
+                  0.06948086804697207,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0038666071951572074,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
                   0.0,
                   0.0,
                   0.0,
