@@ -19,6 +19,10 @@ Every state of the plan starts a step from a declared source (2026-12-19):
     step's start; a free step our end value of the step before plus WRF-Chem's change between its chemistry steps.
   - DEFAULT_START: the states that may start from the case's default, each with its reason. A state of kind
     "written" must be written before anything reads it in the step, and the driver checks that on the plan.
+  - Our own end value of the step before: the states of DEFAULT_START that a leaf's frozen value reads before anything
+    writes them in the step (held_reads; in tolerance mode Kelvin.aw and Mesa.e_salt, which the frozen deposition
+    velocity reads through the particles' wet size). A run of one plan over many steps keeps them in the same way.
+    WRF-Chem has no value for them, so a reset step and a free run's first step start them from the default.
 The driver refuses a plan with a state in neither, before it runs a step.
 """
 import json
@@ -51,12 +55,13 @@ DEFAULT_START = {
     "Aerosol.phase_solid_sub": ("written", "phase_jsolid writes it at each ASTEM sub-step's start"),
     "Aerosol.water_out": ("written", ("without MSRUN_CARRY_WATER: ASTEM's water diagnostic writes it first (tolerance "
                                       "mode); the WRF-Chem-rule mode reads it first and carries it")),
-    "Kelvin.aw": ("written", "kelvin_start writes the Kelvin solve's start at ASTEM's entry"),
+    "Kelvin.aw": ("written", "kelvin_start writes the Kelvin solve's start at ASTEM's entry (held_reads: a free run of the "
+                             "tolerance mode carries it)"),
     "Aerosol.r_solid": ("start", ("0, MOSAIC's (aer(:, jsolid) is rebuilt at every call); in WRF-Chem-rule mode "
                                   "phase_jsolid writes it at each sub-step, in tolerance mode it has no tendency "
                                   "(Aerosol.substep_phase_held = 0)")),
     "Mesa.e_salt": ("start", ("0, MOSAIC's start of MESA: every hand-off starts with no salt solid "
-                              "(couplings/mosaic_mesa_equilibrium.esm)")),
+                              "(couplings/mosaic_mesa_equilibrium.esm); a free run of the tolerance mode carries it (held_reads)")),
     "MesaIon.ion_mult": ("start", "0, the shared-ion multipliers' start of every MESA solve (tolerance mode)"),
 }
 
@@ -77,10 +82,46 @@ def plan_states(plan):
     return set().union(*(o.get("writes", []) for o in ops.values()))
 
 
+def _equations(doc):
+    """name -> the names its equation in a derived document reads."""
+    eq = {}
+    for m in json.loads(doc.read_text())["models"].values():
+        for e in m.get("equations", []):
+            if isinstance(e.get("lhs"), str):
+                eq[e["lhs"]] = set()
+                _names(e["rhs"], eq[e["lhs"]])
+    return eq
+
+
+def _follow(eq, names):
+    """What the names depend on, followed through the equations eq to the names that have none."""
+    out, todo, seen = set(), list(names), set()
+    while todo:
+        x = todo.pop()
+        if x not in seen:
+            seen.add(x)
+            if x in eq:
+                todo += eq[x]
+            else:
+                out.add(x)
+    return out
+
+
+def held_reads(plan, name):
+    """The states that the frozen values (`freeze`) of leaf <name> depend on. The plan evaluates them in a document of
+    their own, <name>.held.esm, and the operator's `reads` names the frozen value, not these states."""
+    doc = Path(plan) / "derived" / f"{name}.held.esm"
+    if not doc.exists():
+        return set()
+    eq = _equations(doc)
+    return _follow(eq, eq) & plan_states(plan)
+
+
 def first_reads(plan):
-    """The states whose value at a step's start is read before anything writes it, in the plan's schedule order:
+    """(read, held): the states whose value at a step's start is read before anything writes it, in the plan's schedule order:
     a leaf reads every state it integrates and every variable it reads; a map reads what its source expressions
-    reference, followed through the map document's own equations (the variable it overwrites included)."""
+    reference, followed through the map document's own equations (the variable it overwrites included). held: those
+    of them that a leaf's frozen value reads (held_reads)."""
     plan = Path(plan)
     p = json.loads((plan / "plan.json").read_text())
     ops = p["operators"]
@@ -100,35 +141,25 @@ def first_reads(plan):
                     walk(n[k])
     walk(p["schedule"])
     states = plan_states(plan)
-    touched, read = set(), set()
+    touched, read, held = set(), set(), set()
     for kind, name in order:
         o = ops[name]
         if kind == "leaf":
-            r, w = set(o.get("reads", [])) | set(o.get("writes", [])), set()
+            h = held_reads(plan, name)
+            held |= h - touched
+            r, w = set(o.get("reads", [])) | set(o.get("writes", [])) | h, set()
         else:
-            eq = {}
-            for m in json.loads((plan / "derived" / f"{name}.map.esm").read_text())["models"].values():
-                for e in m.get("equations", []):
-                    if isinstance(e.get("lhs"), str):
-                        eq[e["lhs"]] = set()
-                        _names(e["rhs"], eq[e["lhs"]])
-            r, todo, seen = set(o.get("reads", [])), list(o["map"].values()), set()
-            while todo:
-                x = todo.pop()
-                if x not in seen:
-                    seen.add(x)
-                    if x in eq:
-                        todo += eq[x]
-                    else:
-                        r.add(x)
+            r = set(o.get("reads", [])) | _follow(_equations(plan / "derived" / f"{name}.map.esm"), o["map"].values())
             w = set(o["map"])
         read |= (r & states) - touched
         touched |= (r | w) & states
-    return read
+    return read, held
 
 
 def check_sources(plan, vals):
-    """Refuse a plan with a state that has no declared start (see the module's docstring)."""
+    """Refuse a plan with a state that has no declared start (see the module's docstring). Returns the states that start
+    from the case's default at every step, with their DEFAULT_START entries, and the sorted list of those that a free
+    run carries from its own step before."""
     states = plan_states(plan)
     sourced = states & set(vals)
     rest = states - sourced
@@ -136,12 +167,13 @@ def check_sources(plan, vals):
     if unknown:
         raise SystemExit(f"{plan}: states with no declared start, neither set from WRF-Chem nor in msrun.py's "
                          f"DEFAULT_START: {', '.join(unknown)}")
-    read = first_reads(plan)
-    bad = sorted(s for s in rest if DEFAULT_START[s][0] == "written" and s in read)
+    read, held = first_reads(plan)
+    carried = rest & held
+    bad = sorted(s for s in rest - carried if DEFAULT_START[s][0] == "written" and s in read)
     if bad:
         raise SystemExit(f"{plan}: states that start from the case's default but are read before anything writes "
                          f"them: {', '.join(bad)} (DEFAULT_START allows them only when written first)")
-    return {s: DEFAULT_START[s] for s in sorted(rest)}
+    return {s: DEFAULT_START[s] for s in sorted(rest - carried)}, sorted(carried)
 
 
 def wrf_start(K, mw):
@@ -305,8 +337,9 @@ class Server:
         self.log.close()
 
 
-def end_state(outjson, K, mw):
-    """Our state at the end of step K in WRF's units (gas ppmv, aerosol mol/mol, 1/mol)."""
+def end_state(outjson, K, mw, carried=()):
+    """Our state at the end of step K in WRF's units (gas ppmv, aerosol mol/mol, 1/mol); the states of `carried` in the
+    plan's units, under "carry"."""
     r = json.load(open(outjson))
     st = r["states"]
     conv = sd.conv_of(K)
@@ -323,6 +356,10 @@ def end_state(outjson, K, mw):
     if "Aerosol.hysw_out" in st:
         out["hysw"] = np.asarray(st["Aerosol.hysw_out"][-1]).reshape((nl, 8), order="F")
         out["hysw0"] = np.asarray(st["Aerosol.hysw_out"][0]).reshape((nl, 8), order="F")
+    out["carry"] = {}
+    for k in carried:   # shape [lev], [lev, bin] or [lev, bin, component]
+        x = np.asarray(st[k][-1])
+        out["carry"][k] = x.reshape({nl: (nl,), nl * 8: (nl, 8)}.get(x.size, (nl, 8, -1)), order="F")
     # case-only stage snapshots (case/add_stage_snapshots.py): Aerosol.snap_<stage>_<r|n>, written by maps mid-step
     for k, v in st.items():
         if k.startswith("Aerosol.snap_"):
@@ -381,6 +418,7 @@ def run(case, plan, K0, N, mode, outdir):
                 prev["water"] = z["water"]
             if "hysw" in z.files:
                 prev["hysw"] = z["hysw"]
+            prev["carry"] = {k[6:]: z[k] for k in z.files if k.startswith("carry_")}
             print(f"step {K} {mode}: kept from an earlier job", flush=True)
             continue
         ws = wrf_start(K, mw)
@@ -412,10 +450,20 @@ def run(case, plan, K0, N, mode, outdir):
             print(f"step {K} {mode}: START has {neg['count']} negative values, most negative {neg['min']:.3e} ({neg['where']})", flush=True)
         vals = start_values(K, st, mw, set_hysw_out)
         if not checked:
-            defaults = check_sources(plan, vals)
+            defaults, carried = check_sources(plan, vals)
             print(f"{len(defaults)} states start from the case's default: "
                   + ", ".join(f"{s} ({k})" for s, (k, _) in defaults.items()), flush=True)
+            if carried:
+                print("read by a frozen value before the step writes them: " + ", ".join(carried)
+                      + ("; carried from our step before" if mode == "free" else "; started from the case's default"),
+                      flush=True)
             checked = True
+        if mode == "free" and prev is not None:
+            missing = [s for s in carried if s not in prev["carry"]]
+            if missing:
+                raise SystemExit(f"end_{K - 1}.npz has no {', '.join(missing)}: made by an earlier msrun.py or another "
+                                 "plan; start the free run again in a new folder")
+            vals.update({s: prev["carry"][s].tolist() for s in carried})
         pdir = outdir / f"plan_{K}"
         oj = outdir / f"out_{K}.json"
         if server:
@@ -423,7 +471,7 @@ def run(case, plan, K0, N, mode, outdir):
         else:
             edit_plan(plan, pdir, vals)
             dt = run_step(pdir, oj, outdir / f"log_{K}.txt")
-        prev = end_state(oj, K, mw)
+        prev = end_state(oj, K, mw, carried)
         # check the start the run used is the one we meant
         assert np.allclose(prev["r0"], np.asarray(st["r"]), rtol=1e-14, atol=0), K
         if CARRY_WATER:
@@ -433,6 +481,7 @@ def run(case, plan, K0, N, mode, outdir):
             assert np.allclose(prev["hysw0"], np.asarray(st["hysw"]), rtol=1e-14, atol=0), K
         # keep the end state compactly, drop the bulky json and the plan copy
         extra = {k: prev[k] for k in prev if k in ("water", "hysw") or k.startswith("snap_")}
+        extra.update({f"carry_{k}": v for k, v in prev["carry"].items()})
         np.savez_compressed(outdir / f"end_{K}.npz", r=prev["r"], n=prev["n"], **extra,
                             **{f"gas_{k}": v for k, v in prev["gas"].items()})
         if not server:
