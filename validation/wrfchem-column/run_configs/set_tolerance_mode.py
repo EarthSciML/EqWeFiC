@@ -27,16 +27,20 @@ On a config whose `astem_substeps` subcycle has a `tolerance` (WRF-rule configs,
     from the state), held over each step-doubling trial so the whole sub-step and both halves use the
     same regime (D209), plus CBMZColumn.conv (already held per step; listing it lets the runtime keep
     the trial's first sample instead of re-evaluating the held document at every step);
-  - `tolerance.reuse_jacobian` is true: the ROS2 leaf forms its Jacobian once per start point and reuses it for
-    every later step of a step-doubling trial from that point (EarthSciIntegrator PR #219, decision D219;
-    ROS2 only, the Julia runtime refuses it). On this column the results are bit-identical, about 6% faster;
-    a planner without #219 refuses the key;
+    Rates.liquid_skip, the flag of the evaporating-liquid shortcut, is not among them: the shortcut is off in this
+    mode (Rates.skip_evaporating_liquid = 0, below), so the flag changes no rate, and holding and locating it only
+    ended sub-steps at switches without effect;
+  - `tolerance.reuse_jacobian` is "trial": every step of a step-doubling trial, its halves included, uses the
+    Jacobian of the trial's start, and the second half takes the first half's factorization (EarthSciIntegrator
+    decision D273; ROS2 is a W-method, so its order does not depend on the Jacobian);
+  - `tolerance.first_step` is 1 s, the size of the first sub-step of every chemistry step (EarthSciIntegrator PR #477).
+    The runtime's own estimate (D211) can be orders of magnitude too small, and the first trials then only grow it.
+    The local error test applies to this sub-step as to every other;
   - MESA is left as the config has it (MOSAIC's relaxation at residual 0.01, accepted at maxiter). With
     --mesa-previous every MESA solve node of the subcycle warm-starts from its previous solution instead.
     A tighter MESA residual is not set: MOSAIC's relaxation converges only like 1/iterations and stalls on
     supersaturated salts with no liquid to form them, and Newton fails on dry bins (2026-12-08 study, D209-D211
     report); at 0.01 the starting guess moves the gases and aerosol by under 1e-4 of the step's change.
-The first sub-step is estimated by the runtime (D211); nothing in the config sets it.
 
 The model must have the evaporating-liquid shortcut off (Rates.skip_evaporating_liquid = 0, EqWeFiC's
 default; WRF-rule cases set it to 1 in components/aerosol/mosaic/astem_rate_assembly.esm), so a
@@ -53,15 +57,16 @@ import sys
 HOLD = ["Act.poor", "Conform.poor", "Conform.regime", "Eq.all_liquid", "Eq.all_solid", "I2E.msa_short",
         "I2E.poor", "Liq.case1", "Liq.case2", "Liq.eq4_on", "Liq.has_nh3", "Liq.mc_h_from_cl",
         "Liq.mc_h_from_no3", "Mix.case3", "Mix.case4", "Mix.case4a", "Mix.case4b", "Mix.on_l_nh4cl",
-        "Mix.on_l_nh4no3", "Mix.wet", "NonVol.nh3_ok", "Ps.path", "Rates.liquid_skip", "Rates.n_evap_s",
+        "Mix.on_l_nh4no3", "Mix.wet", "NonVol.nh3_ok", "Ps.path", "Rates.n_evap_s",
         "Rates.route_mix", "Rates.semi_on", "Sol.case1", "Sol.case2", "Sol.case3", "Sol.dry_case3a",
         "Sol.on_nh4cl", "Sol.on_nh4no3", "Sol.prod_nh4cl", "Sol.prod_nh4no3", "CBMZColumn.conv"]
+FIRST_STEP = 1   # s
 NOTE = (" 2026-12-08 tolerance mode (EarthSciIntegrator D209-D211): ASTEM leaf ROS2 without freeze, regime "
         "flags held over each step-doubling trial (tolerance.hold){mesa}.")
 NOTE_VD = (" 2026-12-15: particle mixing freezes the section deposition velocity Aerosol.vd_mixed over the mixing step, "
            "as WRF-Chem computes ddvel once before vertmx (set_tolerance_mode.py).")
-NOTE_REUSE = (" 2026-12-10: tolerance.reuse_jacobian (EarthSciIntegrator D219, ROS2 only): the Jacobian reused per "
-              "start point of a step-doubling trial.")
+NOTE_REUSE = (" 2026-12-27: tolerance.reuse_jacobian \"trial\" (EarthSciIntegrator D273, ROS2 only): one Jacobian per "
+              "step-doubling trial; tolerance.first_step 1 s.")
 
 
 def regime_flags(path):
@@ -183,7 +188,8 @@ for p in files:
         raise SystemExit(f"{p}: no particle_mix leaf")
     pm["freeze"] = ["Aerosol.vd_mixed"]
     sub["tolerance"]["hold"] = list(hold)
-    sub["tolerance"]["reuse_jacobian"] = True   # EarthSciIntegrator #219 (D219), ROS2 only
+    sub["tolerance"]["reuse_jacobian"] = "trial"   # EarthSciIntegrator D273, ROS2 only
+    sub["tolerance"]["first_step"] = FIRST_STEP
     mesas = [n for n in sub["subcycle"]["sequence"] if n.get("solve") == "mesa"]
     if mesa_previous:
         for mesa in mesas:

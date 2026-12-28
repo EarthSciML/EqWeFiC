@@ -5,16 +5,18 @@ usage: set_astem_abstol.py <run config> [...]   (in place, idempotent)
 
 The subcycle's `tolerance` defaulted abstol to 1e-6 for every state, so only the gases (molecules cm-3,
 values ~1e8-1e11) set the error; particle masses (mol/mol, ~1e-12) never did. Same magnitudes as the
-tolerance-mode mixing (mk_mix.py): gases 1 molecule cm-3, Aerosol.r 1e-20 mol/mol, Aerosol.n 1e-2 per mol.
+tolerance-mode mixing (mk_mix.py) for the gases (1 molecule cm-3) and for Aerosol.n (1e-2 per mol). Aerosol.r has
+1e-17 mol/mol: at the mixing's 1e-20 the steps 200-204 of the column take 2.8 times the instructions, for a change
+of the end states of at most 2.0e-5 of each variable's largest value.
 reltol is kept.
 """
 import json
 import sys
 
 GASES = ["H2SO4", "HNO3", "HCl", "NH3", "N2O5", "SO2"]
-ABSTOL = {"Aerosol.r": 1e-20, "Aerosol.n": 1e-2, **{f"CBMZColumn.{g}": 1.0 for g in GASES}}
+ABSTOL = {"Aerosol.r": 1e-17, "Aerosol.n": 1e-2, **{f"CBMZColumn.{g}": 1.0 for g in GASES}}
 NOTE = (" 2026-12-08: the ASTEM subcycle's step-doubling tolerance has per-state abstols (gases 1 molecule cm-3, "
-        "Aerosol.r 1e-20 mol/mol, Aerosol.n 1e-2 per mol) instead of the default 1e-6 for every state.")
+        "Aerosol.r 1e-17 mol/mol, Aerosol.n 1e-2 per mol) instead of the default 1e-6 for every state.")
 
 
 def find(n):

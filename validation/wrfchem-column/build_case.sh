@@ -16,7 +16,8 @@
 # wrf-chem   the WRF-Chem-rule (validation) case and run config couplings/mx_w_r15.run.json: every ASTEM, MESA,
 #            Kelvin and section-moving procedure as WRF-Chem does it, so a step reproduces WRF-Chem's.
 # tolerance  the converged (science) case and run configs couplings/t_h75_{4,5,6}.run.json ("held") and
-#            t_l75_{4,5,6}.run.json ("located"): ASTEM sub-steps by step-doubling error control at reltol 1e-4..1e-6.
+#            t_l75_{4,5,6}.run.json ("located"): ASTEM sub-steps by step-doubling error control at reltol 1e-4..1e-6;
+#            t_m75_{4,5,6}.run.json: t_l75 with emissions and vertical mixing in one leaf under error control.
 set -euo pipefail
 MODE=$1; SRC=$(cd "$2" && pwd); CASE=$3; STEP=${4:-364}
 H=$(cd "$(dirname "$0")" && pwd)
@@ -81,6 +82,7 @@ else
   for n in 4 5 6; do
     $PY "$R/set_tolerance_locate.py" t_newton.run.json t_h75_$n.run.json --reltol 1e-$n
     $PY "$R/set_tolerance_locate.py" t_newton.run.json t_l75_$n.run.json --reltol 1e-$n --locate
+    $PY "$R/set_tolerance_mixing.py" t_l75_$n.run.json t_m75_$n.run.json   # emissions and mixing in one leaf
   done
-  echo "tolerance run configs: $C/t_h75_{4,5,6}.run.json, $C/t_l75_{4,5,6}.run.json"
+  echo "tolerance run configs: $C/t_h75_{4,5,6}.run.json, $C/t_l75_{4,5,6}.run.json, $C/t_m75_{4,5,6}.run.json"
 fi

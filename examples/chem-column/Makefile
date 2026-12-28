@@ -22,7 +22,10 @@ JOBS ?= 2
 THREADS ?= 16
 STEPS := 430
 RULE_CONFIG := mx_w_r15
-TOL_CONFIG := t_l75_5
+# TOL_CONFIG advances emissions and mixing in one leaf; TOL_FIRST_CONFIG, its source, still has them as separate leaves,
+# which first_steps.py needs for the plan of steps 1 and 2 (no mixing).
+TOL_CONFIG := t_m75_5
+TOL_FIRST_CONFIG := t_l75_5
 
 export ESD_ROOT := $(SRC)/EarthSciDiscretizations
 export OMP_NUM_THREADS := 1
@@ -44,15 +47,13 @@ else ifneq ($(COMPILER),native)
 $(error COMPILER must be native or xla, not $(COMPILER))
 endif
 
-# Commits on each repository's main. EarthSciAST's includes PR #1109 (the esm CLI's `integrator` feature on
-# EarthSciIntegrator 0.10). EarthSciIntegrator's lock carries an earlier EarthSciAST commit; the runner builds against
-# AST_REV instead, as a path patch (run-plan-cargo-lock.patch), so the planner and the runner share one EarthSciAST.
-# EarthSciIntegrator's main includes PR #250 (newton.shift, decision D235), which the tolerance mode's shared-ion MESA
-# solve needs (validation/wrfchem-column/run_configs/tolerance_schedule.py).
-AST_REV := 47cd7877b849287eb00912b7d4f760f20e1bb4c1
-DIFF_REV := 05b4413608842aac96f1bfc9eca6ee1c311b3146
+# EarthSciAST 0.23.1 and EarthSciASTDiff 0.9.6 are releases; EarthSciIntegrator is a commit of its main, for the tolerance
+# mode's `tolerance.first_step` (PR #477, not in a release yet). The CLI and the runner both build with these sources, as
+# path patches (cli-cargo-lock.patch, run-plan-cargo-lock.patch), so the planner and the runner share one EarthSciAST.
+AST_REV := 1ba75425d798aa9135de83f1409325112b5f8472
+DIFF_REV := 76f64826a44ae5882a622903af4bbcf9c5add43e
 INTEGRATOR_URL := https://github.com/EarthSciML/EarthSciIntegrator.git
-INTEGRATOR_REV := 331750e18473eb69996210c5272921e4be5bef40
+INTEGRATOR_REV := 845359ccad82f0b29bada86d5ba002ad53743e41
 ESD_REV := c0d7fa4c371f91448ff0a04f743e2f96cbc12e2e
 # The XLA run_plan (COMPILER=xla) builds from its own checkouts of the same commits as the native pins (EarthSciAST
 # PR #1064, the XLA emitter's recurrence sweeps, and EarthSciIntegrator PR #251, run_plan --compiler, are on both
@@ -236,12 +237,12 @@ $$(CASES)/$(1)/plan.done: $$(CASES)/$(1).done $$(ESM) $$(ESD_ROOT)/.pin-$$(ESD_R
 
 $$(CASES)/$(1)/plan-first.done: $$(CASES)/$(1).done first_steps.py $$(ESM) $$(ESD_ROOT)/.pin-$$(ESD_REV)
 	rm -rf $$(CASES)/$(1)/plan-first
-	$$(PY) first_steps.py $$(CASES)/$(1)/couplings/$(2).run.json $$(CASES)/$(1)/couplings/first.run.json
+	$$(PY) first_steps.py $$(CASES)/$(1)/couplings/$(3).run.json $$(CASES)/$(1)/couplings/first.run.json
 	cd $$(CASES)/$(1)/couplings && $$(ESM) plan first.run.json --out ../plan-first > ../plan-first.log 2>&1
 	touch $$@
 endef
-$(eval $(call CASE_RULES,wrf-chem,$(RULE_CONFIG)))
-$(eval $(call CASE_RULES,tolerance,$(TOL_CONFIG)))
+$(eval $(call CASE_RULES,wrf-chem,$(RULE_CONFIG),$(RULE_CONFIG)))
+$(eval $(call CASE_RULES,tolerance,$(TOL_CONFIG),$(TOL_FIRST_CONFIG)))
 
 # ---------------------------------------------------------------- runs
 # A run's steps 1 and 2 use the first-steps plan, the rest the case's plan. msrun.py resumes a run from the steps it
@@ -502,7 +503,7 @@ count: $(BUILD)/wrf.done $(BUILD)/wrf-count-build.done $(BUILD)/reference.done $
 # the WRF-Chem-rule mode and WRF-Chem as two more points, for the steps CURVE_STEPS of the reset run, with the Rust
 # runner of the bench section above (its checkouts: INTEGRATOR_DIR, AST_DIR, ASTDIFF_DIR, BENCH_RUN_PLAN) on one
 # thread. Each tolerance gets its own run config, made from the tolerance case's t_newton.run.json by
-# set_tolerance_locate.py exactly as build_case.sh makes TOL_CONFIG (t_l75_5, reltol 1e-5), and its own plan, in a
+# set_tolerance_locate.py and set_tolerance_mixing.py exactly as build_case.sh makes TOL_CONFIG, and its own plan, in a
 # copy of the tolerance case under .build/curve. The table goes to the terminal and CURVE_OUT/curve.txt, everything
 # behind it to CURVE_OUT/curve.json, the figure to CURVE_OUT/curve.png; `bench.py curve-compare` compares two curves
 # (README, "Cost-accuracy curve").
@@ -541,10 +542,12 @@ $(CURVE_DIR)/case.done: $(CASES)/tolerance.done
 
 # The run config and plan of one relative tolerance; the planner's messages and its time go to plan-<tolerance>.log.
 $(CURVE_DIR)/plan-%.done: $(CURVE_DIR)/case.done $(CURVE_ESM) $(ESD_ROOT)/.pin-$(ESD_REV) \
-    $(VAL)/run_configs/set_tolerance_locate.py
+    $(VAL)/run_configs/set_tolerance_locate.py $(VAL)/run_configs/set_tolerance_mixing.py
 	rm -rf $(CURVE_DIR)/plan-$*
 	cd $(CURVE_CASE)/couplings && $(PY) $(VAL)/run_configs/set_tolerance_locate.py t_newton.run.json \
 	    t_curve_$*.run.json --reltol $* --locate
+	cd $(CURVE_CASE)/couplings && $(PY) $(VAL)/run_configs/set_tolerance_mixing.py t_curve_$*.run.json \
+	    t_curve_$*.run.json
 	cd $(CURVE_CASE)/couplings && $(CURVE_ESM) plan t_curve_$*.run.json --out $(CURVE_DIR)/plan-$* \
 	    > $(CURVE_DIR)/plan-$*.log 2>&1
 	touch $@

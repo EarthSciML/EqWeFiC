@@ -10,7 +10,7 @@ WRF-Chem runs the whole model: dynamics, physics and chemistry. EqWeFiC runs the
 Each kind runs in two modes (see `validation/wrfchem-column/README.md`):
 
 - **WRF-Chem rule** (validation): every MOSAIC procedure as WRF-Chem does it, so a step should reproduce WRF-Chem's.
-- **Tolerance** (science): the same equations integrated to convergence (ASTEM sub-steps by step-doubling error control at relative tolerance 1e-5, and the gas chemistry with step sizes chosen on each level from that level's own error, so that a cell's result does not depend on what the rest of the domain holds). MESA, the solid-salt equilibrium, is a complementarity problem with MOSAIC's shared-ion limits (a salt can only form while the liquid ions it shares stay non-negative), solved by semismooth Newton with EarthSciIntegrator's `newton.shift`, which keeps the step finite where the salts' Newton matrix is singular. The particle deposition velocity is held at its start-of-step value over the vertical mixing step, as in the WRF-Chem-rule mode. WRF-Chem's own MOSAIC step is not converged, so this mode is not expected to match WRF-Chem.
+- **Tolerance** (science): the same equations integrated to convergence (ASTEM sub-steps by step-doubling error control at relative tolerance 1e-5, and the gas chemistry with step sizes chosen on each level from that level's own error, so that a cell's result does not depend on what the rest of the domain holds). MESA, the solid-salt equilibrium, is a complementarity problem with MOSAIC's shared-ion limits (a salt can only form while the liquid ions it shares stay non-negative), solved by pseudo-time continuation before the sub-steps and by semismooth Newton after each of them (with EarthSciIntegrator's `newton.shift`, which keeps the step finite where the salts' Newton matrix is singular). Emissions and vertical mixing advance together in one leaf under the same error control. The particle deposition velocity is held over each step of that leaf; the WRF-Chem-rule mode holds it over the whole chemistry step. WRF-Chem's own MOSAIC step is not converged, so this mode is not expected to match WRF-Chem.
 
 ## Build and run
 
@@ -36,9 +36,9 @@ make run
 
 ### Pins
 
-The Makefile pins EarthSciAST (47cd7877b), EarthSciASTDiff (05b4413, 0.9.5), EarthSciIntegrator (331750e1) and EarthSciDiscretizations to commits on their main branches, and the XLA compiler and the Julia runtime build from the same commits. EarthSciIntegrator's lock names an earlier EarthSciAST commit; `run_plan` is built against the pinned one instead, as a path patch, so the planner and the runner share one EarthSciAST. EarthSciIntegrator's main includes [EarthSciIntegrator #250](https://github.com/EarthSciML/EarthSciIntegrator/pull/250), which adds `newton.shift` (decision D235); the tolerance mode's MESA solve needs it ([EqWeFiC #97](https://github.com/EarthSciML/EqWeFiC/pull/97) gives tolerance-mode MESA the shared-ion limits and solves it by Newton with that shift; see Tolerance below).
+The Makefile pins the releases EarthSciAST 0.23.1 (1ba75425) and EarthSciASTDiff 0.9.6 (76f64826), and commits of EarthSciIntegrator's main (845359cc) and of EarthSciDiscretizations. EarthSciIntegrator's commit is needed for the tolerance mode's `tolerance.first_step` ([EarthSciIntegrator #477](https://github.com/EarthSciML/EarthSciIntegrator/pull/477)), which is in no release yet. The XLA compiler and the Julia runtime build from the same commits. `esm` and `run_plan` are both built against the pinned sources, as path patches, so the planner and the runner share one EarthSciAST.
 
-At these pins three things do not run that ran at the earlier pins: the tolerance mode's MESA entry solve fails at step 23 (see Tolerance below), the XLA runner refuses the column's documents (see the XLA section), and the Julia runner is too slow to make the runs (see the Julia section). The results of those three are other versions' and are marked so.
+**What was run at these pins.** Steps 200 to 204 of both modes, with the native runner (see "Settings of the tolerance mode" below) and with XLA (see "The runs with the XLA compiler"). With the new settings the 430 steps of the tolerance mode's free and reset runs all complete, but they were not compared with WRF-Chem. The results of the 430-step runs, the Julia runs, the benchmark and the cost-accuracy curve were not made again: those in this file are from earlier pins, and those of the tolerance mode from its earlier settings, as each section says. The model has changed since as well: rain scavenging of the particles ([#115](https://github.com/EarthSciML/EqWeFiC/pull/115)) and the number fitted to each section's dry volume ([#116](https://github.com/EarthSciML/EqWeFiC/pull/116)).
 
 `run_plan --serve` takes the array parameters that requests set as names given at load (`--array-parameters`, EarthSciIntegrator decision D265). `msrun.py` and `bench.py serve` derive them: every array value of a request that is not a state of the plan (22 names for either mode).
 
@@ -113,9 +113,35 @@ Our Ros3 takes as many steps as WRF-Chem's. At steps 200–204, WRF-Chem's KPP t
 
 ### Tolerance
 
-**At these pins the tolerance runs stop at step 23.** (The free run got one step further before the gas chemistry was per level.) A single reset step elsewhere, step 200 for example, runs. MESA's entry solve (`mesa_entry`) does not converge there: after its 200 iterations one block, level 54 and section 2, keeps a scaled residual of about 9e-4 in the solid letovicite and ammonium bisulfate. It does so with EarthSciIntegrator from its [#313](https://github.com/EarthSciML/EarthSciIntegrator/pull/313) on (each block of a solve stops on its own, decision D256; in v0.10.0), with this model and with the model before [EqWeFiC #106](https://github.com/EarthSciML/EqWeFiC/pull/106) and [#107](https://github.com/EarthSciML/EqWeFiC/pull/107) alike, and not with the integrator just before #313. The repair is in EarthSciIntegrator's main ([#348](https://github.com/EarthSciML/EarthSciIntegrator/pull/348), decision D271) and not yet in these pins.
+**Settings of the tolerance mode.** The settings changed on 2026-12-27. With the earlier ones the free run stopped at step 23, where MESA's entry solve (`mesa_entry`) did not converge, and on 47 columns of a 3D WRF-Chem run over the United States (one 600 s step from WRF-Chem's state) it did not converge in any. With the new ones all 47 run. The table adds the changes one after the other: instructions per column for steps 200 to 204 of the reset run on one thread, and the largest change of the end state against the row above, relative to each variable's largest value.
 
-The results in this section were therefore made on 2026-12-24 with a later EarthSciIntegrator main (d7038da4, with EarthSciAST 189dd8fa and EarthSciASTDiff 0.9.5), on this model, with the gas chemistry per level (see "The gas chemistry per level" below). The tolerance rows of Benchmark and the first cost-accuracy curve are from earlier pins and are marked so there.
+| Change | Script | Instructions (10⁹) | Largest change |
+| --- | --- | --- | --- |
+| earlier settings | | 6,511 | |
+| absolute tolerance of `Aerosol.r` 1e-17 instead of 1e-20 mol/mol | `set_astem_abstol.py` | 2,352 | 2.0e-5 |
+| one Jacobian and one factorization per step-doubling trial (`reuse_jacobian: "trial"`) | `set_tolerance_mode.py` | 1,650 | 5.7e-6 |
+| MESA's Jacobian kept between sub-steps (`newton.chord: "subcycle"`) | `tolerance_schedule.py` | 1,507 | 1.3e-7 |
+| pseudo-time continuation in `mesa_entry` and `mesa_solve`, and as `mesa_phase`'s fallback | `tolerance_schedule.py` | 1,531 | 3.8e-7 |
+| `Rates.liquid_skip`, which has no effect in this mode, no longer held and located | `set_tolerance_mode.py` | 1,173 | 2.5e-6 |
+| the stored aerosol water written once, after the last sub-step | `tolerance_schedule.py` | 1,056 | same bytes |
+| `tolerance.first_step` 1 s, the first inner step of a leaf | `set_tolerance_mode.py` | 954 | 1.2e-6 |
+| emissions, gas mixing and particle mixing in one leaf | `set_tolerance_mixing.py` | 945 | 2.2e-2 (`OLEI`), and 1.4e-1 in `Mesa.e_salt` |
+
+The first seven rows were measured with EarthSciAST 0.23.0 and the last two at the present pins, all on Intel Xeon Gold 6248. The present pins alone give the same bytes in both modes; they take 1.3% fewer instructions in the tolerance mode (1,042 instead of 1,056) and 1.0% more in the WRF-Chem-rule mode. The one leaf changes a result by design: emitted gases in the lowest level move by up to 2.2%, because they are now mixed upward while they are emitted, and the salts MESA holds (`Mesa.e_salt`) move by up to 14% of their largest value; the median variable that changes moves by 1.3e-3. That change is the error of the separate steps. Against the same five steps with emissions and mixing resolved much more finely (the leaf at a relative tolerance of 1e-8), the end states are off by:
+
+| Form | Median of 71 variables | `OLEI` | `NO` | `NH3` | `SO2` | `Mesa.e_salt` |
+| --- | --- | --- | --- | --- | --- | --- |
+| separate steps (before) | 1.3e-3 | 2.2e-2 | 1.2e-2 | 7.7e-3 | 7.2e-3 | 1.4e-1 |
+| one leaf at 1e-5 (now) | 5.8e-8 | 1.2e-6 | 6.7e-7 | 4.4e-7 | 4.1e-7 | 2.1e-7 |
+| the separate steps, in 64 sub-steps | 2.1e-5 | 3.8e-4 | 2.2e-4 | 1.4e-4 | 1.3e-4 | 5.3e-5 |
+| the separate steps, in 256 sub-steps | 5.3e-6 | 9.5e-5 | 5.4e-5 | 3.4e-5 | 3.2e-5 | 1.3e-5 |
+
+The separate steps approach the leaf's result as they are made smaller, four times closer with four times the sub-steps, so the reference does not depend on the leaf's own method.
+
+- *Emissions and mixing in one leaf* (`set_tolerance_mixing.py`). Before, the emissions of the whole chemistry step were added first and one theta step then mixed them, as WRF-Chem does. With a 600 s step that drove ammonia below zero in the lowest level of a real column. Now Rodas3 advances emissions, gas mixing and particle mixing together and chooses its steps from its error estimate. The deposition velocity of the particles stays frozen, but over each of these steps instead of over the whole chemistry step, and the error estimate does not see the error of holding it. That error is of first order in the leaf's step. On the 47 real columns, one step at 1e-5 with and without the freeze differs by 2.7e-8 in the median variable and by at most 2.5e-4 (`NH3`), no more than a decade of the leaf's tolerance changes. Without the freeze the leaf failed in one column at 1e-2 and took 4 to 10 times as long. Steps 1 and 2, in which WRF-Chem does not mix, keep a separate emissions step.
+- *The relative tolerance* of 1e-5 is a choice, not a limit of the method: on the 47 real columns 1e-2 takes about a quarter fewer instructions (measured with a development build, EarthSciIntegrator fde0ee2c and EarthSciAST be0d4e908, as was the comparison with and without the freeze above).
+
+**The results below are from the earlier settings.** They were made on 2026-12-24 with EarthSciIntegrator d7038da4, EarthSciAST 189dd8fa and EarthSciASTDiff 0.9.5, with the gas chemistry per level (see "The gas chemistry per level" below). The tolerance rows of Benchmark and the first cost-accuracy curve are from still earlier pins and are marked so there.
 
 All 430 steps of both tolerance runs converged, including the steps that failed in earlier versions of this mode (free step 351 and reset steps 35 and 368 in particle mixing; reset steps 1, 7 and 35 and free step 18 in MESA). This mode has no fallback for MESA, so every MESA solve converged on its first attempt. On the steps checked in [EqWeFiC #97](https://github.com/EarthSciML/EqWeFiC/pull/97), its results agree to 9e-10 (median relative difference) with an earlier formulation that left out the shared-ion limits and needed a ladder of fallback solves, well inside the 1e-5 tolerance of the time integration. The tolerance mode is converged and WRF-Chem's ASTEM step is not, so it is not expected to match WRF-Chem, and the differences below come from that.
 
@@ -126,6 +152,8 @@ The differences are in how each total is split between gas and particle. Over th
 The gas-plus-particle totals stay within 2.8e-4 over the column (ammonia + ammonium; the others within 5.1e-5) and within 4.7e-4 at the surface. That is more than in the WRF-Chem-rule run (1.7e-5) and is consistent with the different split. Gas and particles deposit at different rates, so with less ammonia in the gas, less is deposited and the total stays higher.
 
 **Reset runs.** The table gives the mean absolute column error per step, in units of WRF-Chem's change over the step, with 95% intervals. The WRF-Chem-rule column is from the table above.
+
+*Tolerance mode in this table: the settings before 2026-12-27, not the present ones (see "Settings of the tolerance mode").*
 
 | Quantity | Tolerance | WRF-Chem rule |
 | --- | --- | --- |
@@ -156,7 +184,9 @@ The free run stays much closer to WRF-Chem than these per-step scores suggest. A
 
 ## Cost
 
-Times are wall-clock times on Intel Xeon Gold 6248 nodes (2.5 GHz, 40 cores), 16 cores of a node that other jobs shared, with `JOBS=16` and `THREADS=16`, on 2026-12-21 with these pins. The build is a clean build of the pinned sources (the Rust crates fetched before). WRF-Chem and its reduction to `forcing.npz` were not run again: the pins do not change them, and this table reuses the reference run of the existing build. The tolerance runs stop at step 23 at these pins (see Tolerance above), so their rows are those of the runs of 2026-12-24 with EarthSciIntegrator d7038da4 (see Tolerance), both on one node at the same time, 16 cores each.
+Times are wall-clock times on Intel Xeon Gold 6248 nodes (2.5 GHz, 40 cores), 16 cores of a node that other jobs shared, with `JOBS=16` and `THREADS=16`, on 2026-12-21 with that day's pins (EarthSciAST 47cd7877b, EarthSciIntegrator 331750e1). The build is a clean build of the pinned sources (the Rust crates fetched before). WRF-Chem and its reduction to `forcing.npz` were not run again: the pins do not change them, and this table reuses the reference run of the existing build. The tolerance runs stopped at step 23 at those pins, so their rows are those of the runs of 2026-12-24 with EarthSciIntegrator d7038da4 (see Tolerance), both on one node at the same time, 16 cores each.
+
+*Tolerance mode in this table: the settings before 2026-12-27, not the present ones (see "Settings of the tolerance mode").*
 
 | Stage | Time | Peak memory |
 | --- | --- | --- |
@@ -173,7 +203,14 @@ Times are wall-clock times on Intel Xeon Gold 6248 nodes (2.5 GHz, 40 cores), 16
 
 The same plans can run with every document built by EarthSciAST's XLA compiler instead of its native one: `run_plan --compiler xla`, on the same host stepper (the plans' splitting, solves and sub-steps are unchanged; only each document's right-hand side, Jacobian and residual programs are compiled by XLA). `make COMPILER=xla <run>` runs any of the four runs this way into `.build/runs-xla`, from the same cases and plans; the native targets are unchanged.
 
-**At these pins the XLA runner refuses the column's plans.** Loading either mode's plan stops at the rule `Bio.aefiso = ifelse(Bio.winter > 0, index(Bio.gp.aefiso_winter, CBMZColumn.lu), index(Bio.gp.aefiso_summer, CBMZColumn.lu))` (and `Bio.aefmter` and `Bio.aefovoc`, of the same form): since `run_plan --array-parameters` (EarthSciIntegrator decision D265), an array parameter that no request sets is a constant of the build, so the land-use table read at the run-time subscript `CBMZColumn.lu` is a gather from a constant array, which can fault on a subscript out of range, and EarthSciAST's XLA emitter refuses a gather that can fault inside a branch of an `ifelse`. The repair is to be made in EarthSciAST's XLA emitter. When the six seasonal tables (`Bio.gp.aefiso_*`, `aefmter_*`, `aefovoc_*`) are named as array parameters too, which the example does not do, all three plans (the WRF-Chem-rule plan, its steps-1–2 plan and the tolerance plan) load, and step 200 of the WRF-Chem-rule reset run agrees with the native runner's to 3.0e-6 of each quantity's column maximum (`CBMZColumn.ISOPO2`, an isoprene peroxide; every other quantity within 1.0e-7), 7 of 88 quantities the same bits. Everything below in this section is from the earlier XLA pins (EarthSciAST 0f8d546f, EarthSciIntegrator cd435261), made while the WRF-Chem-rule gas chemistry ran Rodas3 with the oxygen atoms started from the case's fixed value (see "The gas-chemistry method" above); the native numbers it quotes are those of those runs.
+**At the present pins** both modes' plans load, and steps 200 to 204 of the reset requests were run with XLA and with the native runner, on a Xeon Gold 6248. The largest differences over the five steps:
+
+| Mode | Relative to the variable's largest value | In the gas chemistry's own measure |
+| --- | --- | --- |
+| WRF-Chem rule | 8.5e-6 (`ISOPO2`); every other variable within 2.1e-7 | 1.3e-7 of the allowed error (`OH`); `ISOPO2` 1.2e-8 |
+| tolerance, with the new settings | 6.7e-7 (`ISOPO2`); every other variable within 2.5e-7 | 1.7e-4 (`HNO3`, level 44); `ISOPO2` 9.5e-10 |
+
+`ISOPO2`, an isoprene peroxide, is at most 0.0014 molecules cm-3 in this column, far below the gas chemistry's absolute tolerance of 1. The second measure is the difference divided by the error the solver allows, absolute tolerance + relative tolerance x value (1 molecule cm-3 and 1e-3), over the gases at every level. A WRF-Chem-rule step took about 10 s on 4 threads and a tolerance step 218 to 252 s on 12, after a first step of 181 and 477 s that includes the load. At the pins of 2026-12-21 (EarthSciAST 47cd7877b, EarthSciIntegrator 331750e1) the XLA runner refused these plans at a land-use table of the biogenic emissions; at the present pins it accepts them with the example unchanged. The 430-step results below are from still earlier pins and, in the tolerance mode, from the earlier settings.
 
 ```sh
 make build-xla                      # once: fetch xla_extension and build the XLA run_plan
@@ -203,7 +240,7 @@ make compare-xla
 
 EarthSciIntegrator's Julia runtime runs the same plans: its `tools/run_plan.jl`, with every derived document built by EarthSciAST.jl's native compiler. It answers `msrun.py`'s requests as Rust's `run_plan --serve` does, so the runs are the same as above with another `RUN_PLAN`.
 
-**At these pins the Julia runner loads the tolerance plan and completes a step, slowly.** An earlier version of this file said that it could not load the plans; a run on 2026-12-24 (one thread, Xeon Gold 6248, EarthSciAST at the pin 47cd7877, EarthSciIntegrator main d7038da4) shows otherwise: the plan loaded in 509 s with a peak of 6.4 GB, and step 200 took 5,227 s with its compilation. Two of the aerosol's Jacobian documents (`astem.split_jacobian` and `mesa.split_jacobian`) are evaluated over the whole domain for every level there. With EarthSciAST's main of that day (e6d308e0) they are not: the load took 547 s, step 200 took 2,058 s with its compilation and each later step 822 s. The end states agree with the Rust runner's to 6.1e-6 or better at steps 200 and 202 to 204; step 201 has the value described under Tolerance. The WRF-Chem-rule plans were not run again at these pins. Everything below in this section is from the earlier Julia pins (EarthSciIntegrator a2175906, EarthSciAST a93eda87), made while the WRF-Chem-rule gas chemistry ran Rodas3 with the oxygen atoms started from the case's fixed value (see "The gas-chemistry method" above); the native numbers it quotes are those of those runs.
+**At the pins of 2026-12-21 (EarthSciAST 47cd7877b, EarthSciIntegrator 331750e1) the Julia runner loads the tolerance plan and completes a step, slowly; at the present ones it stops at the first evaluation of the emissions and mixing leaf.** That needs [EarthSciIntegrator #520](https://github.com/EarthSciML/EarthSciIntegrator/pull/520). With that repair on the pinned commit, and EarthSciAST 0.23.0, the new settings ran in Julia on four columns of the 3D WRF-Chem run. An earlier version of this file said that it could not load the plans; a run on 2026-12-24 (one thread, Xeon Gold 6248, EarthSciAST at the pin 47cd7877, EarthSciIntegrator main d7038da4) shows otherwise: the plan loaded in 509 s with a peak of 6.4 GB, and step 200 took 5,227 s with its compilation. Two of the aerosol's Jacobian documents (`astem.split_jacobian` and `mesa.split_jacobian`) are evaluated over the whole domain for every level there. With EarthSciAST's main of that day (e6d308e0) they are not: the load took 547 s, step 200 took 2,058 s with its compilation and each later step 822 s. The end states agree with the Rust runner's to 6.1e-6 or better at steps 200 and 202 to 204; step 201 has the value described under Tolerance. The WRF-Chem-rule plans were not run again at these pins. Everything below in this section is from the earlier Julia pins (EarthSciIntegrator a2175906, EarthSciAST a93eda87), made while the WRF-Chem-rule gas chemistry ran Rodas3 with the oxygen atoms started from the case's fixed value (see "The gas-chemistry method" above); the native numbers it quotes are those of those runs.
 
 **Requirements.** Julia 1.13.3 (for example `juliaup add 1.13.3`; the manifest was resolved with it) in addition to the above, and about 9 GB of RAM per run. The environment goes in `.build/julia-env`, with a depot of its own in `.build/julia-depot` (about 0.7 GB), so it does not touch `~/.julia`.
 
@@ -289,6 +326,8 @@ make bench BENCH_RUNNERS=julia JL_AST_DIR=$HOME/src/EarthSciAST-julia BENCH_OUT=
 
 **Cost.** On a Xeon Gold 6248 node (one thread for the timed parts, `JOBS=4` for builds):
 
+*Tolerance mode in this table: the settings before 2026-12-27, not the present ones (see "Settings of the tolerance mode").*
+
 | Part | Time |
 | --- | --- |
 | WRF-Chem: the four runs, twice (each run 30–60 s) | 6:30 |
@@ -299,7 +338,7 @@ make bench BENCH_RUNNERS=julia JL_AST_DIR=$HOME/src/EarthSciAST-julia BENCH_OUT=
 | Julia runner: start, load (16 minutes), first step (9 minutes) and four more steps (earlier pins) | 28:00 |
 | Rust runner: one tolerance-mode step (`BENCH_TOLERANCE=1`; earlier pins) | 18:30 |
 
-**Results.** On 2026-12-21, at the example's pins, on a Xeon Gold 6248 node that other jobs shared, `make bench BENCH_RUNNERS=rust` (two repeats of each WRF-Chem run):
+**Results.** On 2026-12-21, at that day's pins, on a Xeon Gold 6248 node that other jobs shared, `make bench BENCH_RUNNERS=rust` (two repeats of each WRF-Chem run):
 
 | | 2026-12-21 |
 | --- | --- |
@@ -316,11 +355,13 @@ make bench BENCH_RUNNERS=julia JL_AST_DIR=$HOME/src/EarthSciAST-julia BENCH_OUT=
 | Rust: later steps, s | 0.603 (0.590 to 0.62) |
 | Rust: per WRF-Chem | 39 |
 
-The same build on two other nodes the same day gave later steps of 0.62 to 0.63 s and 0.56 to 0.61 s. The Julia runner and the tolerance-mode step were not timed at these pins: the Julia runner is slow at these pins (see the Julia runtime above), and a tolerance step at step 200 does run but was not timed here. Their figures in the table below are the earlier pins'.
+The same build on two other nodes the same day gave later steps of 0.62 to 0.63 s and 0.56 to 0.61 s. The Julia runner and the tolerance-mode step were not timed at those pins: the Julia runner is slow there (see the Julia runtime above), and a tolerance step at step 200 does run but was not timed here. Their figures in the table below are the earlier pins'.
 
 **The requests before 2026-12-21.** Until 2026-12-21 `bench.py requests` started a step from `stepdata.wrf_state`, which leaves out O(¹D) and O(³P), the two species KPP keeps to itself, so the runner started them from the case's fixed values and not from WRF-Chem's state, as the multistep driver's reset runs do. With Ros3 the gas chemistry then spent the step's start on a transient: at steps 200 to 204 the WRF-Chem-rule plan took 4,668 accepted and 1,715 rejected Rosenbrock steps instead of 1,737 and 77, and step 200 took 0.84 s on one thread (0.60 to 0.76 s with the requests of today, on other nodes). In the tolerance mode, whose gas chemistry is Rodas3, the 1e-2 point of the curve took 161 s with the earlier requests and 154 s with today's, on one node, so the curve was 4% high there and its shape is unchanged. The requests now take WRF-Chem's start values as `msrun.py` does (`msrun.wrf_start`). The table below, the curve of 2026-12-17 and the counts of 2026-12-19 were made with the earlier requests; the table and the counts with Rodas3, which the transient costs less (see "The gas-chemistry method").
 
 Earlier results, on 2026-12-17, with the example's pins of then (EarthSciIntegrator d3118ca7, EarthSciAST 2c67560b, Rodas3 for the gas chemistry, the earlier requests), on Xeon Gold 6248 nodes that other jobs shared:
+
+*Tolerance mode in this table: the settings before 2026-12-27, not the present ones (see "Settings of the tolerance mode").*
 
 | | Quiet node | Busy node | Issue [#264](https://github.com/EarthSciML/EarthSciIntegrator/issues/264) |
 | --- | --- | --- | --- |
@@ -360,15 +401,16 @@ make curve CURVE_REFERENCE=.build/curve/out/reference CURVE_OUT=.build/curve/my-
 | Tolerance | Value | Where it is set | In the curve |
 | --- | --- | --- | --- |
 | ASTEM sub-steps (the aerosol's gas-particle exchange, ROS2 with step doubling, grouped by level): relative tolerance | 1e-5 | `astem_substeps.tolerance.reltol`, `set_tolerance_locate.py --reltol` | varied |
-| the same: absolute tolerances | gases 1 molecule cm-3, `Aerosol.r` 1e-20 mol/mol, `Aerosol.n` 1e-2 per mol | `astem_substeps.tolerance.abstol`, `set_astem_abstol.py` | held |
+| the same: absolute tolerances | gases 1 molecule cm-3, `Aerosol.r` 1e-17 mol/mol (1e-20 in the curves below), `Aerosol.n` 1e-2 per mol | `astem_substeps.tolerance.abstol`, `set_astem_abstol.py` | held |
 | the same: largest sub-step | 100 s | `astem_substeps.limits`, `wrf_to_tolerance.py` | held |
 | gas chemistry (CBM-Z, KPP's Rodas3 over the column) | relative 1e-3, absolute 1 molecule cm-3, first step 0.6 s | the `gaschem` leaf's `control` | held |
 | MESA, the solid-salt equilibrium (semismooth Newton; at entry, after the non-volatile stage and after every ASTEM sub-step) | residual 1e-10 | each `mesa` solve's `converged.residual`, `tolerance_schedule.py` | held |
-| the non-volatile stage, particle and gas mixing, section moving, nucleation | none: one step each over the 60 s | | |
+| emissions, gas mixing and particle mixing (one Rodas3 leaf; separate single steps in the curves below) | relative as the ASTEM sub-steps, absolute as theirs | the `emissions_mixing` leaf's `control`, `set_tolerance_mixing.py` | varied with the ASTEM sub-steps |
+| the non-volatile stage, section moving, nucleation | none: one step each over the 60 s | | |
 
 The curve is about the time integration of the aerosol, which is where the tolerance mode differs from the WRF-Chem-rule mode and where its cost is, so only the ASTEM relative tolerance is varied. The absolute tolerances are floors below which a value is not resolved (they are physical magnitudes, not accuracy targets), and the measure of difference below ignores values that small, so they are held. MESA's residual of 1e-10 is far below every tolerance of the curve and is held. The gas chemistry's tolerance is WRF-Chem's own KPP setting and the same in every point and in the reference that `make curve` makes, so that curve does not contain the gas chemistry's own integration error; the second table under Results does, with a reference that tightens both. How large that is was measured once at the 1e-2 point, at the earlier pins of 2026-12-17, with the gas chemistry's relative tolerance at 1e-6 (an edited run config, planned in the same way): the end state moved by at most 1.0e-4 in the gases (root mean square 4.1e-6) and by at most 5.7e-3 in one value of nitrate (root mean square 2.8e-4; the other aerosol groups by less than 3e-6), and the step took 447 s against 400 s. In the gases that is more than the curve's difference at 1e-3 and tighter; in the aerosol it is about the curve's difference at 1e-3. A curve of the fully converged column would have to tighten both.
 
-**How a tolerance is changed.** `make curve-plans` copies the tolerance case to `.build/curve/case`, writes one run config per tolerance, `t_curve_<tolerance>.run.json`, with `set_tolerance_locate.py t_newton.run.json t_curve_<tolerance>.run.json --reltol <tolerance> --locate` (the command with which `build_case.sh` makes the example's `t_l75_5.run.json`), and plans each into `.build/curve/plan-<tolerance>`. Nothing is edited by hand. `t_curve_1e-5.run.json` is byte for byte the example's `t_l75_5.run.json`, and its plan has the same derived documents and plan report as the example's; the plans of the other tolerances differ from it only in `reltol` and in the run config's name and hash recorded in `plan.json`. A plan takes about a minute (`.build/curve/plan-<tolerance>.log`), and the six plans of the results below took 2:14 with `make -j4 curve-plans`, at 1.6 GB.
+**How a tolerance is changed.** `make curve-plans` copies the tolerance case to `.build/curve/case`, writes one run config per tolerance, `t_curve_<tolerance>.run.json`, with `set_tolerance_locate.py t_newton.run.json t_curve_<tolerance>.run.json --reltol <tolerance> --locate` and then `set_tolerance_mixing.py` (the commands with which `build_case.sh` makes the example's `t_m75_5.run.json`), and plans each into `.build/curve/plan-<tolerance>`. Nothing is edited by hand. `t_curve_1e-5.run.json` is byte for byte the example's `t_m75_5.run.json`, and its plan has the same derived documents and plan report as the example's; the plans of the other tolerances differ from it only in `reltol` and in the run config's name and hash recorded in `plan.json`. A plan takes about a minute (`.build/curve/plan-<tolerance>.log`), and the six plans of the results below took 2:14 with `make -j4 curve-plans`, at 1.6 GB.
 
 **The reference.** The tolerance mode at `CURVE_REFERENCE_RELTOL` (1e-7), run into `CURVE_OUT/reference`. `CURVE_REFERENCE=<directory>` uses the end states of an earlier reference run instead (its `out_<step>.json` for every step of `CURVE_STEPS`), so that a rerun does not repeat it; to compare two curves, give both the same reference. A second-order method's work should go with the cube root of the tolerance, about 5 times the 1e-5 step's time from 1e-5 to 1e-7. It took 1.6 times as long (717 s), since the cost of a step grows far more slowly with the tolerance than that (below). Between 1e-6 and 1e-7 the end state still moves by 4.9e-5 at most (root mean square 1.8e-6). The differences fall about 4.5 times for each tenfold tightening, so the reference's own error is about a fifth of that, some 20 times below the difference of the 1e-5 point.
 
@@ -386,6 +428,8 @@ The curve is about the time integration of the aerosol, which is where the toler
 
 **Results, before the gas chemistry was per level.** Step 200 on 2026-12-21, the Rust runner at the example's pins, the gas chemistry with one sequence of steps for the column, one thread of one Xeon Gold 6248 node that other jobs shared, each point a job of its own, all seven run at the same time on that node (so times vary by up to 10–15% between points). WRF-Chem's time per column and step is from `make bench` on the same day.
 
+*Tolerance mode in this table: the settings before 2026-12-27, not the present ones (see "Settings of the tolerance mode").*
+
 | Point | Time per step, s | Largest difference | Root mean square | Largest at | Gases (root mean square) | Nitrate | Chloride | Ammonium | Water | Jacobian evaluations per step |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | tolerance 1e-2 | 164 | 1.8e-2 | 8.1e-4 | nitrate, level 43, section 6 | 2.1e-6 | 3.6e-3 | 2.4e-4 | 2.0e-4 | 2.1e-4 | 14,986 |
@@ -401,9 +445,13 @@ The Jacobian evaluations are those of the plan's `jacobian` and `split_jacobian`
 
 Against the curve of 2026-12-17 (EarthSciIntegrator f56b3c2b, EarthSciAST ca579c4c, EarthSciASTDiff 371f13f, the model before [EqWeFiC #106](https://github.com/EarthSciML/EqWeFiC/pull/106) and [#107](https://github.com/EarthSciML/EqWeFiC/pull/107)), the whole curve moved down by a factor of 2.4 to 2.8 (400, 529, 789, 1,057 and 1,426 s then; the reference 1,944 s), while the differences are the same to the printed digits but for two (nitrate's largest at 1e-2 now at level 43 rather than 42, and the root mean square at 1e-3 2.6e-4 rather than 2.5e-4). The WRF-Chem-rule point took 2.05 s then; its differences from the reference are unchanged. The two curves were not made on the same node, nor at the same model, so the factor mixes the runtime's gains with those of the model changes.
 
+*The settings before 2026-12-27, not the present ones.*
+
 ![Cost against difference at step 200](viz/cost-accuracy.png)
 
 **With the gas chemistry per level.** Steps 200 to 204 on 2026-12-24, EarthSciIntegrator main 3798e77d with EarthSciAST 189dd8fa, one thread for each point, all points at the same time on one Xeon Gold 6248 node. The differences are over the five steps, against a reference with the gas chemistry at relative tolerance 1e-8 and the aerosol at 1e-7, so they contain the gas chemistry's own error. "Column" is the earlier configuration, "level" the present one. The instructions are user-mode instructions of the whole runner, its load included, divided by five; they are the measure to compare by, since the times of points that share a node vary by a few percent.
+
+*Tolerance mode in this table: the settings before 2026-12-27, not the present ones (see "Settings of the tolerance mode").*
 
 | Aerosol tolerance | Gas chemistry | Largest difference | Root mean square | Gases, largest | Gases, root mean square | Instructions per step, 10⁹ | Time per step, s |
 | --- | --- | --- | --- | --- | --- | --- | --- |
