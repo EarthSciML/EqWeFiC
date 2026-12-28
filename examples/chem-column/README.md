@@ -127,7 +127,16 @@ Our Ros3 takes as many steps as WRF-Chem's. At steps 200–204, WRF-Chem's KPP t
 | `tolerance.first_step` 1 s, the first inner step of a leaf | `set_tolerance_mode.py` | 954 | 1.2e-6 |
 | emissions, gas mixing and particle mixing in one leaf | `set_tolerance_mixing.py` | 945 | 2.2e-2 (`OLEI`), and 1.4e-1 in `Mesa.e_salt` |
 
-The first seven rows were measured with EarthSciAST 0.23.0 and the last two at the present pins, all on Intel Xeon Gold 6248. The present pins alone give the same bytes in both modes; they take 1.3% fewer instructions in the tolerance mode (1,042 instead of 1,056) and 1.0% more in the WRF-Chem-rule mode. The one leaf changes a result by design: emitted gases in the lowest level move by up to 2.2%, because they are now mixed upward while they are emitted, and the salts MESA holds (`Mesa.e_salt`) move by up to 14% of their largest value; the median variable that changes moves by 1.3e-3.
+The first seven rows were measured with EarthSciAST 0.23.0 and the last two at the present pins, all on Intel Xeon Gold 6248. The present pins alone give the same bytes in both modes; they take 1.3% fewer instructions in the tolerance mode (1,042 instead of 1,056) and 1.0% more in the WRF-Chem-rule mode. The one leaf changes a result by design: emitted gases in the lowest level move by up to 2.2%, because they are now mixed upward while they are emitted, and the salts MESA holds (`Mesa.e_salt`) move by up to 14% of their largest value; the median variable that changes moves by 1.3e-3. That change is the error of the separate steps. Against the same five steps with emissions and mixing resolved much more finely (the leaf at a relative tolerance of 1e-8), the end states are off by:
+
+| Form | Median of 71 variables | `OLEI` | `NO` | `NH3` | `SO2` | `Mesa.e_salt` |
+| --- | --- | --- | --- | --- | --- | --- |
+| separate steps (before) | 1.3e-3 | 2.2e-2 | 1.2e-2 | 7.7e-3 | 7.2e-3 | 1.4e-1 |
+| one leaf at 1e-5 (now) | 5.8e-8 | 1.2e-6 | 6.7e-7 | 4.4e-7 | 4.1e-7 | 2.1e-7 |
+| the separate steps, in 64 sub-steps | 2.1e-5 | 3.8e-4 | 2.2e-4 | 1.4e-4 | 1.3e-4 | 5.3e-5 |
+| the separate steps, in 256 sub-steps | 5.3e-6 | 9.5e-5 | 5.4e-5 | 3.4e-5 | 3.2e-5 | 1.3e-5 |
+
+The separate steps approach the leaf's result as they are made smaller, four times closer with four times the sub-steps, so the reference does not depend on the leaf's own method.
 
 - *Emissions and mixing in one leaf* (`set_tolerance_mixing.py`). Before, the emissions of the whole chemistry step were added first and one theta step then mixed them, as WRF-Chem does. With a 600 s step that drove ammonia below zero in the lowest level of a real column. Now Rodas3 advances emissions, gas mixing and particle mixing together and chooses its steps from its error estimate. The deposition velocity of the particles stays frozen, but over each of these steps instead of over the whole chemistry step, and the error estimate does not see the error of holding it. That error is of first order in the leaf's step. On the 47 real columns, one step at 1e-5 with and without the freeze differs by 2.7e-8 in the median variable and by at most 2.5e-4 (`NH3`), no more than a decade of the leaf's tolerance changes. Without the freeze the leaf failed in one column at 1e-2 and took 4 to 10 times as long. Steps 1 and 2, in which WRF-Chem does not mix, keep a separate emissions step.
 - *The relative tolerance* of 1e-5 is a choice, not a limit of the method: on the 47 real columns 1e-2 takes about a quarter fewer instructions.
