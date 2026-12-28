@@ -1060,8 +1060,8 @@ SW → RRTM LW → Noah → Tiedtke → GWDO):
 - **sfclayrev done.** Full `sf_sfclayrev_run` as scalar observeds (regimes
   1/3/4, first-guess branch, Fairall/Garratt/Zilitinkevich roughness,
   Charnock/AHW/shallow-water z0, `isfflx`/`scm_force_flux` options); the
-  Ri_b → z/L secant iteration is transcribed step by step as a 33-cell
-  §4.3.1.1 recurrence because the kernel stops it at |x1−x2| ≤ 0.01 (up to
+  Ri_b → z/L secant iteration is transcribed as named sequences over the update
+  number (a §4.3.1.2 recurrence group) because the kernel stops it at |x1−x2| ≤ 0.01 (up to
   8e-5 relative from the root; the residual equation is exposed for a consumer
   who wants the converged physics); psi lookup tables reproduced; 610
   assertions in 18 regimes (12 synthetic, Fortran-generated water/option
