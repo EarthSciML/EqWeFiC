@@ -144,6 +144,8 @@ The gas-plus-particle totals stay within 2.8e-4 over the column (ammonia + ammon
 
 **Reset runs.** The table gives the mean absolute column error per step, in units of WRF-Chem's change over the step, with 95% intervals. The WRF-Chem-rule column is from the table above.
 
+*Tolerance mode in this table: the settings before 2026-12-27, not the present ones (see "Settings of the tolerance mode").*
+
 | Quantity | Tolerance | WRF-Chem rule |
 | --- | --- | --- |
 | ammonia | 0.70 [0.63, 0.79] | 1.4e-4 |
@@ -174,6 +176,8 @@ The free run stays much closer to WRF-Chem than these per-step scores suggest. A
 ## Cost
 
 Times are wall-clock times on Intel Xeon Gold 6248 nodes (2.5 GHz, 40 cores), 16 cores of a node that other jobs shared, with `JOBS=16` and `THREADS=16`, on 2026-12-21 with that day's pins (EarthSciAST 47cd7877b, EarthSciIntegrator 331750e1). The build is a clean build of the pinned sources (the Rust crates fetched before). WRF-Chem and its reduction to `forcing.npz` were not run again: the pins do not change them, and this table reuses the reference run of the existing build. The tolerance runs stopped at step 23 at those pins, so their rows are those of the runs of 2026-12-24 with EarthSciIntegrator d7038da4 (see Tolerance), both on one node at the same time, 16 cores each.
+
+*Tolerance mode in this table: the settings before 2026-12-27, not the present ones (see "Settings of the tolerance mode").*
 
 | Stage | Time | Peak memory |
 | --- | --- | --- |
@@ -306,6 +310,8 @@ make bench BENCH_RUNNERS=julia JL_AST_DIR=$HOME/src/EarthSciAST-julia BENCH_OUT=
 
 **Cost.** On a Xeon Gold 6248 node (one thread for the timed parts, `JOBS=4` for builds):
 
+*Tolerance mode in this table: the settings before 2026-12-27, not the present ones (see "Settings of the tolerance mode").*
+
 | Part | Time |
 | --- | --- |
 | WRF-Chem: the four runs, twice (each run 30–60 s) | 6:30 |
@@ -338,6 +344,8 @@ The same build on two other nodes the same day gave later steps of 0.62 to 0.63 
 **The requests before 2026-12-21.** Until 2026-12-21 `bench.py requests` started a step from `stepdata.wrf_state`, which leaves out O(¹D) and O(³P), the two species KPP keeps to itself, so the runner started them from the case's fixed values and not from WRF-Chem's state, as the multistep driver's reset runs do. With Ros3 the gas chemistry then spent the step's start on a transient: at steps 200 to 204 the WRF-Chem-rule plan took 4,668 accepted and 1,715 rejected Rosenbrock steps instead of 1,737 and 77, and step 200 took 0.84 s on one thread (0.60 to 0.76 s with the requests of today, on other nodes). In the tolerance mode, whose gas chemistry is Rodas3, the 1e-2 point of the curve took 161 s with the earlier requests and 154 s with today's, on one node, so the curve was 4% high there and its shape is unchanged. The requests now take WRF-Chem's start values as `msrun.py` does (`msrun.wrf_start`). The table below, the curve of 2026-12-17 and the counts of 2026-12-19 were made with the earlier requests; the table and the counts with Rodas3, which the transient costs less (see "The gas-chemistry method").
 
 Earlier results, on 2026-12-17, with the example's pins of then (EarthSciIntegrator d3118ca7, EarthSciAST 2c67560b, Rodas3 for the gas chemistry, the earlier requests), on Xeon Gold 6248 nodes that other jobs shared:
+
+*Tolerance mode in this table: the settings before 2026-12-27, not the present ones (see "Settings of the tolerance mode").*
 
 | | Quiet node | Busy node | Issue [#264](https://github.com/EarthSciML/EarthSciIntegrator/issues/264) |
 | --- | --- | --- | --- |
@@ -404,6 +412,8 @@ The curve is about the time integration of the aerosol, which is where the toler
 
 **Results, before the gas chemistry was per level.** Step 200 on 2026-12-21, the Rust runner at the example's pins, the gas chemistry with one sequence of steps for the column, one thread of one Xeon Gold 6248 node that other jobs shared, each point a job of its own, all seven run at the same time on that node (so times vary by up to 10–15% between points). WRF-Chem's time per column and step is from `make bench` on the same day.
 
+*Tolerance mode in this table: the settings before 2026-12-27, not the present ones (see "Settings of the tolerance mode").*
+
 | Point | Time per step, s | Largest difference | Root mean square | Largest at | Gases (root mean square) | Nitrate | Chloride | Ammonium | Water | Jacobian evaluations per step |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | tolerance 1e-2 | 164 | 1.8e-2 | 8.1e-4 | nitrate, level 43, section 6 | 2.1e-6 | 3.6e-3 | 2.4e-4 | 2.0e-4 | 2.1e-4 | 14,986 |
@@ -419,9 +429,13 @@ The Jacobian evaluations are those of the plan's `jacobian` and `split_jacobian`
 
 Against the curve of 2026-12-17 (EarthSciIntegrator f56b3c2b, EarthSciAST ca579c4c, EarthSciASTDiff 371f13f, the model before [EqWeFiC #106](https://github.com/EarthSciML/EqWeFiC/pull/106) and [#107](https://github.com/EarthSciML/EqWeFiC/pull/107)), the whole curve moved down by a factor of 2.4 to 2.8 (400, 529, 789, 1,057 and 1,426 s then; the reference 1,944 s), while the differences are the same to the printed digits but for two (nitrate's largest at 1e-2 now at level 43 rather than 42, and the root mean square at 1e-3 2.6e-4 rather than 2.5e-4). The WRF-Chem-rule point took 2.05 s then; its differences from the reference are unchanged. The two curves were not made on the same node, nor at the same model, so the factor mixes the runtime's gains with those of the model changes.
 
+*The settings before 2026-12-27, not the present ones.*
+
 ![Cost against difference at step 200](viz/cost-accuracy.png)
 
 **With the gas chemistry per level.** Steps 200 to 204 on 2026-12-24, EarthSciIntegrator main 3798e77d with EarthSciAST 189dd8fa, one thread for each point, all points at the same time on one Xeon Gold 6248 node. The differences are over the five steps, against a reference with the gas chemistry at relative tolerance 1e-8 and the aerosol at 1e-7, so they contain the gas chemistry's own error. "Column" is the earlier configuration, "level" the present one. The instructions are user-mode instructions of the whole runner, its load included, divided by five; they are the measure to compare by, since the times of points that share a node vary by a few percent.
+
+*Tolerance mode in this table: the settings before 2026-12-27, not the present ones (see "Settings of the tolerance mode").*
 
 | Aerosol tolerance | Gas chemistry | Largest difference | Root mean square | Gases, largest | Gases, root mean square | Instructions per step, 10⁹ | Time per step, s |
 | --- | --- | --- | --- | --- | --- | --- | --- |
