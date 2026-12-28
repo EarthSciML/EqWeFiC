@@ -314,7 +314,17 @@ writes it, before it runs a step. The sources from WRF-Chem are the gases of the
 In WRF-Chem the start of every step's `O1D` and `O3P` equals the end of the step before bit for bit, so a free run
 carries our own. Until then both started every step from the case's fixed default, 1.1 to 5.8 times WRF-Chem's
 start of `O3P` at step 200 (2.7 to 27 times at step 5). Rodas3 tolerated that start; Ros3, the method WRF-Chem
-runs, rejects it, and took 3.5 times WRF-Chem's Rosenbrock steps. The states that may start from their default:
+runs, rejects it, and took 3.5 times WRF-Chem's Rosenbrock steps.
+
+**States that a frozen value reads** (2026-12-27). A leaf's frozen values are evaluated in a document of their own,
+and the operator's `reads` does not name the states they depend on. `msrun.py` follows them there (`held_reads`). In
+the tolerance mode the particles' frozen deposition velocity reads `Kelvin.aw` and `Mesa.e_salt`, through the wet
+size, before the step writes them. A free run now carries such states from its own step before, and `end_<K>.npz`
+keeps them as `carry_<state>`, so a free run can also start from a stored end. No option is needed. Before, every step
+started them from the default. A reset step and a free run's first step still do, because WRF-Chem has no value for
+them. In the WRF-Chem-rule mode no frozen value reads such a state, and nothing changes.
+
+The states that may start from their default:
 
 | state | kind | reason |
 | --- | --- | --- |
@@ -324,9 +334,9 @@ runs, rejects it, and took 3.5 times WRF-Chem's Rosenbrock steps. The states tha
 | `Aerosol.phase_path_held` | written | `phase_release` writes it at ASTEM's entry |
 | `Aerosol.phase_mix_sub`, `Aerosol.phase_solid_sub` | written | `phase_jsolid` writes them at each sub-step's start |
 | `Aerosol.water_out` | written | tolerance mode: ASTEM's water diagnostic writes it first (WRF-Chem rule: carried) |
-| `Kelvin.aw` | written | `kelvin_start` writes it at ASTEM's entry |
+| `Kelvin.aw` | written | `kelvin_start` writes it at ASTEM's entry (carried in a free run of the tolerance mode, see above) |
 | `Aerosol.r_solid` | start | 0, MOSAIC's; written at each sub-step (WRF-Chem rule), no tendency in tolerance mode |
-| `Mesa.e_salt` | start | 0, MOSAIC's start of every MESA hand-off |
+| `Mesa.e_salt` | start | 0, MOSAIC's start of every MESA hand-off (carried in a free run of the tolerance mode, see above) |
 | `MesaIon.ion_mult` | start | 0, the start of every shared-ion MESA solve (tolerance mode) | Each step keeps `end_<K>.npz` (the end
 state in WRF-Chem's units); a job that stops resumes from the steps already written. `MSRUN_SERVE=1` runs every step in one `run_plan --serve` process (EarthSciIntegrator #218, D218): the plan
 is loaded once and each step's forcing and start state are sent to it as the run's values, with the same results as
