@@ -15,7 +15,8 @@ FacRej 0.1 (from the third rejection in a row), FacSafe 0.9, exponent 1/3, no gr
 restarted at every call.
 
 This puts the gaschem leaf in a subcycle grouped by level (one integration per level, as KPP's one per grid cell;
-dense_lu factors each level's 64 x 64 block where KPP uses its sparse LU) with
+static_block_lu factors each level's matrix over its sparsity pattern in one fixed order without a pivot search, as
+KPP's sparse LU does) with
   - alg KPP_Ros3: KPP's Ros3, coefficients and error estimate as rosenbrock.f90's (EarthSciIntegrator's tableau);
   - control.controller "KPP" (EarthSciIntegrator #223, D222): KPP's step-size rule with KPP's factors;
   - control.reltol WRF-Chem's real*4 1e-3, abstol 1, dt0 0.6 s;
@@ -46,7 +47,7 @@ def edit(seq):
             leaf = dict(n, alg="KPP_Ros3")
             leaf["control"] = dict(leaf.get("control", {}), reltol=RTOL32, abstol=1.0, dt0=0.6, controller="KPP",
                                    maxiters=100000)
-            leaf["linsolve"] = "dense_lu"
+            leaf["linsolve"] = "static_block_lu"
             seq[i] = {"id": "gaschem_levels", "subcycle": leaf, "limits": [{"max": 60}], "group": ["lev"]}
             return True
         if "sequence" in n and edit(n["sequence"]):
