@@ -11,8 +11,8 @@ step to the next.
 
 The method and its tolerances stay as they are: KPP_Rodas3, the integrator's PI controller, relative tolerance 1e-3,
 absolute tolerance 1 molecule cm-3, first step 0.6 s. The subcycle's limit is the 60 s chemistry step, so the leaf runs
-once a step on each level. The linear solver becomes dense_lu, since a level's matrix is one block; it gives block_lu's
-results bit for bit there.
+once a step on each level. The linear solver becomes static_block_lu: a level's matrix is factored over its sparsity
+pattern in one fixed order without a pivot search (EarthSciIntegrator #527), as KPP's own sparse LU does.
 """
 import json
 import sys
@@ -26,7 +26,7 @@ def edit(seq):
         if n.get("id") == "gaschem_levels":
             return True
         if n.get("leaf") == "gaschem":
-            leaf = dict(n, linsolve="dense_lu")
+            leaf = dict(n, linsolve="static_block_lu")
             seq[i] = {"id": "gaschem_levels", "subcycle": leaf, "limits": [{"max": 60}], "group": ["lev"]}
             return True
         if "sequence" in n and edit(n["sequence"]):

@@ -183,13 +183,14 @@ PROCESSES = [
      "ours": lambda p: p["leaves"]["root/gaschem_levels/root.6.subcycle"]["steps"]},
     {"name": "equilibrium (phase state, MESA)", "perf": MESA,
      "nodes": ["mesa_entry", "mesa_solve", "mesa_phase", "phase_release", "kelvin_start_entry", "kelvin_start",
-               "jhyst_store", "mesa_restart", "phase_update", "phase_jsolid", "water_solid", "water_out"]
+               "jhyst_store", "mesa_restart", "phase_update", "phase_jsolid", "water_solid", "water_out",
+               "solid_salts_mesa_entry", "solid_salts_mesa_solve", "solid_salts_mesa_phase"]
      + ["kelvin_entry_%02d" % i for i in range(1, 11)] + ["kelvin_pass_%02d" % i for i in range(1, 11)],
      "unit": "MESA solver iteration of one section", "wrf_count": ["mesa_solver_iterations"],
      "ours": lambda p: sum(v["blocks_iterated"] for v in p["solves"].values())},
     {"name": "mass transfer (ASTEM)", "perf": ASTEM,
      "nodes": ["mtc_hold", "nonvol", "conform_nonvol", "conform_entry", "hysw_store", "astem_substeps"],
-     "minus": ["mesa_phase", "mesa_restart", "phase_update", "phase_jsolid", "water_out"],
+     "minus": ["mesa_phase", "solid_salts_mesa_phase", "mesa_restart", "phase_update", "phase_jsolid", "water_out"],
      "unit": "ASTEM sub-step of one level", "wrf_count": ["astem_substeps"],
      "ours": lambda p: p["subcycles"]["root/astem_call/astem_substeps"]["substeps"]},
     {"name": "coagulation, nucleation, section moving", "perf": OTHER_AER, "nodes": ["section_moving", "root.11"],

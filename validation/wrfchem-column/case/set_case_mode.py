@@ -34,6 +34,12 @@ the repository has them.
                                                              activities at the floored liquid), wired by
                                                              couplings/lib/mosaic_mesa_shared_ion.esm
 
+  Mesa, MESA's unknown                 mosaic_mesa_  mosaic_mesa_  the solid amounts, in which mesa_ptc steps, or
+                                       equilibrium   salt_fraction their fractions of the most the section can form
+                                                                   (Mesa.x_salt, coupled to Eq.x_salt): a converged solve
+                                                                   takes derivatives, which in amounts overflow where a
+                                                                   species' total vanishes
+
   <M>.xt_poor (every mounted component  each component's     2 (Aerosol.mode_xt_poor)   the sulfate ratio X_T at and
   that has it: Ps, Conform, FormElec*,  default, MOSAIC's    in every component        above which a section is
   I2E, Act, Eq, Tiny, Liq, Sol, Mix)    literal (no coupling)                          sulfate-poor (X_T >= xt_poor)
@@ -69,6 +75,7 @@ from pathlib import Path
 MODES = {"wrf-chem": 1.0, "tolerance": 0.0}
 SHARED_ION_MOUNTS = ("I2EFloor", "ZsrFloor", "ActFloor", "MesaIon")
 SHARED_ION_LIB = "lib/mosaic_mesa_shared_ion.esm"
+SALT_FRACTION = "./mosaic_mesa_salt_fraction.esm"
 XT_POOR_TOLERANCE = 2.0
 SWITCHES = [
     ("skip_evaporating_liquid", "Rates", "skip_evaporating_liquid",
@@ -174,8 +181,22 @@ def main():
                 c["description"] = ("MOSAIC's MESA rates S - 1 on the bins mesa_ptc decides, for its relaxation"
                                     if mode == "wrf-chem" else
                                     "MESA's complementarity residual (ln S at the floored liquid less the shared-ion "
-                                    "multipliers; -E/scale where MESA does not decide), for the semismooth Newton "
+                                    "multipliers; -x_salt where MESA does not decide), for the semismooth Newton "
                                     "solve")
+    # MESA's unknown in the tolerance mode: the solid salts as fractions of the most the section can form. That document
+    # takes fewer inputs than the relaxation's (no scale, no restart of the phase update).
+    mesa = doc["models"].get("Mesa")
+    if mesa is not None and mode == "wrf-chem" and mesa["ref"] == SALT_FRACTION:
+        raise SystemExit(f"{p}: a tolerance-mode case; build the wrf-chem case anew")
+    if mesa is not None and mode == "tolerance" and has_var(case, doc, "Eq", "x_salt"):
+        mesa["ref"] = SALT_FRACTION
+        doc["coupling"] = [c for c in doc["coupling"] if c.get("to") != "Eq.x_salt"
+                           and (not c.get("to", "").startswith("Mesa.")
+                                or has_var(case, doc, "Mesa", c["to"].removeprefix("Mesa.")))]
+        doc["coupling"].append({"type": "variable_map", "from": "Mesa.x_salt", "to": "Eq.x_salt",
+                                "transform": "param_to_var",
+                                "description": "the solid salts as fractions of the most the section can form, in which "
+                                               "the converged solve's residual g_cp is written"})
     # MESA's shared-ion limits (tolerance mode only): the multipliers (MesaIon) and the second liquid-thermodynamics
     # chain that evaluates g_cp's activities at the floored liquid, wired by couplings/lib/mosaic_mesa_shared_ion.esm
     for name in SHARED_ION_MOUNTS:

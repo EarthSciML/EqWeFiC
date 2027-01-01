@@ -188,6 +188,17 @@
           "default": 1e-06,
           "description": "delta of the complementarity residual g_cp, as a fraction of each species' total: the activities g_cp reads are evaluated at the liquid floored at delta (a_l_floor), and below it ln S is continued linearly (liquid_shortfall)."
         },
+        "x_salt": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin",
+            "salt"
+          ],
+          "default": 0.0,
+          "description": "Coupling target (tolerance mode): each solid salt as a fraction of the most the section's totals can form, E_s / e_salt_max_s (Mesa.x_salt, couplings/mosaic_mesa_salt_fraction.esm), the unknown of the converged solve. Read only by g_cp, through the share of each species left in the liquid (q_liquid) and cp_pull; everything else here reads the amounts elec_s."
+        },
         "activity_floor": {
           "type": "parameter",
           "units": "1",
@@ -483,6 +494,27 @@
           ],
           "description": "The most solid salt s the bin's totals can form: the total of the salt's limiting species divided by the species per formula unit, min over the species i the salt holds of a_t[i] / nu[s, i] (nu from tp.stoich and mp.ion_species, as a_s forms the solid's species; H+ is carried by no species and so limits nothing), clipped at zero. A solid above it would take more of a species than the bin holds, leaving a negative liquid that ions_to_electrolytes clips to zero, where S = 0 and the rate S - 1 = -1 no longer depends on the solid. The upper bound of MESA's solid salts (couplings/mosaic_mesa_equilibrium.esm, EarthSciIntegrator D171); it reads the totals only, not the solid, so it does not move during the solve. The 1e30 stands for a species the salt does not hold and is never the minimum (every salt holds one)."
         },
+        "salt_share": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin",
+            "salt",
+            "sp"
+          ],
+          "description": "The share of each species' total that a salt takes when as much of it is solid as the section can form, nu_si e_salt_max_s / a_t_i: 1 for the salt's limiting species, at most 1 for its others, 0 for a species the section does not hold."
+        },
+        "insoluble_share": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin",
+            "sp"
+          ],
+          "description": "The share of each species' total in the solids that are not salts (CaSO4, CaCO3)."
+        },
         "q_liquid": {
           "type": "unknown",
           "units": "1",
@@ -491,7 +523,7 @@
             "bin",
             "sp"
           ],
-          "description": "The fraction of each species left in the liquid by mass balance (a_l_state / a_t, before ions_to_electrolytes' clip; negative where the solids take more than the total), 1 for a species the section does not hold. Its sign is the shared-ion limit of the tolerance-mode solve (MesaIon)."
+          "description": "The fraction of each species left in the liquid by mass balance, 1 - insoluble_share_i - sum_s salt_share_si x_salt_s (before ions_to_electrolytes' clip; negative where the solids take more than the total), 1 for a species the section does not hold. Written in the fractions x_salt, its derivative by an unknown is a share, at most 1 whatever the total: a species that transport has left at 1e-315 is treated as any other amount. Its sign is the shared-ion limit of the tolerance-mode solve (MesaIon)."
         },
         "a_l_floor": {
           "type": "unknown",
@@ -501,7 +533,7 @@
             "bin",
             "sp"
           ],
-          "description": "The liquid by mass balance floored at cp_liquid_floor of each species' total: the liquid at which g_cp's activities are evaluated (tolerance mode). Not the liquid the section holds or hands on (a_l_state, I2E.a)."
+          "description": "The liquid by mass balance floored at cp_liquid_floor of each species' total, a_t_i max(q_liquid_i, cp_liquid_floor): the liquid at which g_cp's activities are evaluated (tolerance mode). Not the liquid the section holds or hands on (a_l_state, I2E.a)."
         },
         "liquid_shortfall": {
           "type": "unknown",
@@ -511,17 +543,7 @@
             "bin",
             "sp"
           ],
-          "description": "min(0, a_l_state - delta) / delta, delta = cp_liquid_floor * a_t: how far below the floor the liquid of each species is, in units of the floor (0 above it and for a species the section does not hold). nu times it continues ln S linearly below the floor with the slope of ln n^nu at the floor."
-        },
-        "cp_scale": {
-          "type": "unknown",
-          "units": "nmol/m^3",
-          "shape": [
-            "lev",
-            "bin",
-            "salt"
-          ],
-          "description": "The amount scale of g_cp's pinned branch: the salt's total electrolyte amount, floored at 1e-3 of the section's largest (as Mesa.salt_scale) and at 1e-30."
+          "description": "min(0, q_liquid - delta) / delta, delta = cp_liquid_floor: how far below the floor the liquid of each species is, in units of the floor (0 above it and for a species the section does not hold). nu times it continues ln S linearly below the floor with the slope of ln n^nu at the floor."
         },
         "ln_sat_floor": {
           "type": "unknown",
@@ -541,7 +563,7 @@
             "bin",
             "salt"
           ],
-          "description": "THE COMPLEMENTARITY RESIDUAL paired with the solid E_s for a converged solve (E_s >= 0, g_s <= 0, E_s g_s = 0 within 0 <= E_s <= e_salt_max), the stationarity condition of the section's Gibbs energy in chemical-potential form: ln S_s + sum_i nu_si (liquid_shortfall_i - ion_mult_i) on a salt the section exchanges (its floored liquid holds water; not Na3H(SO4)2, Ca(NO3)2 or CaCl2), else -E_s/cp_scale_s, which pins the salt at no solid. ion_mult_i, the multiplier of the shared limit n_i >= 0 (MesaIon), is zero unless the solids take all of species i; then the salts that hold it may stay supersaturated, all by the same exp(nu lambda). S is evaluated at the floored liquid, continued below the floor; MOSAIC's 1% switch-offs (model_off's frac_l and present tests) are not applied. MOSAIC's own relaxation (the WRF-Chem-rule solve) uses g and flux. Derivation: validation/wrfchem-column/model_edits/add_mesa_shared_ion.py."
+          "description": "THE COMPLEMENTARITY RESIDUAL paired with the solid E_s for a converged solve (E_s >= 0, g_s <= 0, E_s g_s = 0 within 0 <= E_s <= e_salt_max, solved in the fractions x_salt_s = E_s / e_salt_max_s), the stationarity condition of the section's Gibbs energy in chemical-potential form: ln S_s + sum_i nu_si (liquid_shortfall_i - ion_mult_i) on a salt the section exchanges (its floored liquid holds water; not Na3H(SO4)2, Ca(NO3)2 or CaCl2), else -x_salt_s, which pins the salt at no solid. ion_mult_i, the multiplier of the shared limit n_i >= 0 (MesaIon), is zero unless the solids take all of species i; then the salts that hold it may stay supersaturated, all by the same exp(nu lambda). S is evaluated at the floored liquid, continued below the floor; MOSAIC's 1% switch-offs (model_off's frac_l and present tests) are not applied. MOSAIC's own relaxation (the WRF-Chem-rule solve) uses g and flux. Derivation: validation/wrfchem-column/model_edits/add_mesa_shared_ion.py."
         },
         "cp_pull": {
           "type": "unknown",
@@ -551,7 +573,7 @@
             "bin",
             "salt"
           ],
-          "description": "-E_s / cp_scale_s: g_cp's pinned branch, for a section MESA does not decide (GasParticle.mesa_rate_cp)."
+          "description": "-x_salt: g_cp's pinned branch, for a section MESA does not decide (GasParticle.mesa_rate_cp)."
         },
         "solid_sum": {
           "type": "unknown",
@@ -2626,7 +2648,115 @@
           }
         },
         {
-          "lhs": "q_liquid",
+          "lhs": "salt_share",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b",
+              "s",
+              "i"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "s": {
+                "from": "salt"
+              },
+              "i": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": ">",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "a_t",
+                        "k",
+                        "b",
+                        "i"
+                      ]
+                    },
+                    0.0
+                  ]
+                },
+                {
+                  "op": "/",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        {
+                          "op": "faq",
+                          "output_idx": [],
+                          "args": [],
+                          "ranges": {
+                            "j": {
+                              "from": "ion"
+                            }
+                          },
+                          "expr": {
+                            "op": "*",
+                            "args": [
+                              {
+                                "op": "index",
+                                "args": [
+                                  "tp.stoich",
+                                  "s",
+                                  "j"
+                                ]
+                              },
+                              {
+                                "op": "index",
+                                "args": [
+                                  "mp.ion_species",
+                                  "j",
+                                  "i"
+                                ]
+                              }
+                            ]
+                          },
+                          "reduce": "+"
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "e_salt_max",
+                            "k",
+                            "b",
+                            "s"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "a_t",
+                        "k",
+                        "b",
+                        "i"
+                      ]
+                    }
+                  ]
+                },
+                0.0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "insoluble_share",
           "rhs": {
             "op": "faq",
             "output_idx": [
@@ -2668,13 +2798,74 @@
                   "op": "/",
                   "args": [
                     {
-                      "op": "index",
-                      "args": [
-                        "a_l_state",
-                        "k",
-                        "b",
-                        "i"
-                      ]
+                      "op": "faq",
+                      "output_idx": [],
+                      "args": [],
+                      "ranges": {
+                        "e": {
+                          "from": "el"
+                        }
+                      },
+                      "expr": {
+                        "op": "ifelse",
+                        "args": [
+                          {
+                            "op": ">",
+                            "args": [
+                              "e",
+                              15
+                            ]
+                          },
+                          {
+                            "op": "*",
+                            "args": [
+                              {
+                                "op": "index",
+                                "args": [
+                                  "elec_s",
+                                  "k",
+                                  "b",
+                                  "e"
+                                ]
+                              },
+                              {
+                                "op": "faq",
+                                "output_idx": [],
+                                "args": [],
+                                "ranges": {
+                                  "j": {
+                                    "from": "ion"
+                                  }
+                                },
+                                "expr": {
+                                  "op": "*",
+                                  "args": [
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "tp.stoich",
+                                        "e",
+                                        "j"
+                                      ]
+                                    },
+                                    {
+                                      "op": "index",
+                                      "args": [
+                                        "mp.ion_species",
+                                        "j",
+                                        "i"
+                                      ]
+                                    }
+                                  ]
+                                },
+                                "reduce": "+"
+                              }
+                            ]
+                          },
+                          0.0
+                        ]
+                      },
+                      "reduce": "+"
                     },
                     {
                       "op": "index",
@@ -2687,7 +2878,85 @@
                     }
                   ]
                 },
-                1.0
+                0.0
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "q_liquid",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b",
+              "i"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "i": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "-",
+                  "args": [
+                    1.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "insoluble_share",
+                        "k",
+                        "b",
+                        "i"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "faq",
+                  "output_idx": [],
+                  "args": [],
+                  "ranges": {
+                    "s": {
+                      "from": "salt"
+                    }
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "index",
+                        "args": [
+                          "salt_share",
+                          "k",
+                          "b",
+                          "s",
+                          "i"
+                        ]
+                      },
+                      {
+                        "op": "index",
+                        "args": [
+                          "x_salt",
+                          "k",
+                          "b",
+                          "s"
+                        ]
+                      }
+                    ]
+                  },
+                  "reduce": "+"
+                }
               ]
             }
           }
@@ -2714,30 +2983,30 @@
               }
             },
             "expr": {
-              "op": "max",
+              "op": "*",
               "args": [
                 {
                   "op": "index",
                   "args": [
-                    "a_l_state",
+                    "a_t",
                     "k",
                     "b",
                     "i"
                   ]
                 },
                 {
-                  "op": "*",
+                  "op": "max",
                   "args": [
-                    "cp_liquid_floor",
                     {
                       "op": "index",
                       "args": [
-                        "a_t",
+                        "q_liquid",
                         "k",
                         "b",
                         "i"
                       ]
-                    }
+                    },
+                    "cp_liquid_floor"
                   ]
                 }
               ]
@@ -2766,148 +3035,30 @@
               }
             },
             "expr": {
-              "op": "ifelse",
+              "op": "/",
               "args": [
                 {
-                  "op": ">",
+                  "op": "min",
                   "args": [
+                    0.0,
                     {
-                      "op": "index",
+                      "op": "-",
                       "args": [
-                        "a_t",
-                        "k",
-                        "b",
-                        "i"
-                      ]
-                    },
-                    0.0
-                  ]
-                },
-                {
-                  "op": "/",
-                  "args": [
-                    {
-                      "op": "min",
-                      "args": [
-                        0.0,
-                        {
-                          "op": "-",
-                          "args": [
-                            {
-                              "op": "index",
-                              "args": [
-                                "a_l_state",
-                                "k",
-                                "b",
-                                "i"
-                              ]
-                            },
-                            {
-                              "op": "*",
-                              "args": [
-                                "cp_liquid_floor",
-                                {
-                                  "op": "index",
-                                  "args": [
-                                    "a_t",
-                                    "k",
-                                    "b",
-                                    "i"
-                                  ]
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "op": "*",
-                      "args": [
-                        "cp_liquid_floor",
                         {
                           "op": "index",
                           "args": [
-                            "a_t",
+                            "q_liquid",
                             "k",
                             "b",
                             "i"
                           ]
-                        }
+                        },
+                        "cp_liquid_floor"
                       ]
                     }
                   ]
                 },
-                0.0
-              ]
-            }
-          }
-        },
-        {
-          "lhs": "cp_scale",
-          "rhs": {
-            "op": "faq",
-            "output_idx": [
-              "k",
-              "b",
-              "s"
-            ],
-            "args": [],
-            "ranges": {
-              "k": {
-                "from": "lev"
-              },
-              "b": {
-                "from": "bin"
-              },
-              "s": {
-                "from": "salt"
-              }
-            },
-            "expr": {
-              "op": "max",
-              "args": [
-                {
-                  "op": "index",
-                  "args": [
-                    "elec_t",
-                    "k",
-                    "b",
-                    "s"
-                  ]
-                },
-                {
-                  "op": "max",
-                  "args": [
-                    {
-                      "op": "*",
-                      "args": [
-                        0.001,
-                        {
-                          "op": "faq",
-                          "output_idx": [],
-                          "args": [],
-                          "ranges": {
-                            "e": {
-                              "from": "el"
-                            }
-                          },
-                          "expr": {
-                            "op": "index",
-                            "args": [
-                              "elec_t",
-                              "k",
-                              "b",
-                              "e"
-                            ]
-                          },
-                          "reduce": "max"
-                        }
-                      ]
-                    },
-                    1e-30
-                  ]
-                }
+                "cp_liquid_floor"
               ]
             }
           }
@@ -2915,52 +3066,10 @@
         {
           "lhs": "cp_pull",
           "rhs": {
-            "op": "faq",
-            "output_idx": [
-              "k",
-              "b",
-              "s"
-            ],
-            "args": [],
-            "ranges": {
-              "k": {
-                "from": "lev"
-              },
-              "b": {
-                "from": "bin"
-              },
-              "s": {
-                "from": "salt"
-              }
-            },
-            "expr": {
-              "op": "-",
-              "args": [
-                {
-                  "op": "/",
-                  "args": [
-                    {
-                      "op": "index",
-                      "args": [
-                        "elec_s",
-                        "k",
-                        "b",
-                        "s"
-                      ]
-                    },
-                    {
-                      "op": "index",
-                      "args": [
-                        "cp_scale",
-                        "k",
-                        "b",
-                        "s"
-                      ]
-                    }
-                  ]
-                }
-              ]
-            }
+            "op": "-",
+            "args": [
+              "x_salt"
+            ]
           }
         },
         {
@@ -89787,6 +89896,719 @@
               "coords": {
                 "lev": 1,
                 "bin": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "fractions_vanishing_calcium",
+          "description": "The mass balance in fractions of each salt's largest amount (tolerance mode), by hand: 1 nmol/m3 of sulfate, 1.5 of ammonium and 1e-315 of calcium, all of it in CaSO4; a quarter of the most (NH4)2SO4 (0.75 nmol/m3, limited by ammonium) and half of the most NH4HSO4 (1 nmol/m3, limited by sulfate) are solid. Left in the liquid: sulfate 1 - 0.75/4 - 1/2, ammonium 1 - 1/4 - 1/(2 x 1.5), calcium nothing, one floor below the floor. The vanishing total enters as a share, like any other.",
+          "parameter_overrides": {
+            "aer_t": [
+              [
+                [
+                  1.0,
+                  0.0,
+                  0.0,
+                  1.5,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1e-315,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_s": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1e-315,
+                  0.0
+                ]
+              ]
+            ],
+            "x_salt": [
+              [
+                [
+                  0.25,
+                  0.0,
+                  0.5,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ]
+          },
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "e_salt_max",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "salt": 1
+              },
+              "time": 0.0,
+              "expected": 0.75,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "e_salt_max",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "salt": 3
+              },
+              "time": 0.0,
+              "expected": 1.0,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "salt_share",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "salt": 1,
+                "sp": 1
+              },
+              "time": 0.0,
+              "expected": 0.75,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "salt_share",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "salt": 1,
+                "sp": 4
+              },
+              "time": 0.0,
+              "expected": 1.0,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "salt_share",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "salt": 3,
+                "sp": 1
+              },
+              "time": 0.0,
+              "expected": 1.0,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "salt_share",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "salt": 3,
+                "sp": 4
+              },
+              "time": 0.0,
+              "expected": 0.6666666666666666,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "salt_share",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "salt": 13,
+                "sp": 7
+              },
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "insoluble_share",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 7
+              },
+              "time": 0.0,
+              "expected": 1.0,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "insoluble_share",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 4
+              },
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "q_liquid",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 1
+              },
+              "time": 0.0,
+              "expected": 0.3125,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "q_liquid",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 4
+              },
+              "time": 0.0,
+              "expected": 0.4166666666666667,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "q_liquid",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 7
+              },
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "q_liquid",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 2
+              },
+              "time": 0.0,
+              "expected": 1.0,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "a_l_floor",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 1
+              },
+              "time": 0.0,
+              "expected": 0.3125,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "a_l_floor",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 4
+              },
+              "time": 0.0,
+              "expected": 0.625,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "liquid_shortfall",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 1
+              },
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "liquid_shortfall",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 7
+              },
+              "time": 0.0,
+              "expected": -1.0,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "liquid_shortfall",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 2
+              },
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "cp_pull",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "salt": 1
+              },
+              "time": 0.0,
+              "expected": -0.25,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "cp_pull",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "salt": 2
+              },
+              "time": 0.0,
+              "expected": 0.0,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            }
+          ]
+        },
+        {
+          "id": "fractions_overdrawn",
+          "description": "The same section with the whole of both salts solid at once, which takes 1.75 times the sulfate: the share left is negative, the liquid is held at the floor and the shortfall counts the floors below it.",
+          "parameter_overrides": {
+            "aer_t": [
+              [
+                [
+                  1.0,
+                  0.0,
+                  0.0,
+                  1.5,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1e-315,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ],
+            "elec_s": [
+              [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1e-315,
+                  0.0
+                ]
+              ]
+            ],
+            "x_salt": [
+              [
+                [
+                  1.0,
+                  0.0,
+                  1.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            ]
+          },
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "q_liquid",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 1
+              },
+              "time": 0.0,
+              "expected": -0.75,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "a_l_floor",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 1
+              },
+              "time": 0.0,
+              "expected": 1e-06,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "liquid_shortfall",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 1
+              },
+              "time": 0.0,
+              "expected": -750001.0,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "q_liquid",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 4
+              },
+              "time": 0.0,
+              "expected": -0.6666666666666666,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
+              }
+            },
+            {
+              "variable": "a_l_floor",
+              "coords": {
+                "lev": 1,
+                "bin": 1,
+                "sp": 4
+              },
+              "time": 0.0,
+              "expected": 1.5e-06,
+              "tolerance": {
+                "rel": 1e-12,
+                "abs": 0.0
               }
             }
           ]

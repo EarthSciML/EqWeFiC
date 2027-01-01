@@ -18,6 +18,10 @@ has Aerosol.substep_phase_held = 0 (set_case_mode.py tolerance):
     Jacobian, also from one sub-step to the next, while each full step at least halves the residual, so every solve
     still converges to the same residual. If it does not converge, its `recover` rung is the pseudo-time iteration
     of the other two solves.
+    Where the case's unknown is each solid salt as a fraction of the most the section can form (Mesa.x_salt,
+    couplings/mosaic_mesa_salt_fraction.esm; set_case_mode.py tolerance), the solves name that unknown, and the map
+    solid_salts after each of them hands on the amount: Mesa.e_salt = Mesa.e_salt_solved (x_salt e_salt_max). The
+    gas-particle exchange then changes the totals at a fixed solid amount, not at a fixed fraction.
   - the solves before the sub-steps (mesa_entry, mesa_solve) use pseudo-time continuation (`method.ptc`, step_limit
     1/16) to the same residual instead of Newton, whose mesa_entry stopped at step 23 of the free run.
     With MESA's shared-ion limits (a case whose model mounts MesaIon, set_case_mode.py tolerance) the solve also
@@ -31,12 +35,13 @@ has Aerosol.substep_phase_held = 0 (set_case_mode.py tolerance):
         example). The shifted step moves along that exchange by a bounded amount, in the direction of decreasing
         Gibbs energy, until one salt reaches a bound; the shift vanishes with the residual, so the converged answer
         is the same to the solve's tolerance.
-      * the scale of Mesa.e_salt is a constant, SHARED_ION_SCALE = 1e-3 (nmol/m^3 per unit ln S), not
+      * the scale of the unknown is a constant, SHARED_ION_SCALE = 1e-3 per unit ln S, not
         Mesa.salt_scale: the scale sets which branch of the min-map min(E, -scale * g) the iteration takes, and with
         the salt totals as the scale a salt whose ln S is off by order one is sent to its bound (all or nothing), and
         the iteration cycles between bounds or crawls (reset steps 1, 7, 35 and free step 18 fail). With the shift
         every constant from 1e-4 to 1e-1 converges at those four steps (1e-3 and 1e-4 in the fewest iterations); 1,
-        1e-6, the salt totals and the box widths times a constant do not.
+        1e-6, the salt totals and the box widths times a constant do not. (Measured with the amounts in nmol/m^3 as the
+        unknowns; the fractions keep 1e-3.)
 """
 import json
 import sys
@@ -44,7 +49,7 @@ from pathlib import Path
 
 DROP_SUB = {"phase_jsolid", "mesa_restart", "phase_update", "water_phase"}
 PTC = {"step_limit": 0.0625}   # pseudo-time continuation of the MESA solves
-SHARED_ION_SCALE = 1e-3  # nmol/m^3 per unit ln S: Mesa.e_salt's solve scale with the shared-ion residual
+SHARED_ION_SCALE = 1e-3  # per unit ln S: the solid salts' solve scale with the shared-ion residual
 DROP_TOP = {"phase_release", "jhyst_store"}
 
 
@@ -119,12 +124,22 @@ if sub.get("after") in DROP_SUB:
 # MESA's shared-ion limits: a tolerance-mode case built with them (set_case_mode.py) mounts MesaIon, whose
 # multipliers the MESA solve finds with the solid salts (its residual is part of the mesa operator)
 model = Path(src).resolve().parent / d["model"]
-shared_ion = model.exists() and "MesaIon" in json.load(open(model)).get("models", {})
+mounts = json.load(open(model)).get("models", {}) if model.exists() else {}
+shared_ion = "MesaIon" in mounts
+fraction = mounts.get("Mesa", {}).get("ref", "").endswith("mosaic_mesa_salt_fraction.esm")
+SALTS = "Mesa.x_salt" if fraction else "Mesa.e_salt"
+if fraction:
+    if mesa != "newton":
+        raise SystemExit(f"{src}: a case whose MESA unknown is a fraction needs --mesa newton")
+    d["operators"]["solid_salts"] = {"map": {"Mesa.e_salt": "Mesa.e_salt_solved"}}
+    walk_seqs(d["schedule"], lambda s: [y for x in s for y in (
+        [x, {"id": f"solid_salts_{x['id']}", "map": "solid_salts"}] if x.get("solve") == "mesa" else [x])])
 if mesa == "newton":
     if shared_ion:
         d["operators"]["mesa"]["select"] = {"components": ["Mesa", "MesaIon"]}
     for n in solves(d["schedule"], []):
-        if shared_ion and "unknowns" in n:
+        n["unknowns"] = [SALTS if u == "Mesa.e_salt" else u for u in n["unknowns"]]
+        if shared_ion:
             n["unknowns"] = sorted(set(n["unknowns"]) | {"MesaIon.ion_mult"})
         n["method"] = {"newton": {"chord": True}, "linesearch": "backtracking", "linsolve": "block_lu", "step_scope": "block",
                        "scale": {"Mesa.e_salt": "Mesa.salt_scale"}, "converged": {"residual": resid},
@@ -133,7 +148,7 @@ if mesa == "newton":
             # The shared-ion residual (ln S) with a residual-tied shift of the Newton system (EarthSciIntegrator
             # newton.shift, decision D235) and a constant scale; see the module docstring.
             n["method"]["newton"]["shift"] = 1.0
-            n["method"]["scale"] = {"Mesa.e_salt": SHARED_ION_SCALE}
+            n["method"]["scale"] = {SALTS: SHARED_ION_SCALE}
         if n["id"] == "mesa_phase":
             n["method"]["newton"]["chord"] = "subcycle"
             n["method"]["recover"] = [{"method": {"ptc": dict(PTC), "maxiter": 200}}]

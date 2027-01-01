@@ -47,13 +47,14 @@ else ifneq ($(COMPILER),native)
 $(error COMPILER must be native or xla, not $(COMPILER))
 endif
 
-# EarthSciAST 0.23.1 and EarthSciASTDiff 0.9.6 are releases; EarthSciIntegrator is a commit of its main, for the tolerance
-# mode's `tolerance.first_step` (PR #477, not in a release yet). The CLI and the runner both build with these sources, as
-# path patches (cli-cargo-lock.patch, run-plan-cargo-lock.patch), so the planner and the runner share one EarthSciAST.
-AST_REV := 1ba75425d798aa9135de83f1409325112b5f8472
-DIFF_REV := 76f64826a44ae5882a622903af4bbcf9c5add43e
+# EarthSciASTDiff 0.9.7 is a release. EarthSciIntegrator is a commit of its main, for the gas chemistry's
+# `static_block_lu` (PR #527) and the tolerance mode's `tolerance.first_step` (PR #477), which are in no release yet, and
+# EarthSciAST is the commit that it pins. The CLI and the runner both build with these sources, as path patches
+# (cli-cargo-lock.patch, run-plan-cargo-lock.patch), so the planner and the runner share one EarthSciAST.
+AST_REV := 1f6db6d7d063705f7e35f8032e303e3b82000edc
+DIFF_REV := 56acb7e8ee39bb200abea44be9bd931d183ce003
 INTEGRATOR_URL := https://github.com/EarthSciML/EarthSciIntegrator.git
-INTEGRATOR_REV := 845359ccad82f0b29bada86d5ba002ad53743e41
+INTEGRATOR_REV := 93c59b5df2db95d3e7b05d0a354156209fc7e2ee
 ESD_REV := c0d7fa4c371f91448ff0a04f743e2f96cbc12e2e
 # The XLA run_plan (COMPILER=xla) builds from its own checkouts of the same commits as the native pins (EarthSciAST
 # PR #1064, the XLA emitter's recurrence sweeps, and EarthSciIntegrator PR #251, run_plan --compiler, are on both
