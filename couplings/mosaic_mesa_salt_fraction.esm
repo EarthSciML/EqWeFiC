@@ -1,0 +1,207 @@
+{
+  "esm": "2.1.0",
+  "metadata": {
+    "name": "MosaicMesaSaltFraction",
+    "authors": [
+      "EqWeFiC"
+    ],
+    "description": "The unknown of MOSAIC's MESA solid-liquid equilibrium in its converged (tolerance-mode) form, and the solid amount it leaves. The unknown is each soluble salt's solid as a FRACTION of the most the section's totals can form, x_s = E_s / E_max,s with 0 <= x_s <= 1 (`x_salt`), constrained by `0 ~ g`, g the complementarity residual of mesa_salt_equilibrium.esm (`g_cp`): an EarthSciIntegrator bounded `solve` node finds x_s >= 0, g_s <= 0, x_s g_s = 0 in each section. The amount at the equilibrium is E_s = x_s E_max,s (`e_salt_solved`).\n\nWHY THE FRACTION. The residual reads the share of each species left in the liquid. In amounts the derivative of that share by a solid is nu_si / a_t,i, and that of its shortfall below the activities' floor delta is nu_si / (delta a_t,i), which overflows once transport leaves a species at a vanishing total (below 5.6e-303 nmol/m3 at delta = 1e-6). Calcium reaches the floor there whatever the salts do, because insoluble CaSO4 takes it, and the solve then meets an infinite coefficient. In fractions the two derivatives are at most 1 and 1/delta at any total, and no smallest total has to be chosen. A section that holds none of a salt's species has E_max,s = 0, and the amount is 0.\n\nTHE AMOUNT BETWEEN TWO EQUILIBRIA. Gas-particle exchange changes the totals, and with them E_max, while the solid stays as the last equilibrium left it. The section's solid is therefore a state of its own (`e_salt`, no tendency), set to `e_salt_solved` by the run configuration's map `solid_salts` right after every MESA solve (run_configs/tolerance_schedule.py); the rest of the model reads it through `elec_s`.\n\nA tolerance-mode case mounts this document as Mesa (validation/wrfchem-column/case/set_case_mode.py). The WRF-Chem-rule case mounts couplings/mosaic_mesa_equilibrium.esm, whose unknown is the amount: it reproduces mesa_ptc, which steps in amounts, takes no derivative and does not read these shares, so it cannot meet the overflow."
+  },
+  "metaparameters": {
+    "NLEV": {
+      "type": "integer",
+      "default": 1,
+      "description": "Grid cells (model levels); 1 for a single cell."
+    },
+    "NBIN": {
+      "type": "integer",
+      "default": 1,
+      "description": "MOSAIC size sections per cell; 1 for a single bin."
+    },
+    "NEL": {
+      "type": "integer",
+      "default": 22,
+      "description": "MOSAIC electrolytes."
+    }
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": "NLEV"
+    },
+    "bin": {
+      "kind": "interval",
+      "size": "NBIN"
+    },
+    "salt": {
+      "kind": "interval",
+      "size": 15
+    },
+    "el": {
+      "kind": "interval",
+      "size": "NEL"
+    }
+  },
+  "models": {
+    "Mesa": {
+      "variables": {
+        "x_salt": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin",
+            "salt"
+          ],
+          "default": 0.0,
+          "lb": 0,
+          "ub": 1,
+          "description": "THE UNKNOWNS: the solid of each of the fifteen soluble salts ((NH4)2SO4, (NH4)3H(SO4)2, NH4HSO4, NH4MSA, NH4NO3, NH4Cl, Na2SO4, Na3H(SO4)2, NaHSO4, NaMSA, NaNO3, NaCl, Ca(NO3)2, CaCl2, Ca(MSA)2) as a fraction of the most the section's totals can form. Algebraic: `0 ~ g` constrains it within the bounds 0 <= x_salt <= 1. Starting value 0, MOSAIC's (every hand-off starts with no salt solid)."
+        },
+        "g": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev",
+            "bin",
+            "salt"
+          ],
+          "default": 0.0,
+          "description": "The complementarity residual paired with x_salt (GasParticle.mesa_rate_cp: Eq.g_cp where aerosol_phase_state hands the section to MESA, -x_salt elsewhere)."
+        },
+        "e_salt_max": {
+          "type": "parameter",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin",
+            "salt"
+          ],
+          "default": 0.0,
+          "description": "The most of each salt the section's totals can form, from its limiting species (coupled from Eq.e_salt_max)."
+        },
+        "e_salt_solved": {
+          "type": "unknown",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin",
+            "salt"
+          ],
+          "description": "The solid amount of each salt at the equilibrium, x_salt e_salt_max."
+        },
+        "e_salt": {
+          "type": "unknown",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin",
+            "salt"
+          ],
+          "default": 0.0,
+          "description": "The solid amount of each salt the section holds: what the last equilibrium left (e_salt_solved), unchanged until the next."
+        },
+        "elec_s_fixed": {
+          "type": "parameter",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin",
+            "el"
+          ],
+          "default": 0.0,
+          "description": "The solid electrolytes that are NOT unknowns of the equilibrium: CaSO4 and CaCO3 (insoluble, they come with the bin); zero for the acids and HHSO4, which are never solid. Its first fifteen entries (the salts) are not read."
+        },
+        "elec_s": {
+          "type": "unknown",
+          "units": "nmol/m^3",
+          "shape": [
+            "lev",
+            "bin",
+            "el"
+          ],
+          "description": "The solid electrolytes of the section: the salts' amounts e_salt, and elec_s_fixed for the rest."
+        }
+      },
+      "equations": [
+        {
+          "lhs": 0.0,
+          "rhs": "g"
+        },
+        {
+          "lhs": "e_salt_solved",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "x_salt",
+              "e_salt_max"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "e_salt"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": "elec_s",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "k",
+              "b",
+              "e"
+            ],
+            "args": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "e": {
+                "from": "el"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "e",
+                    15
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "e_salt",
+                    "k",
+                    "b",
+                    "e"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "elec_s_fixed",
+                    "k",
+                    "b",
+                    "e"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

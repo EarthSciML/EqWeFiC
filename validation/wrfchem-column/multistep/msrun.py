@@ -21,8 +21,9 @@ Every state of the plan starts a step from a declared source (2026-12-19):
     "written" must be written before anything reads it in the step, and the driver checks that on the plan.
   - Our own end value of the step before: the states of DEFAULT_START that a leaf's frozen value reads before anything
     writes them in the step (held_reads; in tolerance mode Kelvin.aw and Mesa.e_salt, which the frozen deposition
-    velocity reads through the particles' wet size). A run of one plan over many steps keeps them in the same way.
-    WRF-Chem has no value for them, so a reset step and a free run's first step start them from the default.
+    velocity reads through the particles' wet size), and Mesa.x_salt with Mesa.e_salt (CARRIED_WITH). A run
+    of one plan over many steps keeps them in the same way. WRF-Chem has no value for them, so a reset step and a free
+    run's first step start them from the default.
 The driver refuses a plan with a state in neither, before it runs a step.
 """
 import json
@@ -61,9 +62,15 @@ DEFAULT_START = {
                                   "phase_jsolid writes it at each sub-step, in tolerance mode it has no tendency "
                                   "(Aerosol.substep_phase_held = 0)")),
     "Mesa.e_salt": ("start", ("0, MOSAIC's start of MESA: every hand-off starts with no salt solid "
-                              "(couplings/mosaic_mesa_equilibrium.esm); a free run of the tolerance mode carries it (held_reads)")),
+                              "(couplings/mosaic_mesa_equilibrium.esm, mosaic_mesa_salt_fraction.esm); a free run of the "
+                              "tolerance mode carries it (held_reads)")),
+    "Mesa.x_salt": ("start", ("0, no salt solid (tolerance mode: the solid salts as fractions of the most the section can "
+                              "form, couplings/mosaic_mesa_salt_fraction.esm); carried with Mesa.e_salt")),
     "MesaIon.ion_mult": ("start", "0, the shared-ion multipliers' start of every MESA solve (tolerance mode)"),
 }
+# A state that a free run carries whenever it carries another: the next step's first MESA solve starts from the
+# fractions of the solid that Mesa.e_salt holds.
+CARRIED_WITH = {"Mesa.x_salt": "Mesa.e_salt"}
 
 
 def _names(e, out):
@@ -169,6 +176,7 @@ def check_sources(plan, vals):
                          f"DEFAULT_START: {', '.join(unknown)}")
     read, held = first_reads(plan)
     carried = rest & held
+    carried |= {s for s in rest if CARRIED_WITH.get(s) in carried}
     bad = sorted(s for s in rest - carried if DEFAULT_START[s][0] == "written" and s in read)
     if bad:
         raise SystemExit(f"{plan}: states that start from the case's default but are read before anything writes "

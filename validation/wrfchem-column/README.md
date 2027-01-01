@@ -64,6 +64,7 @@ component's default.
 | #82 | ASTEM's mass-transfer coefficients from the wet diameter at the ASTEM call's entry (`dp_wet_call`, switch `mtc_per_call`), as WRF-Chem calls `aerosolmtc` once per call | `model_edits/apply_mtc_per_call.py` | `run_configs/add_mtc_hold.py`; `set_case_mode.py` sets `mtc_per_call` |
 | #83 | CBM-Z's ten peroxy-dependent rate coefficients from the peroxy radicals at the gas-chemistry call's entry (`CBMZColumn.<X>_call`, switch `peroxy_per_call`), as WRF-Chem calls `Update_RCONST` once per chemistry step | none (the PR's documents) | `run_configs/add_peroxy_hold.py`; `set_case_mode.py` sets `peroxy_per_call` |
 | #80 | one sulfate-poor threshold, X_T >= 2, in every MOSAIC component in tolerance mode | none (the PR's components, `xt_poor`) | `set_case_mode.py` |
+| (this change) | MESA's solid salts as fractions of the most a section can form, in the tolerance mode (`couplings/mosaic_mesa_salt_fraction.esm`, `Eq.x_salt`) | none (the documents) | `set_case_mode.py`, `tolerance_schedule.py` |
 | #116 | the number fitted to each section's dry volume (`Aerosol.n_fitted`); coagulation's dry mass, volume and density from the state in place of one step's recorded values | none (the PR's documents) | `run_configs/add_number_fit.py` |
 
 **EarthSciIntegrator.** `plan_one` and `run_plan` from main, which has the grouped subcycles of D196, map nodes,
@@ -144,8 +145,13 @@ Each takes a few minutes (no solver runs). What it does, in order:
    | `Rates.skip_evaporating_liquid` (ASTEM_flux_wet's signed equilibrium test, FORTRAN_BUGS B31) | 1 | 0 |
    | `Aerosol.substep_phase_held` (the maps after a sub-step read the phase held from its start) | 1 | 0 |
    | `Mesa.g` | `GasParticle.mesa_rate` (MOSAIC's relaxation) | `GasParticle.mesa_rate_cp` (complementarity residual) |
+   | MESA's unknown, the document mounted as `Mesa` | `mosaic_mesa_equilibrium.esm`: the solid amounts `e_salt`, in which `mesa_ptc` steps | `mosaic_mesa_salt_fraction.esm`: their fractions `x_salt` of the most the section can form (`Mesa.x_salt` coupled to `Eq.x_salt`) |
    | `Aerosol.mtc_per_call` (ASTEM's kg from the wet diameter at the call's entry, held by the run config's `mtc_hold` map) | 1 | 0 |
    | `xt_poor` of every MOSAIC component that has it (`Ps`, `Conform`, `FormElec*`, `I2E`, `Act`, `Eq`, `Tiny`, `Liq`, `Sol`, `Mix`): the sulfate ratio X_T from which a section is sulfate-poor | each component's default, MOSAIC's own literal (1.9999, > 2 or 2) | 2 in every component (`Aerosol.mode_xt_poor`) |
+
+   The fraction lets the tolerance mode's solve take derivatives at any total. In amounts, the share of a species left in
+   the liquid changes by nu / total per unit of solid, which overflows where transport has left a species (calcium, on
+   CONUS columns) at a vanishing total. The WRF-Chem-rule relaxation takes no derivative and keeps WRF-Chem's amounts.
 
    `--start mosaic-entry` and `--start frame` start from MOSAIC's entry dump or a wrfout frame instead of the test
    (single-step checks against `analysis/compare_mosaic_step.py`, `compare_aerosol_frame.py`).
@@ -217,7 +223,7 @@ Each takes a few minutes (no solver runs). What it does, in order:
    | i | `wrf_to_tolerance.py mx_w_upd.run.json r6_tol.run.json --reltol 1e-4` | the ASTEM subcycle by step doubling (`tolerance`), with a 100 s ceiling instead of `ASTEM_calculate_dtmax` |
    | j | `set_astem_abstol.py r6_tol.run.json` | per-state absolute tolerances (gases 1 molecule cm-3, `Aerosol.r` 1e-17, `Aerosol.n` 1e-2) |
    | k | `set_tolerance_mode.py --drop NonVol.nh3_ok r6_tol.run.json` | ROS2 ASTEM leaf without freeze or the per-gas update; regime flags held per trial, without `Rates.liquid_skip`, which changes no rate in this mode; one Jacobian per step-doubling trial (`tolerance.reuse_jacobian: "trial"`, EarthSciIntegrator D273); a first sub-step of 1 s (`tolerance.first_step`, EarthSciIntegrator #477). `NonVol.nh3_ok` is dropped from the held flags because the non-volatile stage is its own leaf here, not in the ASTEM leaf |
-   | l | `tolerance_schedule.py r6_tol.run.json t_newton.run.json --mesa newton` | no WRF-Chem phase bookkeeping (`phase_jsolid`, `mesa_restart`, `phase_update`, `water_phase`, `phase_release`, `jhyst_store` dropped); the stored water written once, after the last sub-step; every MESA solve to residual 1e-10: the two before the sub-steps by pseudo-time continuation (`ptc`), the one in each sub-step by semismooth Newton with its Jacobian kept between sub-steps (`newton.chord: "subcycle"`) and pseudo-time continuation as its `recover` rung |
+   | l | `tolerance_schedule.py r6_tol.run.json t_newton.run.json --mesa newton` | no WRF-Chem phase bookkeeping (`phase_jsolid`, `mesa_restart`, `phase_update`, `water_phase`, `phase_release`, `jhyst_store` dropped); the stored water written once, after the last sub-step; every MESA solve to residual 1e-10: the two before the sub-steps by pseudo-time continuation (`ptc`), the one in each sub-step by semismooth Newton with its Jacobian kept between sub-steps (`newton.chord: "subcycle"`) and pseudo-time continuation as its `recover` rung; after each of them the map `solid_salts` hands on the amount (`Mesa.e_salt` <- `Mesa.e_salt_solved`), which the exchange then holds |
    | l, then | `set_gaschem_groups.py t_newton.run.json t_newton.run.json` | the gas-chemistry leaf (`KPP_Rodas3`, the PI controller, relative 1e-3, absolute 1 molecule cm-3, first step 0.6 s, all as before) in a subcycle grouped by level: each level takes its own step sizes from its own error, as step t does for the WRF-Chem-rule mode, so a cell's result does not depend on the other cells of the domain. `static_block_lu` as in step t |
    | m | `set_tolerance_locate.py t_newton.run.json t_h75_N.run.json --reltol 1e-N` | the "held" configs at 1e-4, 1e-5, 1e-6 |
    | n | `set_tolerance_locate.py t_newton.run.json t_l75_N.run.json --reltol 1e-N --locate` | the "located" configs: switches located, `Rates.route_solid` held too |
@@ -243,7 +249,8 @@ mixed-route time diagnostic that no script makes). A diagnostic that another equ
 controlled either way.
 
 A case's mode is in its model, not in its run configs: a run config of one mode planned on a case of the other mode
-mixes the two. `python3 case/set_case_mode.py <case> wrf-chem|tolerance` switches a case (idempotent).
+mixes the two. `python3 case/set_case_mode.py <case> wrf-chem|tolerance` switches a case (idempotent), except from
+tolerance back to wrf-chem: the tolerance mode mounts another document for MESA's unknown, so build the case anew.
 
 **A case from an older checkout.** The working cases of December 2026 were built from checkouts that had only part
 of the stack and got the rest from `model_edits/` (each is idempotent and says which files it edits; see
@@ -338,6 +345,7 @@ The states that may start from their default:
 | `Kelvin.aw` | written | `kelvin_start` writes it at ASTEM's entry (carried in a free run of the tolerance mode, see above) |
 | `Aerosol.r_solid` | start | 0, MOSAIC's; written at each sub-step (WRF-Chem rule), no tendency in tolerance mode |
 | `Mesa.e_salt` | start | 0, MOSAIC's start of every MESA hand-off (carried in a free run of the tolerance mode, see above) |
+| `Mesa.x_salt` | start | 0, no salt solid (tolerance mode); carried in a free run with `Mesa.e_salt` |
 | `MesaIon.ion_mult` | start | 0, the start of every shared-ion MESA solve (tolerance mode) | Each step keeps `end_<K>.npz` (the end
 state in WRF-Chem's units); a job that stops resumes from the steps already written. `MSRUN_SERVE=1` runs every step in one `run_plan --serve` process (EarthSciIntegrator #218, D218): the plan
 is loaded once and each step's forcing and start state are sent to it as the run's values, with the same results as
