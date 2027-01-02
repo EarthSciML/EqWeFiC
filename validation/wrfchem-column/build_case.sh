@@ -57,8 +57,8 @@ if [ $MODE = wrf-chem ]; then
   $PY "$H/case/add_drydep_stored_water.py" "$CASE"                   # dry deposition reads the stored water
   $PY "$R/mk_r7_growth.py" mx_w_upd.run.json mx_w_r7.run.json        # section moving reads the whole ASTEM growth
   $PY "$H/case/apply_secmove_finite.py" "$CASE" "$SRC" mx_w_r7.run.json mx_w_r8s.run.json   # finite remap (#76)
-  $PY "$H/case/add_hysw_carry_diag.py" "$CASE" mx_w_r8s.run.json mx_w_r8.run.json           # carried hysteresis water
-  $PY "$H/case/add_water_mixing.py" "$CASE"                          # stored water and hysteresis water mixed
+  $PY "$R/add_hysw_store.py" mx_w_r8s.run.json mx_w_r8.run.json        # hysteresis water stored after ASTEM
+  $PY "$H/case/add_water_mixing.py" "$CASE"                          # stored water mixed
   $PY "$H/case/apply_secmove_gasclip.py" "$CASE" "$SRC"              # host gases clipped at section moving (#78)
   $PY "$H/case/apply_mix_fidelity_case.py" "$CASE" mx_w_r8.run.json mx_w_r10.run.json  # epsilc floor, carbonate (#81)
   $PY "$R/add_mtc_hold.py" mx_w_r10.run.json mx_w_r11.run.json         # kg once per ASTEM call (#82)
@@ -76,6 +76,7 @@ else
   $PY "$R/set_astem_abstol.py" r6_tol.run.json
   $PY "$R/set_tolerance_mode.py" --drop NonVol.nh3_ok r6_tol.run.json
   $PY "$R/tolerance_schedule.py" r6_tol.run.json t_newton.run.json --mesa newton
+  $PY "$R/add_hysw_store.py" t_newton.run.json t_newton.run.json         # hysteresis water stored after the exchange
   $PY "$R/set_gaschem_groups.py" t_newton.run.json t_newton.run.json     # the gas chemistry per level
   $PY "$R/add_number_fit.py" t_newton.run.json                         # numbers fitted to their sections
   $PY "$R/add_particle_wetdep.py" t_newton.run.json t_newton.run.json    # rain scavenging of the particles

@@ -58,7 +58,7 @@ def states(rec, where, names, mw, conv):
     out["Aerosol.r"] = np.stack([np.stack([col(f"{cn}_a{b}") / (sd.FAN * 1e6 * mw[c]) for c, cn in enumerate(sd.COMPS)], -1)
                                  for b in bins], -2)
     out["Aerosol.n"] = np.stack([col(f"num_a{b}") / sd.FAN for b in bins], -1)
-    for name, cn in (("Aerosol.water_out", "water"), ("Aerosol.hysw_out", "hysw")):
+    for name, cn in (("Aerosol.water_out", "water"), ("Aerosol.hysw", "hysw")):
         out[name] = np.stack([col(f"{cn}_a{b}") / (sd.FAN * 1e6 * 18.016) for b in bins], -1)
     return out
 
@@ -140,7 +140,6 @@ def main():
         julday = rec["ijulian"][0, 0, 0]
         conv = 1e-6 * sd.DENS2CON_A * rec["rho"].astype(float)
         start, end = (states(rec, w, names, mw, conv) for w in ("start", "end"))
-        now["Aerosol.hysw"] = start["Aerosol.hysw_out"]
         for name, x in now.items():
             put("forcing", name, x, s - FIRST)
         put("forcing", "CBMZColumn.julday", julday, s - FIRST, where=())

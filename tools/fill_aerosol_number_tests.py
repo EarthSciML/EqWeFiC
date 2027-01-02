@@ -65,14 +65,14 @@ rsub = rec("rsub_in" if what == "number_fit" else "rsub_newnuc")
 want = rec("ms_rsub_bef")[num] if what == "number_fit" else rec("rate_coag_num") / rec("cairclm")
 states = set(base["initial_conditions"])
 start = {**base["initial_conditions"], **{k: padded(v) for k, v in values.items() if k in states}}
-start.update({"Aerosol.r": padded(np.moveaxis(rsub[mass], 2, 0).transpose(0, 2, 1)), "Aerosol.n": padded(rsub[num].T)})
+start.update({"Aerosol.r": padded(np.moveaxis(rsub[mass], 2, 0).transpose(0, 2, 1)), "Aerosol.n": padded(rsub[num].T),
+              "Aerosol.hysw": padded(rsub[hysw].T)})
 geometry = ("phi_p", "mu_p", "mu_b", "p_top")
 given = {k: padded(v) for k, v in values.items()
          if k in base["parameter_overrides"] and k.split(".")[1] not in geometry}
 mu_p, mu_b = (base["parameter_overrides"]["EqAtmChemScm." + k] for k in ("mu_p", "mu_b"))
 slope = (mu_b + mu_p) * np.array(given["EqAtmChemScm.alt_wrf"]) - mu_b * base_state("input_alpha_b")
 given["EqAtmChemScm.phi_p"] = [0.0, *np.cumsum(-np.diff(base_state("input_eta_w")) * slope).tolist()]
-given["Aerosol.hysw"] = padded(rsub[hysw].T)
 new = {"id": f"eqatmchem_scm_aerosol_{column}_{what}", "description": f"{note} (tools/fill_aerosol_number_tests.py)",
        "time_span": base["time_span"], "parameter_overrides": {**base["parameter_overrides"], **given},
        "initial_conditions": start,

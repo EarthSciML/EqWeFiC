@@ -74,7 +74,7 @@ def main():
             here.update(i=c["i"], j=c["j"], tile=c["tile"])
             cache.clear()
             k = c["step"]
-            v = msrun.start_values(k, msrun.wrf_start(k, mw), mw, msrun.CARRY_HYSW or msrun.case_has_hysw_out(a.case))
+            v = msrun.start_values(k, msrun.wrf_start(k, mw), mw)
             eta, phb, c1h, c2h = (frame(n, k) for n in ("ZNW", "PHB", "C1H", "C2H"))
             mub = float(frame("MUB", k))
             category = int(frame("IVGTYP", k))

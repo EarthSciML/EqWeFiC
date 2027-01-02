@@ -36,7 +36,7 @@ for spec in sys.argv[5:]:
         if os.path.exists(f'{out}/end_{tag}.npz'):
             continue
         pdir = f'{out}/plan_{tag}'
-        msrun.edit_plan(plan, pdir, msrun.start_values(K, st, mw, msrun.CARRY_HYSW or msrun.case_has_hysw_out(case)))
+        msrun.edit_plan(plan, pdir, msrun.start_values(K, st, mw))
         oj = f'{out}/out_{tag}.json'
         dt = msrun.run_step(pdir, oj, f'{out}/log_{tag}.txt')
         e = msrun.end_state(oj, K, mw)

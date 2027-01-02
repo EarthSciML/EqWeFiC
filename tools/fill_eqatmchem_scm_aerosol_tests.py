@@ -129,10 +129,10 @@ for t in base["models"]["EqAtmChemScm"]["tests"]:
     n = num / cair[:, None]
     for k in DROP:
         po.pop(k)
-    po["Aerosol.hysw"] = (wh / conv2a[:, None]).tolist()
     ic = dict(t["initial_conditions"])
     ic["Aerosol.r"] = r.tolist()
     ic["Aerosol.n"] = n.tolist()
+    ic["Aerosol.hysw"] = (wh / conv2a[:, None]).tolist()
     tol5 = {"rel": 1e-5, "abs": 0.0}
     asr = []
     nz = np.argwhere(aer != 0.0)

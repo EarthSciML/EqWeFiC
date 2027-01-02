@@ -12,7 +12,7 @@ MSRUN_CARRY_WATER=1, carries from step to step. It changes no other state.
 
 The later case-only scripts build on it: add_water_phase_diag.py, add_water_transfer_diag.py (which replaces the zero
 tendency by section moving's and coagulation's transfer of the water), add_water_update_diag.py,
-add_drydep_stored_water.py, add_hysw_carry_diag.py.
+add_drydep_stored_water.py.
 
 The multi-step cases of 2026-12-05 (ms364, ms365) got this variable by hand; this script writes the same definition.
 A case that already has Aerosol.water_out is left as it is (its tendency may already be add_water_transfer_diag.py's).

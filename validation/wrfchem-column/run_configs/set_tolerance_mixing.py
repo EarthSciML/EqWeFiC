@@ -10,7 +10,8 @@ do not shrink with the mode's tolerance. Here the three operators (emissions, ga
 with Rodas3, which chooses its steps from its error estimate:
   - control.reltol is the ASTEM sub-steps' (astem_substeps.tolerance.reltol), so run this last, after
     set_tolerance_locate.py;
-  - control.abstol is the sub-steps' for Aerosol.r and Aerosol.n, and 1 molecule cm-3 for every gas of CBMZColumn. The
+  - control.abstol is the sub-steps' for Aerosol.r and Aerosol.n, Aerosol.r's for the hysteresis water Aerosol.hysw (a
+    mixing ratio of the same kind), and 1 molecule cm-3 for every gas of CBMZColumn. The
     gases are listed from the model: a state without an entry would have the default, 1e-6;
   - the banded linear solver, the symbolic Jacobian and the frozen deposition velocity Aerosol.vd_mixed are the particle
     mixing's (set_tolerance_mode.py says why the velocity is frozen). A frozen value is taken at the start of each step
@@ -44,6 +45,7 @@ if [n.get("leaf") for n in seq[:3]] != OPERATORS:
     raise SystemExit(f"{src}: the schedule does not start with the leaves {OPERATORS}")
 tol = next(n for n in seq if n.get("id") == "astem_substeps")["tolerance"]
 abstol = {k: tol["abstol"][k] for k in ("Aerosol.r", "Aerosol.n")}
+abstol["Aerosol.hysw"] = abstol["Aerosol.r"]
 abstol.update({f"CBMZColumn.{g}": GAS_ABSTOL for g in gases(src.resolve().parent / d["model"])})
 mix = seq[2]
 seq[:3] = [{"id": "emissions_mixing", "leaf": OPERATORS, "alg": "Rodas3",
