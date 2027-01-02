@@ -249,10 +249,11 @@ $(eval $(call CASE_RULES,tolerance,$(TOL_CONFIG),$(TOL_FIRST_CONFIG)))
 # A run's steps 1 and 2 use the first-steps plan, the rest the case's plan. msrun.py resumes a run from the steps it
 # has already written (end_<step>.npz), so its second call starts at step 3, and a stopped run continues where it
 # stopped. free: our end state plus WRF-Chem's between-step increment starts the next step; reset: every step
-# starts from WRF-Chem's state. The WRF-Chem-rule runs carry the stored aerosol water and hysteresis water between
-# steps (MSRUN_CARRY_WATER, MSRUN_CARRY_HYSW), as WRF-Chem carries them in chem.
+# starts from WRF-Chem's state. Free runs of both modes carry our own hysteresis water between steps
+# (MSRUN_CARRY_HYSW), and the WRF-Chem-rule runs the stored aerosol water too (MSRUN_CARRY_WATER), as WRF-Chem carries
+# them in chem. The tolerance mode forms its water from the state.
 CARRY_wrf-chem := MSRUN_CARRY_WATER=1 MSRUN_CARRY_HYSW=1
-CARRY_tolerance :=
+CARRY_tolerance := MSRUN_CARRY_HYSW=1
 define RUN_RULE
 $$(RUNS)/$(1)-$(2).done: $$(CASES)/$(2)/plan.done $$(CASES)/$(2)/plan-first.done $$(RUN_PLAN_THREADS)
 	mkdir -p $$(RUNS)/$(1)-$(2)

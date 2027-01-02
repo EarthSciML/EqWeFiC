@@ -6,11 +6,11 @@
 1. apply_mix_fidelity.py's EqWeFiC edits on the case's couplings (conform's carbonate written back; dry_dep_driver's
    epsilc floor as the map sources Aerosol.r_mixfloor, n_mixfloor and CBMZColumn.<G>_mixfloor, and the top-level
    floor of the mixing inputs behind mix_floor).
-2. The case-only stored water and hysteresis water (add_water_mixing.py) get the same floor: water_out_mixfloor and
-   hysw_out_mixfloor (epsilc / (factaernum ug_per_g mw_water_aer), below the top), and the top level of their
+2. The hysteresis water and the case-only stored water (add_water_mixing.py) get the same floor: hysw_mixfloor and
+   water_out_mixfloor (epsilc / (factaernum ug_per_g mw_water_aer), below the top), and the top level of their
    mixing input floored when mix_floor = 1.
 3. Aerosol.mix_floor and CBMZColumn.mix_floor default to 1 in the case (a WRF-Chem-rule case).
-4. Run config: operator mix_floor (a map of Aerosol.r, n, water_out, hysw_out and the 64 mixed gases to their floored
+4. Run config: operator mix_floor (a map of Aerosol.r, n, water_out, hysw and the 64 mixed gases to their floored
    values), applied before gas mixing (pblst = max(epsilc, chem)) and after particle mixing (chem = max(epsilc,
    pblst)); the particle mixing leaf freezes Aerosol.vd_mixed, as dry_dep_driver computes ddvel once before vertmx
    (run_configs/set_tolerance_mode.py freezes it in the tolerance-mode configs too).
@@ -34,7 +34,7 @@ EPS_W = amf.op("/", "epsilc_mass", amf.op("*", amf.op("*", "hp.factaernum", "hp.
 if "water_out_mixfloor" not in V:
     vals = amf.eqn(a, "mixing_ratio")["rhs"]["values"]
     assert len(vals) == 13, "run add_water_mixing.py first"
-    for i, q in ((11, "water_out"), (12, "hysw_out")):
+    for i, q in ((11, "hysw"), (12, "water_out")):
         old = amf.ix(q, "k", "b")
         assert json.dumps(old) in json.dumps(vals[i]), (i, q)
         vals[i] = amf.replace(vals[i], old, amf.top_floor(old, EPS_W))
@@ -44,7 +44,7 @@ if "water_out_mixfloor" not in V:
             "ifelse", amf.op(">=", "k", "NLEV"), amf.ix(q, "k", "b"), amf.op("max", EPS_W, amf.ix(q, "k", "b"))))})
 V["mix_floor"]["default"] = 1.0
 d["metadata"]["description"] += (" CASE (2026-12-10, apply_mix_fidelity_case.py): mix_floor = 1; the stored water "
-                                 "and hysteresis water get the epsilc floor too (water_out_mixfloor, hysw_out_mixfloor).")
+                                 "and hysteresis water get the epsilc floor too (water_out_mixfloor, hysw_mixfloor).")
 pa.write_text(json.dumps(d, indent=2) + "\n")
 
 pc = cd / "cbmz_column.esm"
@@ -56,7 +56,7 @@ pc.write_text(json.dumps(d, indent=2) + "\n")
 
 rc = json.load(open(cd / rc_in))
 mp = {"Aerosol.r": "Aerosol.r_mixfloor", "Aerosol.n": "Aerosol.n_mixfloor",
-      "Aerosol.water_out": "Aerosol.water_out_mixfloor", "Aerosol.hysw_out": "Aerosol.hysw_out_mixfloor"}
+      "Aerosol.water_out": "Aerosol.water_out_mixfloor", "Aerosol.hysw": "Aerosol.hysw_mixfloor"}
 mp.update({f"CBMZColumn.{g}": f"CBMZColumn.{g}_mixfloor" for g in gases})
 rc["operators"]["mix_floor"] = {"map": mp}
 seq = rc["schedule"]["sequence"]

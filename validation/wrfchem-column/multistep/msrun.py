@@ -15,7 +15,7 @@
 Every state of the plan starts a step from a declared source (2026-12-19):
   - WRF-Chem's state: the gases of the chem array, Aerosol.r and Aerosol.n; the KPP species WRF-Chem keeps outside
     the chem array, O1D and O3P (stepdata.kpp_only); Aerosol.water_out with MSRUN_CARRY_WATER=1 and
-    Aerosol.hysw_out (from the carried value with MSRUN_CARRY_HYSW=1). A reset step takes WRF-Chem's value at the
+    the hysteresis water Aerosol.hysw (with MSRUN_CARRY_HYSW=1 from our own end value in a free run). A reset step takes WRF-Chem's value at the
     step's start; a free step our end value of the step before plus WRF-Chem's change between its chemistry steps.
   - DEFAULT_START: the states that may start from the case's default, each with its reason. A state of kind
     "written" must be written before anything reads it in the step, and the driver checks that on the plan.
@@ -200,11 +200,9 @@ def wrf_end(K, mw):
 # run's first step; our end water plus WRF-Chem's between-step increment in a free run). Needs a case whose
 # Aerosol.water_out is a state (add_water_transfer_diag.py); off by default.
 CARRY_WATER = os.environ.get("MSRUN_CARRY_WATER") == "1"
-# MSRUN_CARRY_HYSW=1: start each step's hysteresis water -- the parameter ASTEM reads (Aerosol.hysw) and the case-only
-# stored state section moving and coagulation carry (Aerosol.hysw_out, add_hysw_carry_diag.py) -- from the carried
-# value: WRF-Chem's start-of-step value in a reset run and at a free run's first step, then our end value
-# (Aerosol.hysw_out) plus WRF-Chem's between-step increment. Off: every step takes WRF-Chem's start-of-step value
-# (Aerosol.hysw_out too, when the case has it: with add_water_mixing.py ASTEM reads it).
+# MSRUN_CARRY_HYSW=1: a free run carries our own hysteresis water, the state Aerosol.hysw, as it carries the particles:
+# WRF-Chem's start-of-step value at the first step, then our end value plus WRF-Chem's between-step increment. Off: every
+# step starts from WRF-Chem's value, so that the run is told at each step which sections were wet.
 CARRY_HYSW = os.environ.get("MSRUN_CARRY_HYSW") == "1"
 SERVE = os.environ.get("MSRUN_SERVE") == "1"
 
@@ -214,9 +212,8 @@ def case_mw(case):
     return np.asarray(d["models"]["Column"]["variables"]["mw"]["default"], dtype=float)
 
 
-def start_values(K, state, mw, set_hysw_out=CARRY_HYSW):
-    """Defaults for step K: forcing + the start state {'gas' ppmv, 'r', 'n', 'hysw'}. set_hysw_out: also start the
-    case's stored hysteresis water Aerosol.hysw_out from state['hysw'] (run() sets it whenever the case has it)."""
+def start_values(K, state, mw):
+    """Defaults for step K: forcing + the start state {'gas' ppmv, 'r', 'n', 'hysw'}."""
     po = sd.step_forcing(K)
     conv = sd.conv_of(K)
     for sp, x in state["gas"].items():
@@ -226,16 +223,7 @@ def start_values(K, state, mw, set_hysw_out=CARRY_HYSW):
     po["Aerosol.hysw"] = np.asarray(state["hysw"]).tolist()
     if CARRY_WATER:
         po["Aerosol.water_out"] = np.asarray(state["water"]).tolist()
-    if set_hysw_out:
-        po["Aerosol.hysw_out"] = np.asarray(state["hysw"]).tolist()
     return po
-
-
-def case_has_hysw_out(case):
-    """True for a case whose Aerosol.hysw_out is a state (add_hysw_carry_diag.py). With add_water_mixing.py ASTEM
-    reads it, so the driver starts it from the step's hysteresis water even without MSRUN_CARRY_HYSW."""
-    d = json.load(open(Path(case) / "couplings/eqatmchem_scm_aerosol.esm"))
-    return "hysw_out" in d["models"]["Aerosol"]["variables"]
 
 
 # ---------------------------------------------------------------- case defaults
@@ -361,9 +349,9 @@ def end_state(outjson, K, mw, carried=()):
     if "Aerosol.water_out" in st:
         out["water"] = np.asarray(st["Aerosol.water_out"][-1]).reshape((nl, 8), order="F")
         out["water0"] = np.asarray(st["Aerosol.water_out"][0]).reshape((nl, 8), order="F")
-    if "Aerosol.hysw_out" in st:
-        out["hysw"] = np.asarray(st["Aerosol.hysw_out"][-1]).reshape((nl, 8), order="F")
-        out["hysw0"] = np.asarray(st["Aerosol.hysw_out"][0]).reshape((nl, 8), order="F")
+    if "Aerosol.hysw" in st:
+        out["hysw"] = np.asarray(st["Aerosol.hysw"][-1]).reshape((nl, 8), order="F")
+        out["hysw0"] = np.asarray(st["Aerosol.hysw"][0]).reshape((nl, 8), order="F")
     out["carry"] = {}
     for k in carried:   # shape [lev], [lev, bin] or [lev, bin, component]
         x = np.asarray(st[k][-1])
@@ -412,7 +400,6 @@ def run(case, plan, K0, N, mode, outdir):
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     mw = case_mw(case)
-    set_hysw_out = CARRY_HYSW or case_has_hysw_out(case)
     prev = None
     clips = {}
     checked = False
@@ -456,7 +443,7 @@ def run(case, plan, K0, N, mode, outdir):
         clips[K] = neg
         if neg["count"]:
             print(f"step {K} {mode}: START has {neg['count']} negative values, most negative {neg['min']:.3e} ({neg['where']})", flush=True)
-        vals = start_values(K, st, mw, set_hysw_out)
+        vals = start_values(K, st, mw)
         if not checked:
             defaults, carried = check_sources(plan, vals)
             print(f"{len(defaults)} states start from the case's default: "
@@ -485,7 +472,6 @@ def run(case, plan, K0, N, mode, outdir):
         if CARRY_WATER:
             assert np.allclose(prev["water0"], np.asarray(st["water"]), rtol=1e-14, atol=0), K
         if CARRY_HYSW:
-            assert "hysw" in prev, "MSRUN_CARRY_HYSW needs a case with Aerosol.hysw_out (add_hysw_carry_diag.py)"
             assert np.allclose(prev["hysw0"], np.asarray(st["hysw"]), rtol=1e-14, atol=0), K
         # keep the end state compactly, drop the bulky json and the plan copy
         extra = {k: prev[k] for k in prev if k in ("water", "hysw") or k.startswith("snap_")}

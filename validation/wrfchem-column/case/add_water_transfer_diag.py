@@ -18,7 +18,7 @@ Edits (case copies only):
                                   carry
   lib/mosaic_aerchemistry_processes.esm  coagulation's entry reads Column.water_carried (was Column.water)
   lib/chem170_join.esm            section moving's water reads AerChem.water_carried (was AerChem.water)
-  eqatmchem_scm_aerosol.esm       Aerosol.water_out -> AerChem.water_carried; Aerosol.dq_coag_all <- AerChem.dq_coag;
+  eqatmchem_scm_aerosol.esm       Aerosol.water_out -> AerChem.water_carried;
                                   D(water_out) = dwater_ms + dwater_coag (section moving's and coagulation's
                                   transfer of the twelfth quantity)
 Dry deposition still reads Column.water (the phase state's water): the stored water starts each step at 0 here.
@@ -58,16 +58,13 @@ def relink(src_old, src_new, to):
 def aerosol(d):
     a = d["models"]["Aerosol"]
     V = a["variables"]
-    V["dq_coag_all"] = {"type": "parameter", "units": "1/s", "shape": ["lev", "bin", "cq"], "default": 0.0,
-                        "description": "CASE ONLY coupling target: AerChem.dq_coag, coagulation's tendencies of its "
-                                       "composition columns (the ten components, the hysteresis water, the water)."}
     ix = lambda *x: {"op": "index", "args": list(x)}
     faq = lambda e: {"op": "faq", "output_idx": ["k", "b"], "args": [],
                      "ranges": {"k": {"from": "lev"}, "b": {"from": "bin"}}, "expr": e}
     V["dwater_ms"] = {"type": "unknown", "units": "1/s", "shape": ["lev", "bin"],
                       "description": "CASE ONLY: section moving's transfer of the stored water (dq_ms, its twelfth quantity)."}
     V["dwater_coag"] = {"type": "unknown", "units": "1/s", "shape": ["lev", "bin"],
-                        "description": "CASE ONLY: coagulation's transfer of the stored water (dq_coag_all, its twelfth column)."}
+                        "description": "CASE ONLY: coagulation's transfer of the stored water (dq_coag, its twelfth column)."}
     V["water_out"]["description"] = (
         "DIAGNOSTIC (multi-step comparison case only): the stored aerosol water, written by maps in the ASTEM "
         "sub-steps and then carried by section moving and coagulation (D(water_out) = dwater_ms + dwater_coag), "
@@ -77,16 +74,14 @@ def aerosol(d):
         (isinstance(e.get("lhs"), dict) and e["lhs"].get("op") == "D" and e["lhs"]["args"] == ["water_out"]))]
     keep += [
         {"lhs": "dwater_ms", "rhs": faq(ix("dq_ms", "k", "b", 12))},
-        {"lhs": "dwater_coag", "rhs": faq(ix("dq_coag_all", "k", "b", 12))},
+        {"lhs": "dwater_coag", "rhs": faq(ix("dq_coag", "k", "b", 12))},
         {"lhs": {"op": "D", "args": ["water_out"], "wrt": "t"}, "rhs": {"op": "+", "args": ["dwater_ms", "dwater_coag"]}},
     ]
     a["equations"] = keep
     cs = [c for c in d["coupling"] if not (c.get("type") == "variable_map" and
-                                           c.get("to") in ("AerChem.water_carried", "Aerosol.dq_coag_all"))]
+                                           c.get("to") == "AerChem.water_carried")]
     cs += [{"type": "variable_map", "from": "Aerosol.water_out", "to": "AerChem.water_carried", "transform": "param_to_var",
-            "description": "case only: the stored water coagulation and section moving carry"},
-           {"type": "variable_map", "from": "AerChem.dq_coag", "to": "Aerosol.dq_coag_all", "transform": "param_to_var",
-            "description": "case only: coagulation's composition tendencies, for the stored water"}]
+            "description": "case only: the stored water coagulation and section moving carry"}]
     d["coupling"] = cs
 
 
